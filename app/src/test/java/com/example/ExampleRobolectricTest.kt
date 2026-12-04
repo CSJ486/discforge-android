@@ -2,11 +2,14 @@ package com.example
 
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import com.example.engine.*
 import com.example.model.*
@@ -114,5 +117,17 @@ class ExampleRobolectricTest {
             assertTrue(inspected.entries.any { it.path.equals("/VCD/INFO.VCD", ignoreCase = true) })
             assertTrue(inspected.entries.any { it.path.equals("/EXT/SCANDATA.DAT", ignoreCase = true) })
         }
+    }
+
+    @Test
+    fun `audio cd template loads supported formats banner and opens cue editor`() {
+        composeRule.onNodeWithTag("nav_templates").performClick()
+        composeRule.onNodeWithTag("templates_list").performScrollToNode(hasTestTag("template_audio_cd"))
+        composeRule.onNodeWithTag("template_audio_cd").performClick()
+        composeRule.onNodeWithTag("author_content_list").performScrollToNode(hasText("Audio CD (.BIN/.CUE) 16-bit PCM Tracks"))
+        composeRule.onNodeWithText("Audio CD (.BIN/.CUE) 16-bit PCM Tracks").assertIsDisplayed()
+        composeRule.onNodeWithTag("author_content_list").performScrollToNode(hasTestTag("open_cue_editor_button"))
+        composeRule.onNodeWithTag("open_cue_editor_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("cue_sheet_editor_input").performScrollTo().assertIsDisplayed()
     }
 }

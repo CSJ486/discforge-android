@@ -29,9 +29,16 @@ object CapacityCalculator {
                     is DiscFile -> {
                         fileCount++
                         val fileSize = child.source.sizeBytes
-                        usedDataBytes += fileSize
-                        if (fileSize > 0L) {
-                            dataSectors += ceil(fileSize.toDouble() / userSectorSize.toDouble()).toLong()
+                        if (capacityConfig.sectorMode == SectorMode.AUDIO_2352) {
+                            val sectors = AudioCdEngine.estimateAudioCdTrackSectors(child)
+                            val pcmBytes = sectors * AudioCdEngine.CD_SECTOR_SIZE
+                            usedDataBytes += pcmBytes
+                            dataSectors += sectors
+                        } else {
+                            usedDataBytes += fileSize
+                            if (fileSize > 0L) {
+                                dataSectors += ceil(fileSize.toDouble() / userSectorSize.toDouble()).toLong()
+                            }
                         }
                     }
                 }

@@ -159,7 +159,7 @@ object VcdAuthoringEngine {
             .firstOrNull { it.name.equals("MPEGAV", ignoreCase = true) }
         val videoTracks = mpegAvFolder?.children
             ?.filterIsInstance<DiscFile>()
-            ?.filter { it.extension in setOf("DAT", "MPG", "MPEG") }
+            ?.filter { DiscFormatRules.isRecognizedVcdMedia(it.extension) }
             .orEmpty()
 
         val newInfo = buildInfoVcd(volumeLabel, videoTracks.size)
@@ -189,11 +189,11 @@ object VcdAuthoringEngine {
         val mpegAv = root.children.filterIsInstance<DiscFolder>()
             .firstOrNull { it.name.equals("MPEGAV", ignoreCase = true) }
         val videoCount = mpegAv?.children?.filterIsInstance<DiscFile>()
-            ?.count { it.extension in setOf("DAT", "MPG", "MPEG") } ?: 0
+            ?.count { DiscFormatRules.isRecognizedVcdMedia(it.extension) } ?: 0
 
         return when {
             videoCount == 0 ->
-                "VCD 2.0 Folder-Layout Template (MPEGAV/ is empty; add MPEG-1 AVSEQxx.DAT streams for playback)"
+                "VCD 2.0 Folder-Layout Template (MPEGAV/ is empty; supported: .mpg, .mpeg, .dat, .avi, .m2v)"
             fsConfig.outputFormat != OutputImageFormat.BIN_CUE ->
                 "VCD Layout + Control Metadata ($videoCount track(s)), exported as Mode 1 ISO. Select BIN/CUE Mode 2 XA for hardware VCD players."
             else ->

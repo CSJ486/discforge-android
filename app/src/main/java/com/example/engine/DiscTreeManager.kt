@@ -110,6 +110,26 @@ object DiscTreeManager {
         return addEntriesToFolder(withoutEntry, destinationFolderId, listOf(entry))
     }
 
+    fun moveEntryOrder(root: DiscFolder, parentFolderId: String, entryId: String, delta: Int): DiscFolder {
+        if (delta == 0) return root
+        if (root.id == parentFolderId) {
+            val list = root.children.toMutableList()
+            val idx = list.indexOfFirst { it.id == entryId }
+            val targetIdx = (idx + delta).coerceIn(0, list.lastIndex.coerceAtLeast(0))
+            if (idx >= 0 && idx != targetIdx) {
+                val item = list.removeAt(idx)
+                list.add(targetIdx, item)
+                return root.copy(children = list)
+            }
+            return root
+        }
+        return root.copy(
+            children = root.children.map { child ->
+                if (child is DiscFolder) moveEntryOrder(child, parentFolderId, entryId, delta) else child
+            }
+        )
+    }
+
     fun searchEntries(root: DiscFolder, query: String): List<Pair<DiscEntry, String>> {
         val q = query.trim().lowercase()
         if (q.isEmpty()) return emptyList()

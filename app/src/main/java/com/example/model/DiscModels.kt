@@ -307,6 +307,7 @@ enum class DiscTemplateId {
     BLANK_CD_ROM,
     VCD_2_0,
     SVCD,
+    AUDIO_CD,
     AUDIO_DATA_CD,
     BLANK_DVD,
     DVD_DATA_DISC,
@@ -354,8 +355,32 @@ data class InspectedDiscEntry(
     val isDirectory: Boolean,
     val sizeBytes: Long,
     val extentLba: Long,
-    val modifiedTimestamp: String
-)
+    val modifiedTimestamp: String,
+    val inlineData: ByteArray? = null
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is InspectedDiscEntry) return false
+        return path == other.path &&
+            name == other.name &&
+            isDirectory == other.isDirectory &&
+            sizeBytes == other.sizeBytes &&
+            extentLba == other.extentLba &&
+            modifiedTimestamp == other.modifiedTimestamp &&
+            (inlineData?.contentEquals(other.inlineData) ?: (other.inlineData == null))
+    }
+
+    override fun hashCode(): Int {
+        var result = path.hashCode()
+        result = 31 * result + name.hashCode()
+        result = 31 * result + isDirectory.hashCode()
+        result = 31 * result + sizeBytes.hashCode()
+        result = 31 * result + extentLba.hashCode()
+        result = 31 * result + modifiedTimestamp.hashCode()
+        result = 31 * result + (inlineData?.contentHashCode() ?: 0)
+        return result
+    }
+}
 
 data class IntegrityCheckResult(
     val isValid: Boolean,

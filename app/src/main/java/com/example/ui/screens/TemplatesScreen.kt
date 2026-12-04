@@ -34,14 +34,14 @@ fun TemplatesScreen(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().testTag("templates_list"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
             Text("Optical Disc Templates", style = MaterialTheme.typography.headlineSmall)
             Text(
-                "Select a pre-configured CD, DVD, VCD 2.0, Bootable, or Blu-ray layout.",
+                "Select a pre-configured CD, Audio CD (.BIN/.CUE), VCD/SVCD, DVD-Video, Bootable, or Blu-ray layout.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -161,6 +161,7 @@ fun TemplatesScreen(
 private fun templateIcon(id: DiscTemplateId): ImageVector = when (id) {
     DiscTemplateId.BLANK_DATA_CD, DiscTemplateId.BLANK_CD_ROM, DiscTemplateId.BLANK_DVD -> Icons.Filled.Album
     DiscTemplateId.VCD_2_0, DiscTemplateId.SVCD, DiscTemplateId.DVD_VIDEO -> Icons.Filled.Movie
+    DiscTemplateId.AUDIO_CD -> Icons.Filled.AudioFile
     DiscTemplateId.AUDIO_DATA_CD -> Icons.Filled.LibraryMusic
     DiscTemplateId.BOOTABLE_DVD, DiscTemplateId.BOOTABLE_DATA_CD, DiscTemplateId.BOOTABLE_DATA_DVD, DiscTemplateId.RECOVERY_DISC -> Icons.Filled.Memory
     DiscTemplateId.SOFTWARE_INSTALL_DISC -> Icons.Filled.InstallDesktop

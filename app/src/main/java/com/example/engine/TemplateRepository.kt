@@ -45,7 +45,7 @@ object TemplateRepository {
         DiscTemplateSpec(
             id = DiscTemplateId.VCD_2_0,
             title = "Video CD (VCD 2.0)",
-            subtitle = "Bundled VCD Archive • Mode 2 XA",
+            subtitle = "Bundled VCD Archive • Mode 2 XA • .mpg/.mpeg/.dat/.avi/.m2v",
             description = "Loads the bundled VCD starter archive (VCD/, EXT/, MPEGAV/, SEGMENT/, CDI/) with INFO.VCD & ENTRIES.VCD generation.",
             category = DiscTemplateCategory.CD,
             defaultFileSystem = FileSystemConfig(
@@ -61,14 +61,14 @@ object TemplateRepository {
                 sectorMode = SectorMode.MODE_2_FORM_2_2324
             ),
             defaultVolumeLabel = "VIDEOCD_20",
-            complianceNote = "Requires MPEG-1 streams in MPEGAV/ and Mode 2/XA BIN+CUE output for hardware VCD players. Empty MPEGAV/ produces a VCD folder-layout template.",
+            complianceNote = "Supported formats for VCD / Super Audio CD: .mpg, .mpeg, .dat, .avi, .m2v. Output Mode 2/XA BIN+CUE for hardware players.",
             supportsLegacyAutorunToggle = true
         ),
         DiscTemplateSpec(
             id = DiscTemplateId.SVCD,
-            title = "Super Video CD (SVCD)",
-            subtitle = "SVCD/ + MPEG2/ • Mode 2 XA",
-            description = "Super Video CD directory structure (SVCD/, MPEG2/, EXT/, SEGMENT/) prepared for MPEG-2 video imports.",
+            title = "Super Video CD / Super Audio CD",
+            subtitle = "SVCD/ + MPEG2/ • Mode 2 XA • .mpg/.mpeg/.dat/.avi/.m2v",
+            description = "Super Video CD / Super Audio CD directory structure (SVCD/, MPEG2/, EXT/, SEGMENT/) prepared for video/audio stream imports.",
             category = DiscTemplateCategory.CD,
             defaultFileSystem = FileSystemConfig(
                 preset = FileSystemPreset.ISO_9660,
@@ -83,7 +83,28 @@ object TemplateRepository {
                 sectorMode = SectorMode.MODE_2_FORM_2_2324
             ),
             defaultVolumeLabel = "SUPER_VCD",
-            complianceNote = "Produces an SVCD folder-layout template and BIN/CUE sectors; hardware SVCD playback requires compliant MPEG-2 multiplexed streams in MPEG2/."
+            complianceNote = "Supported formats: .mpg, .mpeg, .dat, .avi, .m2v. Produces Mode 2/XA BIN+CUE sectors & editable .CUE sheet."
+        ),
+        DiscTemplateSpec(
+            id = DiscTemplateId.AUDIO_CD,
+            title = "Audio CD (CD-DA)",
+            subtitle = "Playable .BIN/.CUE • 16-bit WAV & MP3/AIFF/M4A/WMA Convert",
+            description = "Playable Red Book Audio CD creator outputting .BIN/.CUE. Native .wav (16-bit) support plus offline conversion from .mp3, .aiff/.aif, .m4a, .wma, .flac & .ogg.",
+            category = DiscTemplateCategory.CD,
+            defaultFileSystem = FileSystemConfig(
+                preset = FileSystemPreset.ISO_9660,
+                isoLevel = Iso9660Level.LEVEL_1,
+                includeJoliet = false,
+                outputFormat = OutputImageFormat.BIN_CUE,
+                sectorMode = SectorMode.AUDIO_2352
+            ),
+            defaultCapacity = DiscCapacityConfig(
+                mediaPreset = DiscMediaPreset.CD_R_700,
+                totalSectors = DiscMediaPreset.CD_R_700.defaultSectors,
+                sectorMode = SectorMode.AUDIO_2352
+            ),
+            defaultVolumeLabel = "AUDIO_CD",
+            complianceNote = "Native 16-bit 44.1 kHz WAV (.wav). Other audio (.mp3, .aiff/.aif, .m4a, .wma, .flac, .ogg) auto-converts to 16-bit stereo WAV / PCM BIN+CUE tracks. Includes .CUE editor."
         ),
         DiscTemplateSpec(
             id = DiscTemplateId.AUDIO_DATA_CD,
@@ -145,9 +166,9 @@ object TemplateRepository {
         ),
         DiscTemplateSpec(
             id = DiscTemplateId.DVD_VIDEO,
-            title = "DVD Video",
-            subtitle = "VIDEO_TS + AUDIO_TS • UDF 1.02 Bridge",
-            description = "DVD-Video folder template with VIDEO_TS/ and AUDIO_TS/ on a UDF 1.02 + ISO 9660 Bridge filesystem.",
+            title = "DVD-Video / DVD-Audio",
+            subtitle = "VIDEO_TS + AUDIO_TS • .mpg/.mpeg/.vob/.m2v • UDF 1.02",
+            description = "DVD-Video & DVD-Audio template with VIDEO_TS/ and AUDIO_TS/ on a UDF 1.02 + ISO 9660 Bridge filesystem.",
             category = DiscTemplateCategory.DVD,
             defaultFileSystem = FileSystemConfig(
                 preset = FileSystemPreset.UDF_BRIDGE,
@@ -161,7 +182,7 @@ object TemplateRepository {
                 totalSectors = DiscMediaPreset.DVD_5.defaultSectors
             ),
             defaultVolumeLabel = "DVD_VIDEO",
-            complianceNote = "Empty VIDEO_TS/ is a folder template only. Import genuine VIDEO_TS.IFO, .BUP, and .VOB files for DVD-Video playback."
+            complianceNote = "Supported DVD-Video / DVD-Audio formats: .mpg, .mpeg, .vob, .m2v (plus authored .ifo, .bup, .aob inside VIDEO_TS/ or AUDIO_TS/)."
         ),
         DiscTemplateSpec(
             id = DiscTemplateId.BOOTABLE_DVD,
@@ -310,6 +331,7 @@ object TemplateRepository {
                 preserveLegacyAutorunFiles = preserveLegacyAutorun
             )
             DiscTemplateId.SVCD -> folderTree("SVCD", "MPEG2", "EXT", "SEGMENT")
+            DiscTemplateId.AUDIO_CD -> DiscFolder(id = "root", name = "ROOT", parentId = null)
             DiscTemplateId.AUDIO_DATA_CD -> folderTree("AUDIO_TRACKS", "DATA")
             DiscTemplateId.DVD_VIDEO -> folderTree("VIDEO_TS", "AUDIO_TS")
             DiscTemplateId.BOOTABLE_DVD,

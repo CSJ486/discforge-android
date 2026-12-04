@@ -16,6 +16,10 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.util.UUID
 
+import android.content.Intent
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
 private const val TAG = "DiscForgeViewModel"
 
 enum class AppDestination(val route: String, val label: String) {
@@ -43,30 +47,48 @@ data class DiscProjectUiState(
     val sortAscending: Boolean = true,
     val searchQuery: String = "",
     val preserveLegacyVcdFiles: Boolean = true,
+    val cueSheetText: String = "",
+    val cueManuallyEdited: Boolean = false,
     val statusBanner: String? = null
 ) {
-    val currentFolder: DiscFolder
-        get() = DiscTreeManager.findFolder(rootFolder, currentFolderId) ?: rootFolder
+    val currentFolder: DiscFolder by lazy {
+        DiscTreeManager.findFolder(rootFolder, currentFolderId) ?: rootFolder
+    }
 
-    val breadcrumbs: List<DiscFolder>
-        get() = DiscTreeManager.getBreadcrumbs(rootFolder, currentFolderId)
+    val breadcrumbs: List<DiscFolder> by lazy {
+        DiscTreeManager.getBreadcrumbs(rootFolder, currentFolderId)
+    }
 
-    val displayedEntries: List<DiscEntry>
-        get() = DiscTreeManager.sortEntries(currentFolder.children, sortField, sortAscending)
+    val displayedEntries: List<DiscEntry> by lazy {
+        if (capacityConfig.sectorMode == SectorMode.AUDIO_2352) {
+            currentFolder.children
+        } else {
+            DiscTreeManager.sortEntries(currentFolder.children, sortField, sortAscending)
+        }
+    }
 
-    val searchResults: List<Pair<DiscEntry, String>>
-        get() = if (searchQuery.isBlank()) emptyList() else DiscTreeManager.searchEntries(rootFolder, searchQuery)
+    val searchResults: List<Pair<DiscEntry, String>> by lazy {
+        if (searchQuery.isBlank()) emptyList() else DiscTreeManager.searchEntries(rootFolder, searchQuery)
+    }
 
-    val capacityStats: DiscCapacityStats
-        get() = CapacityCalculator.calculate(rootFolder, fsConfig, capacityConfig, bootConfig)
+    val capacityStats: DiscCapacityStats by lazy {
+        CapacityCalculator.calculate(rootFolder, fsConfig, capacityConfig, bootConfig)
+    }
 
-    val validationIssues: List<FilenameValidationIssue>
-        get() = FilenameValidator.validateTree(rootFolder, fsConfig)
+    val validationIssues: List<FilenameValidationIssue> by lazy {
+        if (capacityConfig.sectorMode == SectorMode.AUDIO_2352) emptyList()
+        else FilenameValidator.validateTree(rootFolder, fsConfig)
+    }
 
-    val vcdComplianceNote: String?
-        get() = if (activeTemplate?.id == DiscTemplateId.VCD_2_0) {
+    val vcdComplianceNote: String? by lazy {
+        if (activeTemplate?.id == DiscTemplateId.VCD_2_0) {
             VcdAuthoringEngine.evaluateVcdCompliance(rootFolder, fsConfig)
         } else activeTemplate?.complianceNote
+    }
+
+    val supportedFormatSpec: DiscSupportedFormatSpec? by lazy {
+        DiscFormatRules.formatSpecForTemplate(activeTemplate?.id)
+    }
 }
 
 class DiscForgeViewModel(application: Application) : AndroidViewModel(application) {
@@ -108,6 +130,9 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
     private val _isComputingChecksums = MutableStateFlow(false)
     val isComputingChecksums: StateFlow<Boolean> = _isComputingChecksums.asStateFlow()
 
+    private val _processingMessage = MutableStateFlow<String?>(null)
+    val processingMessage: StateFlow<String?> = _processingMessage.asStateFlow()
+
     private var activeSectorSource: RandomAccessSectorSource? = null
 
     fun createNewBlankProject() {
@@ -140,6 +165,13 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
             volumeLabel = template.defaultVolumeLabel,
             preserveLegacyAutorun = preserveLegacy
         )
+        val initialCue = buildDefaultCueForState(
+            root = root,
+            fsConfig = template.defaultFileSystem,
+            capacityConfig = template.defaultCapacity,
+            volumeLabel = template.defaultVolumeLabel,
+            publisherId = _projectState.value.metadata.publisherId
+        )
         _projectState.update {
             it.copy(
                 projectId = UUID.randomUUID().toString(),
@@ -156,6 +188,8 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                         DiscTemplateId.BOOTABLE_DATA_DVD
                     )
                 ) it.bootConfig.copy(enabled = true) else BootConfig(),
+                cueSheetText = initialCue,
+                cueManuallyEdited = false,
                 statusBanner = "Loaded template: ${template.title}"
             )
         }
@@ -180,27 +214,45 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
             val updatedRoot = if (state.activeTemplate?.id == DiscTemplateId.VCD_2_0) {
                 VcdAuthoringEngine.regenerateVcdControlFiles(state.rootFolder, updatedMeta.volumeLabel)
             } else state.rootFolder
-            state.copy(metadata = updatedMeta, rootFolder = updatedRoot)
+            state.copy(metadata = updatedMeta).withSyncedCue(updatedRoot)
         }
     }
 
     fun updateFileSystemConfig(transform: (FileSystemConfig) -> FileSystemConfig) {
         _projectState.update { state ->
             val updatedFs = transform(state.fsConfig)
-            state.copy(
-                fsConfig = updatedFs,
-                capacityConfig = state.capacityConfig.copy(sectorMode = updatedFs.sectorMode)
-            )
+            val updatedCap = state.capacityConfig.copy(sectorMode = updatedFs.sectorMode)
+            val next = state.copy(fsConfig = updatedFs, capacityConfig = updatedCap)
+            if (updatedFs.outputFormat == OutputImageFormat.BIN_CUE && (!state.cueManuallyEdited || state.cueSheetText.isBlank())) {
+                next.copy(
+                    cueSheetText = buildDefaultCueForState(
+                        next.rootFolder,
+                        updatedFs,
+                        updatedCap,
+                        next.metadata.volumeLabel,
+                        next.metadata.publisherId
+                    )
+                )
+            } else next
         }
     }
 
     fun updateCapacityConfig(transform: (DiscCapacityConfig) -> DiscCapacityConfig) {
         _projectState.update { state ->
             val updatedCap = transform(state.capacityConfig)
-            state.copy(
-                capacityConfig = updatedCap,
-                fsConfig = state.fsConfig.copy(sectorMode = updatedCap.sectorMode)
-            )
+            val updatedFs = state.fsConfig.copy(sectorMode = updatedCap.sectorMode)
+            val next = state.copy(capacityConfig = updatedCap, fsConfig = updatedFs)
+            if (updatedFs.outputFormat == OutputImageFormat.BIN_CUE && (!state.cueManuallyEdited || state.cueSheetText.isBlank())) {
+                next.copy(
+                    cueSheetText = buildDefaultCueForState(
+                        next.rootFolder,
+                        updatedFs,
+                        updatedCap,
+                        next.metadata.volumeLabel,
+                        next.metadata.publisherId
+                    )
+                )
+            } else next
         }
     }
 
@@ -257,14 +309,29 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
     fun addFilesFromUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
-            val targetId = _projectState.value.currentFolderId
-            val files = uris.map { SafDocumentHelper.resolveDocumentFile(appContext, it, targetId) }
-            _projectState.update { state ->
-                var newRoot = DiscTreeManager.addEntriesToFolder(state.rootFolder, targetId, files)
-                if (state.activeTemplate?.id == DiscTemplateId.VCD_2_0) {
-                    newRoot = VcdAuthoringEngine.regenerateVcdControlFiles(newRoot, state.metadata.volumeLabel)
+            _processingMessage.value = "Processing..... Adding ${uris.size} file(s)..."
+            try {
+                val targetId = _projectState.value.currentFolderId
+                val files = withContext(Dispatchers.IO) {
+                    uris.map { uri ->
+                        runCatching {
+                            appContext.contentResolver.takePersistableUriPermission(
+                                uri,
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            )
+                        }
+                        SafDocumentHelper.resolveDocumentFile(appContext, uri, targetId)
+                    }
                 }
-                state.copy(rootFolder = newRoot, statusBanner = "Added ${files.size} file(s)")
+                _projectState.update { state ->
+                    var newRoot = DiscTreeManager.addEntriesToFolder(state.rootFolder, targetId, files)
+                    if (state.activeTemplate?.id == DiscTemplateId.VCD_2_0) {
+                        newRoot = VcdAuthoringEngine.regenerateVcdControlFiles(newRoot, state.metadata.volumeLabel)
+                    }
+                    state.withSyncedCue(newRoot, "Added ${files.size} file(s)")
+                }
+            } finally {
+                _processingMessage.value = null
             }
         }
     }
@@ -301,7 +368,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
             if (state.activeTemplate?.id == DiscTemplateId.VCD_2_0) {
                 newRoot = VcdAuthoringEngine.regenerateVcdControlFiles(newRoot, state.metadata.volumeLabel)
             }
-            state.copy(rootFolder = newRoot)
+            state.withSyncedCue(newRoot)
         }
     }
 
@@ -311,7 +378,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
             if (state.activeTemplate?.id == DiscTemplateId.VCD_2_0) {
                 newRoot = VcdAuthoringEngine.regenerateVcdControlFiles(newRoot, state.metadata.volumeLabel)
             }
-            state.copy(rootFolder = newRoot)
+            state.withSyncedCue(newRoot)
         }
     }
 
@@ -321,7 +388,114 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
             if (state.activeTemplate?.id == DiscTemplateId.VCD_2_0) {
                 newRoot = VcdAuthoringEngine.regenerateVcdControlFiles(newRoot, state.metadata.volumeLabel)
             }
-            state.copy(rootFolder = newRoot)
+            state.withSyncedCue(newRoot)
+        }
+    }
+
+    fun moveEntryOrder(entryId: String, delta: Int) {
+        _projectState.update { state ->
+            val newRoot = DiscTreeManager.moveEntryOrder(state.rootFolder, state.currentFolderId, entryId, delta)
+            state.withSyncedCue(newRoot)
+        }
+    }
+
+    fun updateCueSheetText(text: String) {
+        _projectState.update { it.copy(cueSheetText = text, cueManuallyEdited = true) }
+    }
+
+    fun regenerateCueSheetFromTracks() {
+        _projectState.update { state ->
+            val generated = buildDefaultCueForState(
+                root = state.rootFolder,
+                fsConfig = state.fsConfig,
+                capacityConfig = state.capacityConfig,
+                volumeLabel = state.metadata.volumeLabel,
+                publisherId = state.metadata.publisherId
+            )
+            state.copy(
+                cueSheetText = generated,
+                cueManuallyEdited = false,
+                statusBanner = "CUE sheet synced from current project tracks"
+            )
+        }
+    }
+
+    fun loadCueFileFromUri(uri: Uri) {
+        viewModelScope.launch {
+            _processingMessage.value = "Processing..... Reading .CUE file..."
+            try {
+                val cueContent = withContext(Dispatchers.IO) {
+                    appContext.contentResolver.openInputStream(uri)?.use { ins ->
+                        ins.bufferedReader().readText()
+                    } ?: throw IllegalStateException("Cannot open .CUE file")
+                }
+                _projectState.update {
+                    it.copy(
+                        cueSheetText = cueContent,
+                        cueManuallyEdited = true,
+                        fsConfig = it.fsConfig.copy(outputFormat = OutputImageFormat.BIN_CUE),
+                        statusBanner = "Loaded .CUE sheet (${cueContent.lines().size} lines)"
+                    )
+                }
+            } catch (e: Exception) {
+                _projectState.update { it.copy(statusBanner = "Failed to load .CUE: ${e.localizedMessage}") }
+            } finally {
+                _processingMessage.value = null
+            }
+        }
+    }
+
+    fun saveCueFileToUri(uri: Uri) {
+        val text = _projectState.value.cueSheetText.ifBlank {
+            val s = _projectState.value
+            buildDefaultCueForState(s.rootFolder, s.fsConfig, s.capacityConfig, s.metadata.volumeLabel, s.metadata.publisherId)
+        }
+        viewModelScope.launch {
+            _processingMessage.value = "Processing..... Saving .CUE file..."
+            try {
+                withContext(Dispatchers.IO) {
+                    appContext.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                        out.write(text.toByteArray(java.nio.charset.StandardCharsets.UTF_8))
+                        out.flush()
+                    } ?: throw IllegalStateException("Cannot write .CUE file")
+                }
+                _projectState.update { it.copy(statusBanner = "Saved .CUE sheet successfully") }
+            } catch (e: Exception) {
+                _projectState.update { it.copy(statusBanner = "Failed to save .CUE: ${e.localizedMessage}") }
+            } finally {
+                _processingMessage.value = null
+            }
+        }
+    }
+
+    fun convertAudioFileToWav(entry: DiscFile, outputUri: Uri) {
+        viewModelScope.launch {
+            _processingMessage.value = "Processing..... Converting '${entry.name}' to 16-bit 44.1 kHz WAV..."
+            try {
+                val wavBytes = withContext(Dispatchers.IO) {
+                    appContext.contentResolver.openOutputStream(outputUri, "wt")?.use { out ->
+                        AudioCdEngine.convertSourceToWav16Bit(
+                            streamResolver = streamResolver,
+                            source = entry.source,
+                            filename = entry.name,
+                            outputStream = out
+                        )
+                    } ?: throw IllegalStateException("Cannot open output WAV destination")
+                }
+                _projectState.update {
+                    it.copy(
+                        statusBanner = "Converted '${entry.name}' to 16-bit WAV (${CapacityCalculator.formatBytes(wavBytes)})"
+                    )
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Audio conversion to WAV failed", e)
+                SafDocumentHelper.deleteDocumentSilently(appContext, outputUri)
+                _projectState.update {
+                    it.copy(statusBanner = "WAV conversion failed: ${e.localizedMessage}")
+                }
+            } finally {
+                _processingMessage.value = null
+            }
         }
     }
 
@@ -349,7 +523,8 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                             bootConfig = state.bootConfig,
                             outputStream = os,
                             cueOutputStream = cs,
-                            binFilenameForCue = binDisplayName
+                            binFilenameForCue = binDisplayName,
+                            customCueSheetText = state.cueSheetText.takeIf { it.isNotBlank() && state.cueManuallyEdited }
                         ).collect { progress ->
                             _buildProgress.value = progress
                             if (progress.isCompleted) {
@@ -438,12 +613,23 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
     fun openAndInspectIso(uri: Uri) {
         viewModelScope.launch {
             _isInspecting.value = true
+            _processingMessage.value = "Processing..... Reading disc descriptors..."
             _explorerStatus.value = null
             _checksumResult.value = null
             try {
+                runCatching {
+                    appContext.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
                 activeSectorSource?.close()
-                val name = SafDocumentHelper.resolveDocumentFile(appContext, uri, "root").name
-                val source = imageReader.openSafUri(appContext, uri)
+                val name = withContext(Dispatchers.IO) {
+                    SafDocumentHelper.resolveDocumentFile(appContext, uri, "root").name
+                }
+                val source = withContext(Dispatchers.IO) {
+                    imageReader.openSafUri(appContext, uri)
+                }
                 activeSectorSource = source
                 val result = imageReader.inspectImage(source, name, uri.toString())
                 _inspectedImage.value = result
@@ -453,6 +639,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 _explorerStatus.value = "Failed to open image: ${e.localizedMessage}"
             } finally {
                 _isInspecting.value = false
+                _processingMessage.value = null
             }
         }
     }
@@ -474,110 +661,187 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun importOpenedIsoToWorkspace(): Boolean {
-        val inspected = _inspectedImage.value ?: return false
-        if (inspected.uriString.isBlank()) return false
-
-        val folderMap = linkedMapOf<String, DiscFolder>()
-        val childrenByParent = linkedMapOf<String, MutableList<DiscEntry>>()
-        childrenByParent[""] = mutableListOf()
-
-        fun ensureDir(path: String): String {
-            val clean = path.trim('/')
-            if (clean.isEmpty()) return ""
-            if (folderMap.containsKey(clean)) return clean
-            val parent = clean.substringBeforeLast('/', "")
-            if (parent.isNotEmpty()) ensureDir(parent)
-            val name = clean.substringAfterLast('/')
-            folderMap[clean] = DiscFolder(
-                id = "iso_dir_${UUID.randomUUID()}",
-                name = name,
-                parentId = if (parent.isEmpty()) "root" else folderMap[parent]?.id ?: "root"
-            )
-            childrenByParent.getOrPut(clean) { mutableListOf() }
-            return clean
+    fun importOpenedIsoToWorkspace(onComplete: () -> Unit = {}) {
+        val inspected = _inspectedImage.value ?: return
+        if (inspected.uriString.isBlank()) {
+            _explorerStatus.value = "Cannot open image in Author: missing source URI."
+            return
         }
 
-        for (entry in inspected.entries) {
-            val cleanPath = entry.path.trim('/')
-            if (cleanPath.isEmpty()) continue
-            if (entry.isDirectory) {
-                ensureDir(cleanPath)
-            } else {
-                val parentPath = cleanPath.substringBeforeLast('/', "")
-                if (parentPath.isNotEmpty()) ensureDir(parentPath)
-                val parentId = if (parentPath.isEmpty()) "root" else folderMap[parentPath]?.id ?: "root"
-                val file = DiscFile(
-                    id = "iso_file_${UUID.randomUUID()}",
-                    name = entry.name,
-                    parentId = parentId,
-                    source = FileContentSource.IsoExtentSlice(
-                        uriString = inspected.uriString,
-                        extentLba = entry.extentLba,
-                        sizeBytes = entry.sizeBytes,
-                        displayName = entry.name
+        viewModelScope.launch {
+            _processingMessage.value = "Processing..... Loading ${inspected.fileCount} files (zero-copy)..."
+            try {
+                val newState = withContext(Dispatchers.Default) {
+                    val folderMap = linkedMapOf<String, DiscFolder>()
+                    val subDirPathsByParent = linkedMapOf<String, MutableList<String>>()
+                    val filesByParent = linkedMapOf<String, MutableList<DiscEntry>>()
+                    subDirPathsByParent[""] = mutableListOf()
+                    filesByParent[""] = mutableListOf()
+
+                    fun ensureDir(path: String): String {
+                        val clean = path.trim('/')
+                        if (clean.isEmpty()) return ""
+                        if (folderMap.containsKey(clean)) return clean
+                        val parent = clean.substringBeforeLast('/', "")
+                        if (parent.isNotEmpty()) ensureDir(parent)
+                        val name = clean.substringAfterLast('/')
+                        val id = "iso_dir_$clean"
+                        folderMap[clean] = DiscFolder(
+                            id = id,
+                            name = name,
+                            parentId = if (parent.isEmpty()) "root" else "iso_dir_$parent"
+                        )
+                        subDirPathsByParent.getOrPut(parent) { mutableListOf() }.add(clean)
+                        subDirPathsByParent.getOrPut(clean) { mutableListOf() }
+                        filesByParent.getOrPut(clean) { mutableListOf() }
+                        return clean
+                    }
+
+                    for ((idx, entry) in inspected.entries.withIndex()) {
+                        val cleanPath = entry.path.trim('/')
+                        if (cleanPath.isEmpty()) continue
+                        if (entry.isDirectory) {
+                            ensureDir(cleanPath)
+                        } else {
+                            val parentPath = cleanPath.substringBeforeLast('/', "")
+                            if (parentPath.isNotEmpty()) ensureDir(parentPath)
+                            val parentId = if (parentPath.isEmpty()) "root" else "iso_dir_$parentPath"
+                            val contentSource: FileContentSource = if (entry.inlineData != null) {
+                                FileContentSource.InMemoryBytes(entry.inlineData)
+                            } else {
+                                FileContentSource.IsoExtentSlice(
+                                    uriString = inspected.uriString,
+                                    extentLba = entry.extentLba,
+                                    sizeBytes = entry.sizeBytes,
+                                    displayName = entry.name
+                                )
+                            }
+                            val file = DiscFile(
+                                id = "iso_file_$idx",
+                                name = entry.name,
+                                parentId = parentId,
+                                source = contentSource
+                            )
+                            filesByParent.getOrPut(parentPath) { mutableListOf() }.add(file)
+                        }
+                    }
+
+                    fun assemble(path: String): DiscFolder {
+                        val folder = if (path.isEmpty()) {
+                            DiscFolder(id = "root", name = "ROOT", parentId = null)
+                        } else {
+                            folderMap.getValue(path)
+                        }
+                        val subPaths = subDirPathsByParent[path].orEmpty()
+                        val subFolders = subPaths.map { assemble(it) }
+                        val files = filesByParent[path].orEmpty()
+                        return folder.copy(children = subFolders + files)
+                    }
+
+                    val hasIso = inspected.iso9660Level != null
+                    val hasUdf = inspected.udfRevision != null
+                    val preset = when {
+                        hasIso && inspected.hasJoliet && hasUdf -> FileSystemPreset.ISO_9660_JOLIET_UDF
+                        hasIso && hasUdf -> FileSystemPreset.ISO_9660_UDF
+                        hasUdf -> FileSystemPreset.UDF_ONLY
+                        hasIso && inspected.hasJoliet -> FileSystemPreset.ISO_9660_JOLIET
+                        else -> FileSystemPreset.ISO_9660
+                    }
+                    val udfRev = UdfRevision.entries.firstOrNull { it.label == inspected.udfRevision } ?: UdfRevision.REV_1_02
+                    val isoLevel = if (inspected.iso9660Level?.contains("Level 1") == true) Iso9660Level.LEVEL_1 else Iso9660Level.LEVEL_2
+
+                    val assembledRoot = assemble("")
+                    val totalPayload = DiscTreeManager.computeFolderSize(assembledRoot)
+                    val mediaPreset = when {
+                        totalPayload > DiscMediaPreset.DVD_9.defaultSectors * 2048L -> DiscMediaPreset.BLURAY_25
+                        totalPayload > DiscMediaPreset.DVD_5.defaultSectors * 2048L -> DiscMediaPreset.DVD_9
+                        totalPayload > DiscMediaPreset.CD_R_700.defaultSectors * 2048L -> DiscMediaPreset.DVD_5
+                        else -> DiscMediaPreset.CD_R_700
+                    }
+
+                    val outputFormat = if (inspected.sectorSize == 2352) OutputImageFormat.BIN_CUE else OutputImageFormat.ISO
+                    val sectorMode = if (inspected.sectorSize == 2352) SectorMode.MODE_2_FORM_1_2048 else SectorMode.MODE_1_2048
+
+                    DiscProjectUiState(
+                        projectName = inspected.filename.substringBeforeLast('.').ifBlank { "Imported Disc" },
+                        rootFolder = assembledRoot,
+                        currentFolderId = "root",
+                        fsConfig = FileSystemConfig(
+                            preset = preset,
+                            isoLevel = isoLevel,
+                            includeJoliet = inspected.hasJoliet,
+                            includeRockRidge = inspected.hasRockRidge,
+                            includeUdf = hasUdf,
+                            udfRevision = udfRev,
+                            outputFormat = outputFormat,
+                            sectorMode = sectorMode
+                        ),
+                        capacityConfig = DiscCapacityConfig(
+                            mediaPreset = mediaPreset,
+                            totalSectors = mediaPreset.defaultSectors,
+                            sectorMode = sectorMode
+                        ),
+                        metadata = DiscMetadata(
+                            volumeLabel = inspected.volumeLabel.ifBlank { "IMPORTED_DISC" },
+                            systemId = inspected.systemId.ifBlank { "ANDROID_DISCFORGE" },
+                            publisherId = inspected.publisherId,
+                            applicationId = inspected.applicationId.ifBlank { "DISCFORGE_AUTHORING_ENGINE" }
+                        ),
+                        statusBanner = "Loaded '${inspected.filename}' (${inspected.fileCount} files, zero-copy)"
                     )
-                )
-                childrenByParent.getOrPut(parentPath) { mutableListOf() }.add(file)
+                }
+
+                _projectState.value = newState
+                _processingMessage.value = null
+                onComplete()
+            } catch (e: Exception) {
+                Log.e(TAG, "Import to workspace failed", e)
+                _processingMessage.value = null
+                _explorerStatus.value = "Failed to load image into Author: ${e.localizedMessage}"
             }
         }
+    }
 
-        fun assemble(path: String): DiscFolder {
-            val folder = if (path.isEmpty()) {
-                DiscFolder(id = "root", name = "ROOT", parentId = null)
-            } else {
-                folderMap.getValue(path)
-            }
-            val subPaths = folderMap.keys.filter { it.substringBeforeLast('/', "") == path }
-            val subFolders = subPaths.map { assemble(it) }
-            val files = childrenByParent[path].orEmpty()
-            return folder.copy(children = subFolders + files)
-        }
-
-        val hasIso = inspected.iso9660Level != null
-        val hasUdf = inspected.udfRevision != null
-        val preset = when {
-            hasIso && inspected.hasJoliet && hasUdf -> FileSystemPreset.ISO_9660_JOLIET_UDF
-            hasIso && hasUdf -> FileSystemPreset.ISO_9660_UDF
-            hasUdf -> FileSystemPreset.UDF_ONLY
-            hasIso && inspected.hasJoliet -> FileSystemPreset.ISO_9660_JOLIET
-            else -> FileSystemPreset.ISO_9660
-        }
-        val udfRev = UdfRevision.entries.firstOrNull { it.label == inspected.udfRevision } ?: UdfRevision.REV_1_02
-        val isoLevel = if (inspected.iso9660Level?.contains("Level 1") == true) Iso9660Level.LEVEL_1 else Iso9660Level.LEVEL_2
-
-        val assembledRoot = assemble("")
-        val totalPayload = DiscTreeManager.computeFolderSize(assembledRoot)
-        val mediaPreset = when {
-            totalPayload > DiscMediaPreset.DVD_9.defaultSectors * 2048L -> DiscMediaPreset.BLURAY_25
-            totalPayload > DiscMediaPreset.DVD_5.defaultSectors * 2048L -> DiscMediaPreset.DVD_9
-            totalPayload > DiscMediaPreset.CD_R_700.defaultSectors * 2048L -> DiscMediaPreset.DVD_5
-            else -> DiscMediaPreset.CD_R_700
-        }
-
-        _projectState.value = DiscProjectUiState(
-            projectName = inspected.filename.substringBeforeLast('.').ifBlank { "Imported Disc" },
-            rootFolder = assembledRoot,
-            currentFolderId = "root",
-            fsConfig = FileSystemConfig(
-                preset = preset,
-                isoLevel = isoLevel,
-                includeJoliet = inspected.hasJoliet,
-                includeRockRidge = inspected.hasRockRidge,
-                includeUdf = hasUdf,
-                udfRevision = udfRev,
-                outputFormat = OutputImageFormat.ISO
-            ),
-            capacityConfig = DiscCapacityConfig(mediaPreset = mediaPreset),
-            metadata = DiscMetadata(
-                volumeLabel = inspected.volumeLabel.ifBlank { "IMPORTED_DISC" },
-                systemId = inspected.systemId.ifBlank { "ANDROID_DISCFORGE" },
-                publisherId = inspected.publisherId,
-                applicationId = inspected.applicationId.ifBlank { "DISCFORGE_AUTHORING_ENGINE" }
-            ),
-            statusBanner = "Loaded '${inspected.filename}' (${inspected.fileCount} files) into Author Workspace"
+    private fun DiscProjectUiState.withSyncedCue(newRoot: DiscFolder, banner: String? = null): DiscProjectUiState {
+        val updatedCue = if (!cueManuallyEdited && fsConfig.outputFormat == OutputImageFormat.BIN_CUE) {
+            buildDefaultCueForState(newRoot, fsConfig, capacityConfig, metadata.volumeLabel, metadata.publisherId)
+        } else cueSheetText
+        return copy(
+            rootFolder = newRoot,
+            cueSheetText = updatedCue,
+            statusBanner = banner ?: statusBanner
         )
-        return true
+    }
+
+    private fun buildDefaultCueForState(
+        root: DiscFolder,
+        fsConfig: FileSystemConfig,
+        capacityConfig: DiscCapacityConfig,
+        volumeLabel: String,
+        publisherId: String
+    ): String {
+        if (fsConfig.outputFormat != OutputImageFormat.BIN_CUE) return ""
+        val binName = volumeLabel.lowercase().replace(Regex("[^a-z0-9_-]"), "_").ifBlank { "disc_image" } + ".bin"
+        if (capacityConfig.sectorMode == SectorMode.AUDIO_2352) {
+            val tracks = AudioCdEngine.collectOrderedAudioTracks(root)
+            return AudioCdEngine.buildAudioCdCueSheet(
+                binFilename = binName,
+                title = volumeLabel.ifBlank { "Audio CD" },
+                performer = publisherId.ifBlank { "DiscForge" },
+                trackTitles = tracks.map { it.name },
+                trackSectorCounts = tracks.map { AudioCdEngine.estimateAudioCdTrackSectors(it) }
+            )
+        }
+        val mode = when (capacityConfig.sectorMode) {
+            SectorMode.MODE_2_FORM_1_2048, SectorMode.MODE_2_FORM_2_2324 -> "MODE2/2352"
+            SectorMode.AUDIO_2352 -> "AUDIO"
+            SectorMode.MODE_1_2048 -> "MODE1/2352"
+        }
+        return buildString {
+            appendLine("FILE \"$binName\" BINARY")
+            appendLine("  TRACK 01 $mode")
+            appendLine("    INDEX 01 00:00:00")
+        }
     }
 
     fun clearWorkspace() {

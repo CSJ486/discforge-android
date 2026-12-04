@@ -241,55 +241,121 @@ class IsoImageReader {
             }
         }
 
-        // Inspect UDF if VRS or AVDP at LBA 256 exists
+        // Inspect UDF if VRS or AVDP exists (check standard LBA 256, then N-1, then N-256)
         var hasUdf = false
         var udfRevisionStr: String? = null
         var udfPartitionStart = 0L
         var udfFsdRelLba = 0L
+        var udfFsdPartRef = 0
         var udfVolumeLabel = ""
+        val physicalPartitions = mutableMapOf<Int, Long>()
+        val logicalPartitionStarts = mutableMapOf<Int, Long>()
+        var metadataPartRefPending: Triple<Int, Int, Long>? = null // (logicalRef, physNum, metaFileRelLba)
 
-        if (totalSectors > 256L) {
-            val avdp = source.readSector(256L)
+        val avdpCandidates = listOfNotNull(
+            256L.takeIf { it < totalSectors },
+            (totalSectors - 1L).takeIf { it > 256L },
+            (totalSectors - 256L).takeIf { it > 256L }
+        ).distinct()
+
+        for (avdpLba in avdpCandidates) {
+            val avdp = source.readSector(avdpLba)
             val tagId = getU16LE(avdp, 0)
-            if (tagId == 2 && verifyUdfTag(avdp, 0, 256L)) {
+            if (tagId == 2 && verifyUdfTag(avdp, 0, avdpLba)) {
                 hasUdf = true
-                checks.add("UDF Anchor Volume Descriptor Pointer (AVDP) verified at LBA 256")
-                val mainVdsLen = getU32LE(avdp, 16)
-                val mainVdsLba = getU32LE(avdp, 20)
-                val vdsSectors = (mainVdsLen / SECTOR_SIZE).coerceIn(1L, 32L)
-                for (i in 0 until vdsSectors) {
-                    val vSec = source.readSector(mainVdsLba + i)
-                    val vTag = getU16LE(vSec, 0)
-                    if (vTag == 8) break
-                    if (!verifyUdfTag(vSec, 0, mainVdsLba + i)) {
-                        warnings.add("UDF VDS descriptor tag CRC mismatch at LBA ${mainVdsLba + i}")
-                    }
-                    when (vTag) {
-                        1 -> {
-                            val dLen = vSec[24 + 31].toInt() and 0xFF
-                            if (dLen > 1) {
-                                udfVolumeLabel = decodeUdfCs0(vSec, 24, dLen - 1)
+                checks.add("UDF Anchor Volume Descriptor Pointer (AVDP) verified at LBA $avdpLba")
+
+                val vdsExtents = listOf(
+                    getU32LE(avdp, 16) to getU32LE(avdp, 20),
+                    getU32LE(avdp, 24) to getU32LE(avdp, 28)
+                ).filter { it.first > 0L && it.second in 1 until totalSectors }
+
+                for ((vdsLen, vdsLba) in vdsExtents) {
+                    val vdsSectors = ((vdsLen + SECTOR_SIZE - 1L) / SECTOR_SIZE).coerceIn(1L, 32L)
+                    for (i in 0 until vdsSectors) {
+                        val absLba = vdsLba + i
+                        if (absLba >= totalSectors) break
+                        val vSec = source.readSector(absLba)
+                        val vTag = getU16LE(vSec, 0)
+                        if (vTag == 8 || vTag == 0) break
+                        if (!verifyUdfTag(vSec, 0, absLba)) {
+                            warnings.add("UDF VDS descriptor tag CRC mismatch at LBA $absLba")
+                        }
+                        when (vTag) {
+                            1 -> {
+                                if (udfVolumeLabel.isBlank()) {
+                                    val dLen = vSec[24 + 31].toInt() and 0xFF
+                                    if (dLen > 1) {
+                                        udfVolumeLabel = decodeUdfCs0(vSec, 24, dLen - 1)
+                                    }
+                                }
+                            }
+                            5 -> {
+                                val pNum = getU16LE(vSec, 22)
+                                val pStart = getU32LE(vSec, 188)
+                                physicalPartitions[pNum] = pStart
+                                if (pNum == 0 || udfPartitionStart == 0L) {
+                                    udfPartitionStart = pStart
+                                }
+                            }
+                            6 -> {
+                                val revLo = vSec[240].toInt() and 0xFF
+                                val revHi = vSec[241].toInt() and 0xFF
+                                val rev = (revHi shl 8) or revLo
+                                udfRevisionStr = "UDF %x.%02x".format(rev ushr 8, rev and 0xFF)
+                                udfFsdRelLba = getU32LE(vSec, 252)
+                                udfFsdPartRef = getU16LE(vSec, 256)
+
+                                val mapLen = getU32LE(vSec, 264).toInt().coerceIn(0, SECTOR_SIZE - 440)
+                                val mapCount = getU32LE(vSec, 268).toInt().coerceIn(0, 16)
+                                var mpPos = 440
+                                var mpIdx = 0
+                                while (mpIdx < mapCount && mpPos + 6 <= 440 + mapLen) {
+                                    val mapType = vSec[mpPos].toInt() and 0xFF
+                                    val entryLen = vSec[mpPos + 1].toInt() and 0xFF
+                                    if (entryLen < 6 || mpPos + entryLen > 440 + mapLen) break
+                                    if (mapType == 1) {
+                                        val physNum = getU16LE(vSec, mpPos + 4)
+                                        logicalPartitionStarts[mpIdx] = physicalPartitions[physNum] ?: udfPartitionStart
+                                    } else if (mapType == 2 && entryLen >= 64) {
+                                        val mapId = String(vSec, mpPos + 5, 23, StandardCharsets.US_ASCII)
+                                        val physNum = getU16LE(vSec, mpPos + 38)
+                                        if (mapId.startsWith("*UDF Metadata")) {
+                                            val metaFeRel = getU32LE(vSec, mpPos + 40)
+                                            metadataPartRefPending = Triple(mpIdx, physNum, metaFeRel)
+                                        } else {
+                                            logicalPartitionStarts[mpIdx] = physicalPartitions[physNum] ?: udfPartitionStart
+                                        }
+                                    }
+                                    mpPos += entryLen
+                                    mpIdx++
+                                }
                             }
                         }
-                        5 -> {
-                            udfPartitionStart = getU32LE(vSec, 188)
-                        }
-                        6 -> {
-                            val revLo = vSec[240].toInt() and 0xFF
-                            val revHi = vSec[241].toInt() and 0xFF
-                            val rev = (revHi shl 8) or revLo
-                            udfRevisionStr = "UDF %x.%02x".format(rev ushr 8, rev and 0xFF)
-                            udfFsdRelLba = getU32LE(vSec, 252)
-                        }
+                    }
+                    if (physicalPartitions.isNotEmpty() && udfRevisionStr != null) break
+                }
+
+                // Resolve logical partition table after both Tag 5 and Tag 6 are scanned
+                for ((idx, baseLba) in physicalPartitions) {
+                    logicalPartitionStarts.putIfAbsent(idx, baseLba)
+                }
+                metadataPartRefPending?.let { (logRef, physNum, metaFeRel) ->
+                    val basePhys = physicalPartitions[physNum] ?: udfPartitionStart
+                    val resolvedMetaStart = resolveUdfMetadataPartitionStart(source, basePhys, metaFeRel)
+                    if (resolvedMetaStart > 0L) {
+                        logicalPartitionStarts[logRef] = resolvedMetaStart
                     }
                 }
+
                 if (udfVrsFound) {
                     checks.add("UDF Volume Recognition Sequence ($udfNsr) verified")
                 }
+                break
             }
         }
 
-        // Traverse directory hierarchy (prefer Joliet -> UDF -> ISO 9660)
+        // Traverse directory hierarchy (prefer Joliet -> UDF -> ISO 9660 with fallback)
         val entries = mutableListOf<InspectedDiscEntry>()
         var fileCount = 0
         var dirCount = 0
@@ -312,14 +378,34 @@ class IsoImageReader {
                 traverseIsoTree(source, jolietRootLba, jolietRootSize, "", isJoliet = true, hasRockRidge = false, entries)
                 isoLevelDetected = "ISO 9660 + Joliet"
             } else if (hasUdf && udfPartitionStart > 0L) {
-                traverseUdfTree(source, udfPartitionStart, udfFsdRelLba, entries)
+                traverseUdfTree(
+                    source = source,
+                    defaultPartStart = udfPartitionStart,
+                    logicalPartitionStarts = logicalPartitionStarts,
+                    fsdRelLba = udfFsdRelLba,
+                    fsdPartRef = udfFsdPartRef,
+                    totalSectors = totalSectors,
+                    out = entries
+                )
                 isoLevelDetected = "ISO 9660"
+                if (entries.isEmpty() && isoRootLba > 0L) {
+                    traverseIsoTree(source, isoRootLba, isoRootSize, "", isJoliet = false, hasRockRidge = hasRockRidge, entries)
+                    isoLevelDetected = detectIsoLevel(entries)
+                }
             } else if (isoRootLba > 0L) {
                 traverseIsoTree(source, isoRootLba, isoRootSize, "", isJoliet = false, hasRockRidge = hasRockRidge, entries)
                 isoLevelDetected = detectIsoLevel(entries)
             }
         } else if (hasUdf && udfPartitionStart > 0L) {
-            traverseUdfTree(source, udfPartitionStart, udfFsdRelLba, entries)
+            traverseUdfTree(
+                source = source,
+                defaultPartStart = udfPartitionStart,
+                logicalPartitionStarts = logicalPartitionStarts,
+                fsdRelLba = udfFsdRelLba,
+                fsdPartRef = udfFsdPartRef,
+                totalSectors = totalSectors,
+                out = entries
+            )
         }
 
         for (e in entries) {
@@ -411,6 +497,13 @@ class IsoImageReader {
         onProgress: ((Long, Long) -> Unit)? = null
     ) = withContext(Dispatchers.IO) {
         if (entry.isDirectory || entry.sizeBytes == 0L) return@withContext
+        val inline = entry.inlineData
+        if (inline != null) {
+            output.write(inline)
+            onProgress?.invoke(inline.size.toLong(), entry.sizeBytes)
+            output.flush()
+            return@withContext
+        }
         val buf = ByteArray(64 * 1024)
         var remaining = entry.sizeBytes
         var offset = 0L
@@ -506,79 +599,317 @@ class IsoImageReader {
         }
     }
 
+    private fun resolveUdfMetadataPartitionStart(
+        source: RandomAccessSectorSource,
+        physicalPartStart: Long,
+        metaFeRelLba: Long
+    ): Long {
+        return try {
+            val absLba = physicalPartStart + metaFeRelLba
+            if (absLba * SECTOR_SIZE >= source.totalRawBytes) return 0L
+            val fe = source.readSector(absLba)
+            val tagId = getU16LE(fe, 0)
+            if (tagId != 261 && tagId != 266) return 0L
+            val eaLen = getU32LE(fe, if (tagId == 266) 192 else 168).toInt()
+            val adLen = getU32LE(fe, if (tagId == 266) 196 else 172).toInt()
+            val adOff = (if (tagId == 266) 216 else 176) + eaLen
+            val adType = getU16LE(fe, 34) and 0x07
+            if (adOff + 8 > SECTOR_SIZE || adLen < 8) return 0L
+            val relLoc = when (adType) {
+                0 -> getU32LE(fe, adOff + 4)
+                1 -> getU32LE(fe, adOff + 4)
+                2 -> if (adOff + 16 <= SECTOR_SIZE) getU32LE(fe, adOff + 12) else 0L
+                else -> 0L
+            }
+            if (relLoc > 0L) physicalPartStart + relLoc else 0L
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
     private suspend fun traverseUdfTree(
         source: RandomAccessSectorSource,
-        partStart: Long,
+        defaultPartStart: Long,
+        logicalPartitionStarts: Map<Int, Long>,
         fsdRelLba: Long,
+        fsdPartRef: Int,
+        totalSectors: Long,
         out: MutableList<InspectedDiscEntry>
     ) {
-        val fsdSec = source.readSector(partStart + fsdRelLba)
+        val fsdBase = logicalPartitionStarts[fsdPartRef] ?: defaultPartStart
+        val fsdAbs = fsdBase + fsdRelLba
+        if (fsdAbs < 0L || fsdAbs >= totalSectors) return
+        val fsdSec = source.readSector(fsdAbs)
         if (getU16LE(fsdSec, 0) != 256) return
         val rootFeRelLba = getU32LE(fsdSec, 404)
-        traverseUdfDir(source, partStart, rootFeRelLba, "", out)
+        val rootFePartRef = getU16LE(fsdSec, 408)
+        traverseUdfDir(
+            source = source,
+            defaultPartStart = defaultPartStart,
+            logicalPartitionStarts = logicalPartitionStarts,
+            partRef = rootFePartRef,
+            feRelLba = rootFeRelLba,
+            parentPath = "",
+            totalSectors = totalSectors,
+            visited = mutableSetOf(),
+            out = out
+        )
+    }
+
+    private fun readUdfFileEntryData(
+        source: RandomAccessSectorSource,
+        defaultPartStart: Long,
+        logicalPartitionStarts: Map<Int, Long>,
+        partRef: Int,
+        feSec: ByteArray,
+        totalSectors: Long
+    ): ByteArray {
+        val tagId = getU16LE(feSec, 0)
+        if (tagId != 261 && tagId != 266) return ByteArray(0)
+        val infoLen = getU64LE(feSec, 56).coerceIn(0L, 16L * 1024L * 1024L).toInt()
+        if (infoLen == 0) return ByteArray(0)
+
+        val eaLen = getU32LE(feSec, if (tagId == 266) 192 else 168).toInt().coerceAtLeast(0)
+        val adLen = getU32LE(feSec, if (tagId == 266) 196 else 172).toInt().coerceAtLeast(0)
+        val adOff = (if (tagId == 266) 216 else 176) + eaLen
+        val adType = getU16LE(feSec, 34) and 0x07
+        if (adOff >= SECTOR_SIZE) return ByteArray(0)
+        val safeAdEnd = minOf(SECTOR_SIZE, adOff + adLen)
+
+        if (adType == 3) {
+            val copyLen = minOf(infoLen, safeAdEnd - adOff)
+            return if (copyLen > 0) feSec.copyOfRange(adOff, adOff + copyLen) else ByteArray(0)
+        }
+
+        val out = ByteArray(infoLen)
+        var written = 0
+        var p = adOff
+        val step = when (adType) {
+            0 -> 8
+            1 -> 16
+            2 -> 20
+            else -> return ByteArray(0)
+        }
+
+        val currentPartBase = logicalPartitionStarts[partRef] ?: defaultPartStart
+        while (p + step <= safeAdEnd && written < infoLen) {
+            val rawLen = getU32LE(feSec, p)
+            val extType = (rawLen ushr 30).toInt() and 0x03
+            val extBytes = (rawLen and 0x3FFFFFFFL).toInt()
+            if (extBytes == 0) break
+
+            val extRelLba: Long
+            val extPartBase: Long
+            when (adType) {
+                0 -> {
+                    extRelLba = getU32LE(feSec, p + 4)
+                    extPartBase = currentPartBase
+                }
+                1 -> {
+                    extRelLba = getU32LE(feSec, p + 4)
+                    val targetRef = getU16LE(feSec, p + 8)
+                    extPartBase = logicalPartitionStarts[targetRef] ?: currentPartBase
+                }
+                else -> {
+                    extRelLba = getU32LE(feSec, p + 12)
+                    val targetRef = getU16LE(feSec, p + 16)
+                    extPartBase = logicalPartitionStarts[targetRef] ?: currentPartBase
+                }
+            }
+
+            if (extType == 3) {
+                // Continuation Allocation Descriptor pointing to next AD sector
+                val nextAbs = extPartBase + extRelLba
+                if (nextAbs in 0 until totalSectors) {
+                    val contSec = source.readSector(nextAbs)
+                    // Copy continuation ADs into local loop? Break safely after reading up to infoLen.
+                    var cp = 0
+                    val contEnd = minOf(SECTOR_SIZE, extBytes)
+                    while (cp + step <= contEnd && written < infoLen) {
+                        val cRawLen = getU32LE(contSec, cp)
+                        val cBytes = (cRawLen and 0x3FFFFFFFL).toInt()
+                        if (cBytes == 0) break
+                        val cRelLba = when (adType) {
+                            0, 1 -> getU32LE(contSec, cp + 4)
+                            else -> getU32LE(contSec, cp + 12)
+                        }
+                        val cPart = when (adType) {
+                            1 -> logicalPartitionStarts[getU16LE(contSec, cp + 8)] ?: extPartBase
+                            2 -> logicalPartitionStarts[getU16LE(contSec, cp + 16)] ?: extPartBase
+                            else -> extPartBase
+                        }
+                        val toCopy = minOf(cBytes, infoLen - written)
+                        var extDone = 0
+                        val sectors = (toCopy + SECTOR_SIZE - 1) / SECTOR_SIZE
+                        for (s in 0 until sectors) {
+                            val abs = cPart + cRelLba + s
+                            if (abs !in 0 until totalSectors) break
+                            val secData = source.readSector(abs)
+                            val chunk = minOf(SECTOR_SIZE, toCopy - extDone, infoLen - written)
+                            if (chunk <= 0) break
+                            System.arraycopy(secData, 0, out, written, chunk)
+                            written += chunk
+                            extDone += chunk
+                        }
+                        cp += step
+                    }
+                }
+                break
+            } else if (extType == 0) {
+                val toCopy = minOf(extBytes, infoLen - written)
+                var extDone = 0
+                val sectors = (toCopy + SECTOR_SIZE - 1) / SECTOR_SIZE
+                for (s in 0 until sectors) {
+                    val abs = extPartBase + extRelLba + s
+                    if (abs !in 0 until totalSectors) break
+                    val secData = source.readSector(abs)
+                    val chunk = minOf(SECTOR_SIZE, toCopy - extDone, infoLen - written)
+                    if (chunk <= 0) break
+                    System.arraycopy(secData, 0, out, written, chunk)
+                    written += chunk
+                    extDone += chunk
+                }
+            } else {
+                // Unrecorded extent (zeros)
+                val toZero = minOf(extBytes, infoLen - written)
+                written += toZero
+            }
+            p += step
+        }
+        return if (written == infoLen) out else out.copyOf(written)
+    }
+
+    private fun extractFirstExtentInfo(
+        defaultPartStart: Long,
+        logicalPartitionStarts: Map<Int, Long>,
+        partRef: Int,
+        feSec: ByteArray,
+        infoLen: Long
+    ): Pair<Long, ByteArray?> {
+        if (infoLen <= 0L) return 0L to null
+        val tagId = getU16LE(feSec, 0)
+        if (tagId != 261 && tagId != 266) return 0L to null
+        val eaLen = getU32LE(feSec, if (tagId == 266) 192 else 168).toInt().coerceAtLeast(0)
+        val adLen = getU32LE(feSec, if (tagId == 266) 196 else 172).toInt().coerceAtLeast(0)
+        val adOff = (if (tagId == 266) 216 else 176) + eaLen
+        val adType = getU16LE(feSec, 34) and 0x07
+        if (adOff >= SECTOR_SIZE) return 0L to null
+        val safeEnd = minOf(SECTOR_SIZE, adOff + adLen)
+
+        if (adType == 3) {
+            val inlineSize = minOf(infoLen.toInt(), safeEnd - adOff)
+            return if (inlineSize > 0) {
+                0L to feSec.copyOfRange(adOff, adOff + inlineSize)
+            } else 0L to null
+        }
+        val partBase = logicalPartitionStarts[partRef] ?: defaultPartStart
+        return when (adType) {
+            0 -> if (adOff + 8 <= safeEnd) (partBase + getU32LE(feSec, adOff + 4)) to null else 0L to null
+            1 -> if (adOff + 16 <= safeEnd) {
+                val targetRef = getU16LE(feSec, adOff + 8)
+                val base = logicalPartitionStarts[targetRef] ?: partBase
+                (base + getU32LE(feSec, adOff + 4)) to null
+            } else 0L to null
+            2 -> if (adOff + 20 <= safeEnd) {
+                val targetRef = getU16LE(feSec, adOff + 16)
+                val base = logicalPartitionStarts[targetRef] ?: partBase
+                (base + getU32LE(feSec, adOff + 12)) to null
+            } else 0L to null
+            else -> 0L to null
+        }
     }
 
     private suspend fun traverseUdfDir(
         source: RandomAccessSectorSource,
-        partStart: Long,
+        defaultPartStart: Long,
+        logicalPartitionStarts: Map<Int, Long>,
+        partRef: Int,
         feRelLba: Long,
         parentPath: String,
+        totalSectors: Long,
+        visited: MutableSet<Pair<Int, Long>>,
         out: MutableList<InspectedDiscEntry>
     ) {
-        val feSec = source.readSector(partStart + feRelLba)
+        if (!visited.add(partRef to feRelLba)) return
+        val partBase = logicalPartitionStarts[partRef] ?: defaultPartStart
+        val feAbs = partBase + feRelLba
+        if (feAbs !in 0 until totalSectors) return
+
+        val feSec = source.readSector(feAbs)
         val tagId = getU16LE(feSec, 0)
         if (tagId != 261 && tagId != 266) return
-        val infoLen = getU64LE(feSec, 56)
-        val adOffset = if (tagId == 266) 216 else 176
-        val adLen = getU32LE(feSec, if (tagId == 266) 196 else 172).toInt()
-        if (adLen < 8 || infoLen <= 0L) return
 
-        val fidRelLba = getU32LE(feSec, adOffset + 4)
-        val fidSectors = ((infoLen + SECTOR_SIZE - 1L) / SECTOR_SIZE).toInt()
-        val fidBuf = ByteArray(fidSectors * SECTOR_SIZE)
-        for (i in 0 until fidSectors) {
-            val sec = source.readSector(partStart + fidRelLba + i)
-            System.arraycopy(sec, 0, fidBuf, i * SECTOR_SIZE, SECTOR_SIZE)
-        }
+        val fidBuf = readUdfFileEntryData(source, defaultPartStart, logicalPartitionStarts, partRef, feSec, totalSectors)
+        if (fidBuf.size < 38) return
 
         var pos = 0
-        while (pos + 38 <= infoLen.toInt()) {
+        while (pos + 38 <= fidBuf.size) {
             currentCoroutineContext().ensureActive()
             val fidTag = getU16LE(fidBuf, pos)
+            if (fidTag == 0) {
+                val nextSec = ((pos / SECTOR_SIZE) + 1) * SECTOR_SIZE
+                if (nextSec > pos && nextSec + 38 <= fidBuf.size) {
+                    pos = nextSec
+                    continue
+                }
+                break
+            }
             if (fidTag != 257) break
             val chars = fidBuf[pos + 18].toInt() and 0xFF
             val idLen = fidBuf[pos + 19].toInt() and 0xFF
             val childFeRelLba = getU32LE(fidBuf, pos + 24)
+            val childPartRef = getU16LE(fidBuf, pos + 28)
             val implLen = getU16LE(fidBuf, pos + 36)
             val isParent = (chars and 0x08) != 0
+            val isDeleted = (chars and 0x04) != 0
             val isDir = (chars and 0x02) != 0
 
-            if (!isParent && idLen > 0) {
-                val name = decodeUdfCs0(fidBuf, pos + 38 + implLen, idLen)
-                val path = if (parentPath.isEmpty()) "/$name" else "$parentPath/$name"
-                val childFe = source.readSector(partStart + childFeRelLba)
-                val childTag = getU16LE(childFe, 0)
-                val childInfoLen = getU64LE(childFe, 56)
-                val childAdOff = if (childTag == 266) 216 else 176
-                val childAdLen = getU32LE(childFe, if (childTag == 266) 196 else 172).toInt()
-                val childDataRel = if (childAdLen >= 8) getU32LE(childFe, childAdOff + 4) else 0L
-
-                out.add(
-                    InspectedDiscEntry(
-                        path = path,
-                        name = name,
-                        isDirectory = isDir,
-                        sizeBytes = childInfoLen,
-                        extentLba = if (childInfoLen > 0L) partStart + childDataRel else 0L,
-                        modifiedTimestamp = ""
-                    )
-                )
-                if (isDir) {
-                    traverseUdfDir(source, partStart, childFeRelLba, path, out)
-                }
-            }
             val rawLen = 38 + implLen + idLen
             val paddedLen = (rawLen + 3) and 3.inv()
+            if (paddedLen <= 0 || pos + rawLen > fidBuf.size) break
+
+            if (!isParent && !isDeleted && idLen > 0) {
+                val name = decodeUdfCs0(fidBuf, pos + 38 + implLen, idLen)
+                if (name.isNotEmpty()) {
+                    val path = if (parentPath.isEmpty()) "/$name" else "$parentPath/$name"
+                    val childBase = logicalPartitionStarts[childPartRef] ?: defaultPartStart
+                    val childFeAbs = childBase + childFeRelLba
+                    if (childFeAbs in 0 until totalSectors) {
+                        val childFe = source.readSector(childFeAbs)
+                        val childInfoLen = getU64LE(childFe, 56)
+                        val (extentAbsLba, inlineData) = if (isDir) {
+                            0L to null
+                        } else {
+                            extractFirstExtentInfo(defaultPartStart, logicalPartitionStarts, childPartRef, childFe, childInfoLen)
+                        }
+
+                        out.add(
+                            InspectedDiscEntry(
+                                path = path,
+                                name = name,
+                                isDirectory = isDir,
+                                sizeBytes = childInfoLen,
+                                extentLba = extentAbsLba,
+                                modifiedTimestamp = "",
+                                inlineData = inlineData
+                            )
+                        )
+                        if (isDir) {
+                            traverseUdfDir(
+                                source = source,
+                                defaultPartStart = defaultPartStart,
+                                logicalPartitionStarts = logicalPartitionStarts,
+                                partRef = childPartRef,
+                                feRelLba = childFeRelLba,
+                                parentPath = path,
+                                totalSectors = totalSectors,
+                                visited = visited,
+                                out = out
+                            )
+                        }
+                    }
+                }
+            }
             pos += paddedLen
         }
     }

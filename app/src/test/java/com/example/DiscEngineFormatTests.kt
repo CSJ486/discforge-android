@@ -626,5 +626,248 @@ class DiscEngineFormatTests {
             assertArrayEquals(extraPayload, outAdded.toByteArray())
         }
     }
+
+    @Test
+    fun `udf 102 inline allocation descriptors and extended attributes list and extract files`() = runBlocking {
+        // Build a synthetic UDF 1.02 image where the root directory FE uses adType=3 (inline FIDs)
+        // and a file FE uses adType=3 (inline payload bytes) + eaLen=16.
+        val inlineFileBytes = "DVD UDF Inline Payload OK!".toByteArray()
+        val fsdSec = ByteArray(2048)
+        val fidOut = ByteArrayOutputStream()
+
+        fun makeFid(chars: Int, name: String, feRelLba: Long, fidRelLba: Long): ByteArray {
+            val idBytes = if (name.isEmpty()) ByteArray(0) else BinaryPrimitives.encodeUdfCs0Identifier(name)
+            val rawLen = 38 + idBytes.size
+            val padded = (rawLen + 3) and 3.inv()
+            return ByteArray(padded).apply {
+                BinaryPrimitives.putU16LE(this, 16, 1)
+                this[18] = chars.toByte()
+                this[19] = idBytes.size.toByte()
+                BinaryPrimitives.putU32LE(this, 20, 2048L)
+                BinaryPrimitives.putU32LE(this, 24, feRelLba)
+                BinaryPrimitives.putU16LE(this, 28, 0)
+                BinaryPrimitives.putU16LE(this, 36, 0)
+                System.arraycopy(idBytes, 0, this, 38, idBytes.size)
+                BinaryPrimitives.writeUdfDescriptorTag(this, 0, 257, 2, 1, fidRelLba, padded)
+            }
+        }
+
+        // Root FE at relLba=2, VIDEO_TS folder FE at relLba=3, TINY.IFO inline file FE at relLba=4
+        fidOut.write(makeFid(0x0A, "", 2L, 2L))
+        fidOut.write(makeFid(0x02, "VIDEO_TS", 3L, 2L))
+        val rootFidBytes = fidOut.toByteArray()
+
+        val rootFe = ByteArray(2048).apply {
+            BinaryPrimitives.putU16LE(this, 20, 4)
+            this[27] = 4
+            BinaryPrimitives.putU16LE(this, 34, 3) // adType = 3 (inline!)
+            BinaryPrimitives.putU64LE(this, 56, rootFidBytes.size.toLong())
+            BinaryPrimitives.putU32LE(this, 168, 16L) // eaLen = 16
+            BinaryPrimitives.putU32LE(this, 172, rootFidBytes.size.toLong())
+            System.arraycopy(rootFidBytes, 0, this, 176 + 16, rootFidBytes.size)
+            BinaryPrimitives.writeUdfDescriptorTag(this, 0, 261, 2, 1, 2L, 176 + 16 + rootFidBytes.size)
+        }
+
+        val subFidOut = ByteArrayOutputStream().apply {
+            write(makeFid(0x0A, "", 2L, 3L))
+            write(makeFid(0x00, "TINY.IFO", 4L, 3L))
+        }
+        val subFidBytes = subFidOut.toByteArray()
+        val videoTsFe = ByteArray(2048).apply {
+            BinaryPrimitives.putU16LE(this, 20, 4)
+            this[27] = 4
+            BinaryPrimitives.putU16LE(this, 34, 3) // adType = 3 inline!
+            BinaryPrimitives.putU64LE(this, 56, subFidBytes.size.toLong())
+            BinaryPrimitives.putU32LE(this, 168, 0L)
+            BinaryPrimitives.putU32LE(this, 172, subFidBytes.size.toLong())
+            System.arraycopy(subFidBytes, 0, this, 176, subFidBytes.size)
+            BinaryPrimitives.writeUdfDescriptorTag(this, 0, 261, 2, 1, 3L, 176 + subFidBytes.size)
+        }
+
+        val tinyFileFe = ByteArray(2048).apply {
+            BinaryPrimitives.putU16LE(this, 20, 4)
+            this[27] = 5
+            BinaryPrimitives.putU16LE(this, 34, 3) // adType = 3 inline!
+            BinaryPrimitives.putU64LE(this, 56, inlineFileBytes.size.toLong())
+            BinaryPrimitives.putU32LE(this, 168, 16L) // eaLen = 16
+            BinaryPrimitives.putU32LE(this, 172, inlineFileBytes.size.toLong())
+            System.arraycopy(inlineFileBytes, 0, this, 176 + 16, inlineFileBytes.size)
+            BinaryPrimitives.writeUdfDescriptorTag(this, 0, 261, 2, 1, 4L, 176 + 16 + inlineFileBytes.size)
+        }
+
+        val partStart = 257L
+        val totalSectors = 270L
+        val imageBytes = ByteArray((totalSectors * 2048L).toInt())
+        fun writeSec(lba: Long, data: ByteArray) {
+            System.arraycopy(data, 0, imageBytes, (lba * 2048L).toInt(), minOf(data.size, 2048))
+        }
+        val meta = DiscMetadata(volumeLabel = "DVD_INLINE")
+        for ((idx, sec) in UdfVolumeBuilder.buildVrsSectors(UdfRevision.REV_1_02).withIndex()) {
+            writeSec(16L + idx, sec)
+        }
+        val vds = UdfVolumeBuilder.buildVolumeDescriptorSequence(32L, UdfRevision.REV_1_02, meta, partStart, 10L, 64L)
+        for (i in 0 until 16) writeSec(32L + i, vds.copyOfRange(i * 2048, (i + 1) * 2048))
+        writeSec(256L, UdfVolumeBuilder.buildAvdpSector(256L, UdfRevision.REV_1_02, 32L, 32L))
+        val builtFsd = UdfVolumeBuilder.buildFileSetDescriptor(UdfRevision.REV_1_02, meta, 2L)
+        writeSec(partStart + 0L, builtFsd.copyOfRange(0, 2048))
+        writeSec(partStart + 2L, rootFe)
+        writeSec(partStart + 3L, videoTsFe)
+        writeSec(partStart + 4L, tinyFileFe)
+
+        val udfIso = File(tempFolder.root, "dvd_udf_inline.iso")
+        udfIso.writeBytes(imageBytes)
+
+        val reader = IsoImageReader()
+        reader.openLocalFile(udfIso).use { src ->
+            val info = reader.inspectImage(src, udfIso.name, "")
+            assertEquals(1, info.directoryCount)
+            assertEquals(1, info.fileCount)
+            val entry = info.entries.first { it.path == "/VIDEO_TS/TINY.IFO" }
+            assertNotNull(entry.inlineData)
+            val extracted = ByteArrayOutputStream()
+            reader.extractEntryToStream(src, entry, extracted)
+            assertArrayEquals(inlineFileBytes, extracted.toByteArray())
+        }
+    }
+
+    @Test
+    fun `audio cd engine converts mono wav and aiff to 16bit wav and builds multi-track bin cue`() = runBlocking {
+        // 1. Build a 22,050 Hz Mono 16-bit LE WAV (approx 0.1s = 2205 samples -> doubles to ~4410 stereo frames at 44100Hz)
+        val wavSamples = 2205
+        val wavDataBytes = wavSamples * 2
+        val wavOut = ByteArrayOutputStream().apply {
+            write("RIFF".toByteArray())
+            val u32 = ByteArray(4)
+            BinaryPrimitives.putU32LE(u32, 0, (36 + wavDataBytes).toLong()); write(u32)
+            write("WAVE".toByteArray())
+            write("fmt ".toByteArray())
+            BinaryPrimitives.putU32LE(u32, 0, 16L); write(u32)
+            val u16 = ByteArray(2)
+            BinaryPrimitives.putU16LE(u16, 0, 1); write(u16) // PCM
+            BinaryPrimitives.putU16LE(u16, 0, 1); write(u16) // Mono
+            BinaryPrimitives.putU32LE(u32, 0, 22050L); write(u32) // 22.05 kHz
+            BinaryPrimitives.putU32LE(u32, 0, 44100L); write(u32) // byteRate
+            BinaryPrimitives.putU16LE(u16, 0, 2); write(u16) // blockAlign
+            BinaryPrimitives.putU16LE(u16, 0, 16); write(u16) // 16-bit
+            write("data".toByteArray())
+            BinaryPrimitives.putU32LE(u32, 0, wavDataBytes.toLong()); write(u32)
+            for (i in 0 until wavSamples) {
+                val sample = ((i * 17) % 10000).toShort()
+                write(sample.toInt() and 0xFF)
+                write((sample.toInt() ushr 8) and 0xFF)
+            }
+        }
+        val monoWavBytes = wavOut.toByteArray()
+
+        // 2. Build a 44,100 Hz Stereo 16-bit BE AIFF (588 frames = exact 1 CD-DA sector = 2352 bytes PCM)
+        val aiffFrames = 588
+        val aiffPcmBytes = aiffFrames * 4
+        val aiffOut = ByteArrayOutputStream().apply {
+            fun put32BE(v: Long) {
+                write(((v ushr 24) and 0xFF).toInt())
+                write(((v ushr 16) and 0xFF).toInt())
+                write(((v ushr 8) and 0xFF).toInt())
+                write((v and 0xFF).toInt())
+            }
+            fun put16BE(v: Int) {
+                write((v ushr 8) and 0xFF)
+                write(v and 0xFF)
+            }
+            write("FORM".toByteArray())
+            put32BE((4 + 26 + 16 + aiffPcmBytes).toLong())
+            write("AIFF".toByteArray())
+            write("COMM".toByteArray())
+            put32BE(18L)
+            put16BE(2) // channels
+            put32BE(aiffFrames.toLong())
+            put16BE(16) // bits
+            // 44100 Hz in 80-bit IEEE 754 extended: 0x400E, 0xAC44, 0x0000...
+            write(byteArrayOf(0x40, 0x0E, 0xAC.toByte(), 0x44, 0, 0, 0, 0, 0, 0))
+            write("SSND".toByteArray())
+            put32BE((8 + aiffPcmBytes).toLong())
+            put32BE(0L); put32BE(0L)
+            for (i in 0 until aiffFrames * 2) {
+                put16BE((i * 13) % 5000)
+            }
+        }
+        val aiffBytes = aiffOut.toByteArray()
+
+        val resolver = ContentStreamResolver(null)
+        val convertedWav = ByteArrayOutputStream()
+        AudioCdEngine.convertSourceToWav16Bit(
+            streamResolver = resolver,
+            source = FileContentSource.InMemoryBytes(monoWavBytes),
+            filename = "track_mono.wav",
+            outputStream = convertedWav
+        )
+        val outWavBytes = convertedWav.toByteArray()
+        assertEquals("RIFF", String(outWavBytes, 0, 4))
+        assertEquals("WAVE", String(outWavBytes, 8, 4))
+        assertEquals(2, BinaryPrimitives.getU16LE(outWavBytes, 22))
+        assertEquals(44100L, BinaryPrimitives.getU32LE(outWavBytes, 24))
+        assertEquals(16, BinaryPrimitives.getU16LE(outWavBytes, 34))
+        assertTrue(outWavBytes.size > 44 + 4400 * 4)
+
+        // Build multi-track Audio CD BIN + CUE
+        val audioRoot = DiscFolder(
+            id = "root",
+            name = "ROOT",
+            parentId = null,
+            children = listOf(
+                DiscFile("t1", "01_Track.wav", "root", source = FileContentSource.InMemoryBytes(monoWavBytes)),
+                DiscFile("t2", "02_Track.aiff", "root", source = FileContentSource.InMemoryBytes(aiffBytes))
+            )
+        )
+        val binFile = File(tempFolder.root, "audio_cd.bin")
+        val cueOut = ByteArrayOutputStream()
+        val writer = DiscImageWriterEngine(resolver)
+        val fsCfg = FileSystemConfig(
+            preset = FileSystemPreset.ISO_9660,
+            isoLevel = Iso9660Level.LEVEL_1,
+            includeJoliet = false,
+            outputFormat = OutputImageFormat.BIN_CUE,
+            sectorMode = SectorMode.AUDIO_2352
+        )
+        val capCfg = DiscCapacityConfig(
+            mediaPreset = DiscMediaPreset.CD_R_700,
+            totalSectors = DiscMediaPreset.CD_R_700.defaultSectors,
+            sectorMode = SectorMode.AUDIO_2352
+        )
+        FileOutputStream(binFile).use { os ->
+            val prog = writer.writeImage(
+                root = audioRoot,
+                fsConfig = fsCfg,
+                capacityConfig = capCfg,
+                metadata = DiscMetadata(volumeLabel = "MY_MIX"),
+                bootConfig = BootConfig(),
+                outputStream = os,
+                cueOutputStream = cueOut,
+                binFilenameForCue = "audio_cd.bin"
+            ).toList()
+            assertTrue(prog.last().isCompleted)
+        }
+        assertTrue(binFile.length() >= 2352L * 2L)
+        assertEquals(0L, binFile.length() % 2352L)
+        val cueText = cueOut.toString()
+        assertTrue(cueText.contains("FILE \"audio_cd.bin\" BINARY"))
+        assertTrue(cueText.contains("TRACK 01 AUDIO"))
+        assertTrue(cueText.contains("TRACK 02 AUDIO"))
+        assertTrue(cueText.contains("INDEX 01 00:00:00"))
+        assertTrue(AudioCdEngine.validateCueSheet(cueText).isEmpty())
+    }
+
+    @Test
+    fun `supported format specs list requested vcd, sacd, dvd, and audio cd extensions`() {
+        val vcdSpec = DiscFormatRules.formatSpecForTemplate(DiscTemplateId.VCD_2_0)!!
+        assertTrue(vcdSpec.primaryExtensions.containsAll(listOf("MPG", "MPEG", "DAT", "AVI", "M2V")))
+
+        val dvdSpec = DiscFormatRules.formatSpecForTemplate(DiscTemplateId.DVD_VIDEO)!!
+        assertTrue(dvdSpec.primaryExtensions.containsAll(listOf("MPG", "MPEG", "VOB", "M2V")))
+
+        val audioSpec = DiscFormatRules.formatSpecForTemplate(DiscTemplateId.AUDIO_CD)!!
+        assertTrue("WAV" in audioSpec.primaryExtensions)
+        assertTrue(audioSpec.autoConvertedExtensions.containsAll(listOf("MP3", "AIFF", "AIF", "M4A", "WMA")))
+    }
 }
+
 

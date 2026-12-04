@@ -97,10 +97,12 @@ fun DiscForgeApp(
     val extractionProgress by viewModel.extractionProgress.collectAsStateWithLifecycle()
     val checksumResult by viewModel.checksumResult.collectAsStateWithLifecycle()
     val isComputingChecksums by viewModel.isComputingChecksums.collectAsStateWithLifecycle()
+    val processingMessage by viewModel.processingMessage.collectAsStateWithLifecycle()
 
     var pendingBinUri by remember { mutableStateOf<Uri?>(null) }
     var pendingExtractEntry by remember { mutableStateOf<InspectedDiscEntry?>(null) }
     var pendingExtractFolderPrefix by remember { mutableStateOf<String?>(null) }
+    var pendingWavSourceFile by remember { mutableStateOf<com.example.model.DiscFile?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -208,6 +210,32 @@ fun DiscForgeApp(
         pendingExtractFolderPrefix = null
         if (treeUri != null) {
             viewModel.extractAllToTree(treeUri, prefix)
+        }
+    }
+
+    val exportWavLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("audio/wav")
+    ) { destUri ->
+        val srcFile = pendingWavSourceFile
+        pendingWavSourceFile = null
+        if (destUri != null && srcFile != null) {
+            viewModel.convertAudioFileToWav(srcFile, destUri)
+        }
+    }
+
+    val loadCueLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.loadCueFileFromUri(uri)
+        }
+    }
+
+    val saveCueLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.saveCueFileToUri(uri)
         }
     }
 
@@ -349,6 +377,7 @@ fun DiscForgeApp(
                             onToggleUdf = { on -> viewModel.updateFileSystemConfig { it.copy(includeUdf = on) } },
                             onSelectUdfRevision = { rev -> viewModel.updateFileSystemConfig { it.copy(udfRevision = rev) } },
                             onSelectOutputFormat = { fmt -> viewModel.updateFileSystemConfig { it.copy(outputFormat = fmt) } },
+                            onSelectSectorMode = { mode -> viewModel.updateFileSystemConfig { it.copy(sectorMode = mode) } },
                             onToggleLegacyVcdFiles = viewModel::togglePreserveLegacyVcdFiles,
                             onToggleBootable = { on -> viewModel.updateBootConfig { it.copy(enabled = on) } },
                             onSelectBootEmulation = { emu -> viewModel.updateBootConfig { it.copy(emulationType = emu) } },
@@ -361,6 +390,22 @@ fun DiscForgeApp(
                             onRemoveEntry = viewModel::removeEntry,
                             onRenameEntry = viewModel::renameEntry,
                             onMoveEntry = viewModel::moveEntry,
+                            onMoveEntryOrder = viewModel::moveEntryOrder,
+                            onExportAudioAsWav = { discFile ->
+                                pendingWavSourceFile = discFile
+                                val wavName = discFile.name.substringBeforeLast('.').ifBlank { "audio_track" } + ".wav"
+                                exportWavLauncher.launch(wavName)
+                            },
+                            onCueSheetChange = viewModel::updateCueSheetText,
+                            onRegenerateCue = viewModel::regenerateCueSheetFromTracks,
+                            onLoadCueFile = { loadCueLauncher.launch(arrayOf("*/*")) },
+                            onSaveCueFile = {
+                                val cueName = (projectState.metadata.volumeLabel
+                                    .lowercase()
+                                    .replace(Regex("[^a-z0-9_-]"), "_")
+                                    .ifBlank { "disc_image" }) + ".cue"
+                                saveCueLauncher.launch(cueName)
+                            },
                             onDropUris = viewModel::addFilesFromUris,
                             onSortChange = viewModel::setSort,
                             onSearchChange = viewModel::setSearchQuery,
@@ -403,7 +448,7 @@ fun DiscForgeApp(
                                 extractFileLauncher.launch(entry.name)
                             },
                             onEditInWorkspaceClick = {
-                                if (viewModel.importOpenedIsoToWorkspace()) {
+                                viewModel.importOpenedIsoToWorkspace {
                                     switchPrimaryTab(AppDestination.AUTHOR)
                                 }
                             },
@@ -467,6 +512,24 @@ fun DiscForgeApp(
             progress = progress,
             onCancel = viewModel::cancelImageBuild,
             onDismiss = viewModel::dismissBuildProgress
+        )
+    }
+
+    processingMessage?.let { msg ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Processing.....") },
+            text = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
+                    Text(msg, style = MaterialTheme.typography.bodyMedium)
+                }
+            },
+            confirmButton = {}
         )
     }
 }

@@ -9,7 +9,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.zip.ZipInputStream
 
-class ContentStreamResolver(private val context: Context?) {
+class ContentStreamResolver(val context: Context?) {
 
     fun openStream(source: FileContentSource): InputStream {
         return when (source) {

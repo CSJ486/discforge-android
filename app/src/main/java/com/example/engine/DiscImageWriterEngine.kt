@@ -23,9 +23,124 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
         bootConfig: BootConfig,
         outputStream: OutputStream,
         cueOutputStream: OutputStream? = null,
-        binFilenameForCue: String = "disc_image.bin"
+        binFilenameForCue: String = "disc_image.bin",
+        customCueSheetText: String? = null
     ): Flow<ImageCreationProgress> = flow {
         val isBinCue = fsConfig.outputFormat == OutputImageFormat.BIN_CUE
+        if (isBinCue && capacityConfig.sectorMode == SectorMode.AUDIO_2352) {
+            val tracks = AudioCdEngine.collectOrderedAudioTracks(root)
+            if (tracks.isEmpty()) {
+                throw IllegalStateException("Audio CD requires at least one audio track (.wav, .mp3, .aiff, .m4a, .wma, .flac, .ogg).")
+            }
+            val estimatedSectorsPerTrack = tracks.map { AudioCdEngine.estimateAudioCdTrackSectors(it) }
+            val estTotalSectors = estimatedSectorsPerTrack.sum().coerceAtLeast(150L)
+            val estTotalBytes = estTotalSectors * AudioCdEngine.CD_SECTOR_SIZE
+
+            var totalSectorsWritten = 0L
+            var totalBytesWritten = 0L
+            val actualTrackSectors = mutableListOf<Long>()
+
+            emit(
+                ImageCreationProgress(
+                    currentOperation = "Converting ${tracks.size} audio track(s) to 16-bit 44.1 kHz PCM...",
+                    bytesWritten = 0L,
+                    totalBytes = estTotalBytes,
+                    currentFilename = tracks.first().name,
+                    sectorsWritten = 0L,
+                    totalSectors = estTotalSectors
+                )
+            )
+
+            try {
+                for ((idx, track) in tracks.withIndex()) {
+                    currentCoroutineContext().ensureActive()
+                    val trackNum = idx + 1
+                    val opLabel = "Converting Track %02d/%02d (%s) to 16-bit WAV PCM...".format(
+                        trackNum,
+                        tracks.size,
+                        track.name
+                    )
+                    emit(
+                        ImageCreationProgress(
+                            currentOperation = opLabel,
+                            bytesWritten = totalBytesWritten,
+                            totalBytes = maxOf(estTotalBytes, totalBytesWritten + AudioCdEngine.CD_SECTOR_SIZE),
+                            currentFilename = track.name,
+                            sectorsWritten = totalSectorsWritten,
+                            totalSectors = maxOf(estTotalSectors, totalSectorsWritten + 1L)
+                        )
+                    )
+                    var lastReport = 0L
+                    val sectorsForTrack = AudioCdEngine.writeTrackAsCdDaSectors(
+                        streamResolver = streamResolver,
+                        source = track.source,
+                        filename = track.name,
+                        output = outputStream
+                    ) { bytesInTrack ->
+                        // Note: emit inside coroutine isn't legal from non-suspend lambda, so emit happens per track below
+                        lastReport = bytesInTrack
+                    }
+                    actualTrackSectors.add(sectorsForTrack)
+                    totalSectorsWritten += sectorsForTrack
+                    totalBytesWritten = totalSectorsWritten * AudioCdEngine.CD_SECTOR_SIZE
+                    emit(
+                        ImageCreationProgress(
+                            currentOperation = "Encoded Track %02d (%d sectors • 16-bit PCM)".format(trackNum, sectorsForTrack),
+                            bytesWritten = totalBytesWritten,
+                            totalBytes = maxOf(estTotalBytes, totalBytesWritten),
+                            currentFilename = track.name,
+                            sectorsWritten = totalSectorsWritten,
+                            totalSectors = maxOf(estTotalSectors, totalSectorsWritten)
+                        )
+                    )
+                }
+
+                outputStream.flush()
+
+                if (cueOutputStream != null) {
+                    val finalCue = if (!customCueSheetText.isNullOrBlank()) {
+                        AudioCdEngine.patchCueBinFilename(customCueSheetText, binFilenameForCue)
+                    } else {
+                        AudioCdEngine.buildAudioCdCueSheet(
+                            binFilename = binFilenameForCue,
+                            title = metadata.volumeLabel.ifBlank { "Audio CD" },
+                            performer = metadata.publisherId.ifBlank { "DiscForge" },
+                            trackTitles = tracks.map { it.name },
+                            trackSectorCounts = actualTrackSectors
+                        )
+                    }
+                    cueOutputStream.write(finalCue.toByteArray(java.nio.charset.StandardCharsets.UTF_8))
+                    cueOutputStream.flush()
+                }
+
+                emit(
+                    ImageCreationProgress(
+                        currentOperation = "Audio CD BIN/CUE completed (${tracks.size} track(s), $totalSectorsWritten sectors)",
+                        bytesWritten = totalBytesWritten,
+                        totalBytes = totalBytesWritten,
+                        currentFilename = binFilenameForCue,
+                        sectorsWritten = totalSectorsWritten,
+                        totalSectors = totalSectorsWritten,
+                        isCompleted = true
+                    )
+                )
+            } catch (e: CancellationException) {
+                emit(
+                    ImageCreationProgress(
+                        currentOperation = "Audio CD conversion cancelled",
+                        bytesWritten = totalBytesWritten,
+                        totalBytes = maxOf(estTotalBytes, totalBytesWritten),
+                        currentFilename = "",
+                        sectorsWritten = totalSectorsWritten,
+                        totalSectors = estTotalSectors,
+                        isCancelled = true
+                    )
+                )
+                throw e
+            }
+            return@flow
+        }
+
         val physicalSectorSize = if (isBinCue) 2352 else SECTOR_SIZE
 
         // 1. Build deterministic directory & file tree
@@ -577,15 +692,19 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
 
             // Write optional CUE sheet
             if (isBinCue && cueOutputStream != null) {
-                val trackMode = when (capacityConfig.sectorMode) {
-                    SectorMode.MODE_2_FORM_1_2048, SectorMode.MODE_2_FORM_2_2324 -> "MODE2/2352"
-                    SectorMode.AUDIO_2352 -> "AUDIO"
-                    SectorMode.MODE_1_2048 -> "MODE1/2352"
-                }
-                val cueContent = buildString {
-                    appendLine("FILE \"$binFilenameForCue\" BINARY")
-                    appendLine("  TRACK 01 $trackMode")
-                    appendLine("    INDEX 01 00:00:00")
+                val cueContent = if (!customCueSheetText.isNullOrBlank()) {
+                    AudioCdEngine.patchCueBinFilename(customCueSheetText, binFilenameForCue)
+                } else {
+                    val trackMode = when (capacityConfig.sectorMode) {
+                        SectorMode.MODE_2_FORM_1_2048, SectorMode.MODE_2_FORM_2_2324 -> "MODE2/2352"
+                        SectorMode.AUDIO_2352 -> "AUDIO"
+                        SectorMode.MODE_1_2048 -> "MODE1/2352"
+                    }
+                    buildString {
+                        appendLine("FILE \"$binFilenameForCue\" BINARY")
+                        appendLine("  TRACK 01 $trackMode")
+                        appendLine("    INDEX 01 00:00:00")
+                    }
                 }
                 cueOutputStream.write(cueContent.toByteArray())
                 cueOutputStream.flush()

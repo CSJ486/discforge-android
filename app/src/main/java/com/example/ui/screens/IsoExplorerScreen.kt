@@ -274,6 +274,7 @@ fun IsoExplorerScreen(
                                 Text(entry.name, style = MaterialTheme.typography.titleSmall)
                                 Text(
                                     if (entry.isDirectory) entry.path
+                                    else if (entry.inlineData != null) "${CapacityCalculator.formatBytes(entry.sizeBytes)} • Inline UDF"
                                     else "${CapacityCalculator.formatBytes(entry.sizeBytes)} • LBA ${entry.extentLba}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
