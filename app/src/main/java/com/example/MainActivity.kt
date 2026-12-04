@@ -155,6 +155,12 @@ fun DiscForgeApp(
         if (uri != null) viewModel.setBootImageUri(uri)
     }
 
+    val pickSecondaryEfiBootLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.setSecondaryEfiBootImageUri(uri)
+    }
+
     val openIsoLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -382,7 +388,12 @@ fun DiscForgeApp(
                             onToggleBootable = { on -> viewModel.updateBootConfig { it.copy(enabled = on) } },
                             onSelectBootEmulation = { emu -> viewModel.updateBootConfig { it.copy(emulationType = emu) } },
                             onSelectBootPlatform = { plat -> viewModel.updateBootConfig { it.copy(platform = plat) } },
+                            onToggleBootInfoTable = { on -> viewModel.updateBootConfig { it.copy(patchBootInfoTable = on) } },
+                            onSectorsToLoadChange = { secs -> viewModel.updateBootConfig { it.copy(sectorsToLoad = secs) } },
+                            onLoadSegmentChange = { seg -> viewModel.updateBootConfig { it.copy(loadSegment = seg) } },
                             onPickBootImage = { pickBootImageLauncher.launch(arrayOf("*/*")) },
+                            onPickSecondaryEfiImage = { pickSecondaryEfiBootLauncher.launch(arrayOf("*/*")) },
+                            onClearSecondaryEfiImage = viewModel::clearSecondaryEfiBootImage,
                             onNavigateFolder = viewModel::navigateToFolder,
                             onAddFilesClick = { addFilesLauncher.launch(arrayOf("*/*")) },
                             onAddFolderClick = { addFolderLauncher.launch(null) },

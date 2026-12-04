@@ -183,10 +183,10 @@ data class DiscMetadata(
 
 enum class BootEmulationType(val code: Int, val label: String, val fixedSectors: Int?) {
     NO_EMULATION(0x00, "No Emulation", null),
-    FLOPPY_1_20(0x01, "1.2 MB Floppy", 2400),
-    FLOPPY_1_44(0x02, "1.44 MB Floppy", 2880),
-    FLOPPY_2_88(0x03, "2.88 MB Floppy", 5760),
-    HARD_DISK(0x04, "Hard Disk Emulation", null)
+    FLOPPY_1_20(0x01, "1.2 MB Floppy", 1),
+    FLOPPY_1_44(0x02, "1.44 MB Floppy", 1),
+    FLOPPY_2_88(0x03, "2.88 MB Floppy", 1),
+    HARD_DISK(0x04, "Hard Disk Emulation", 1)
 }
 
 enum class BootPlatform(val code: Int, val label: String) {
@@ -202,7 +202,11 @@ data class BootConfig(
     val emulationType: BootEmulationType = BootEmulationType.NO_EMULATION,
     val platform: BootPlatform = BootPlatform.X86_BIOS,
     val loadSegment: Int = 0x07C0,
-    val sectorsToLoad: Int = 4
+    val sectorsToLoad: Int = 4,
+    val patchBootInfoTable: Boolean = false,
+    val secondaryEfiSource: FileContentSource? = null,
+    val secondaryEfiName: String = "",
+    val secondaryEfiSize: Long = 0L
 )
 
 sealed interface FileContentSource {
@@ -389,6 +393,18 @@ data class IntegrityCheckResult(
     val warnings: List<String>
 )
 
+data class InspectedBootEntry(
+    val platform: BootPlatform,
+    val emulationType: BootEmulationType,
+    val bootable: Boolean,
+    val loadSegment: Int,
+    val systemType: Int,
+    val sectorCount: Int,
+    val bootImageLba: Long,
+    val estimatedSizeBytes: Long,
+    val hasBootInfoTable: Boolean = false
+)
+
 data class ImageInspectionResult(
     val filename: String,
     val uriString: String,
@@ -411,6 +427,7 @@ data class ImageInspectionResult(
     val discCapacityProfile: String,
     val isBootable: Boolean,
     val bootDetails: String?,
+    val bootEntries: List<InspectedBootEntry> = emptyList(),
     val entries: List<InspectedDiscEntry>,
     val integrity: IntegrityCheckResult
 )

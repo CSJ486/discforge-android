@@ -66,7 +66,12 @@ fun AuthoringScreen(
     onToggleBootable: (Boolean) -> Unit,
     onSelectBootEmulation: (BootEmulationType) -> Unit,
     onSelectBootPlatform: (BootPlatform) -> Unit,
+    onToggleBootInfoTable: (Boolean) -> Unit = {},
+    onSectorsToLoadChange: (Int) -> Unit = {},
+    onLoadSegmentChange: (Int) -> Unit = {},
     onPickBootImage: () -> Unit,
+    onPickSecondaryEfiImage: () -> Unit = {},
+    onClearSecondaryEfiImage: () -> Unit = {},
     onNavigateFolder: (String) -> Unit,
     onAddFilesClick: () -> Unit,
     onAddFolderClick: () -> Unit,
@@ -277,7 +282,12 @@ fun AuthoringScreen(
                 onToggleBootable = onToggleBootable,
                 onSelectBootEmulation = onSelectBootEmulation,
                 onSelectBootPlatform = onSelectBootPlatform,
+                onToggleBootInfoTable = onToggleBootInfoTable,
+                onSectorsToLoadChange = onSectorsToLoadChange,
+                onLoadSegmentChange = onLoadSegmentChange,
                 onPickBootImage = onPickBootImage,
+                onPickSecondaryEfiImage = onPickSecondaryEfiImage,
+                onClearSecondaryEfiImage = onClearSecondaryEfiImage,
                 onNavigateCapacity = { onNavigate(AppDestination.CAPACITY) }
             )
         }
@@ -1144,7 +1154,12 @@ private fun BootAndOutputTab(
     onToggleBootable: (Boolean) -> Unit,
     onSelectBootEmulation: (BootEmulationType) -> Unit,
     onSelectBootPlatform: (BootPlatform) -> Unit,
+    onToggleBootInfoTable: (Boolean) -> Unit,
+    onSectorsToLoadChange: (Int) -> Unit,
+    onLoadSegmentChange: (Int) -> Unit,
     onPickBootImage: () -> Unit,
+    onPickSecondaryEfiImage: () -> Unit,
+    onClearSecondaryEfiImage: () -> Unit,
     onNavigateCapacity: () -> Unit
 ) {
     Column(
@@ -1333,8 +1348,116 @@ private fun BootAndOutputTab(
                         FilterChip(
                             selected = state.bootConfig.emulationType == emu,
                             onClick = { onSelectBootEmulation(emu) },
-                            label = { Text(emu.label) }
+                            label = { Text(emu.label) },
+                            modifier = Modifier.testTag("boot_emu_${emu.name.lowercase()}")
                         )
+                    }
+                }
+
+                if (state.bootConfig.emulationType == BootEmulationType.NO_EMULATION &&
+                    state.bootConfig.platform == BootPlatform.X86_BIOS
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Patch Boot Info Table", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Required for ISOLINUX, SYSLINUX & GRUB2 (cdboot/eltorito.img).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = state.bootConfig.patchBootInfoTable,
+                            onCheckedChange = onToggleBootInfoTable,
+                            modifier = Modifier.testTag("boot_info_table_switch")
+                        )
+                    }
+                }
+
+                if (state.bootConfig.emulationType == BootEmulationType.NO_EMULATION) {
+                    var sectorsInput by remember(state.bootConfig.sectorsToLoad) {
+                        mutableStateOf(state.bootConfig.sectorsToLoad.toString())
+                    }
+                    var segInput by remember(state.bootConfig.loadSegment) {
+                        mutableStateOf("%04X".format(state.bootConfig.loadSegment))
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = sectorsInput,
+                            onValueChange = { raw ->
+                                val filtered = raw.filter { it.isDigit() }.take(5)
+                                sectorsInput = filtered
+                                filtered.toIntOrNull()?.let { v ->
+                                    if (v in 1..65535) onSectorsToLoadChange(v)
+                                }
+                            },
+                            label = { Text("Sectors to Load (512B)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("boot_sectors_input")
+                        )
+                        OutlinedTextField(
+                            value = segInput,
+                            onValueChange = { raw ->
+                                val filtered = raw.uppercase().filter { it in '0'..'9' || it in 'A'..'F' }.take(4)
+                                segInput = filtered
+                                filtered.toIntOrNull(16)?.let { onLoadSegmentChange(it) }
+                            },
+                            label = { Text("Load Segment (Hex)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("boot_segment_input")
+                        )
+                    }
+                } else {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = MaterialTheme.shapes.small
+                    ) {
+                        Text(
+                            text = "El Torito ${state.bootConfig.emulationType.label}: Initial boot load = 1 sector (512 B) to 0x%04X; BIOS INT 13h serves remaining disk sectors."
+                                .format(state.bootConfig.loadSegment),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
+                if (state.bootConfig.platform == BootPlatform.X86_BIOS) {
+                    HorizontalDivider()
+                    Text("Dual BIOS + UEFI Boot (Optional)", style = MaterialTheme.typography.titleSmall)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = onPickSecondaryEfiImage,
+                            modifier = Modifier.weight(1f).testTag("pick_secondary_efi_button")
+                        ) {
+                            Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (state.bootConfig.secondaryEfiSource != null) {
+                                    "UEFI: ${state.bootConfig.secondaryEfiName} (${CapacityCalculator.formatBytes(state.bootConfig.secondaryEfiSize)})"
+                                } else {
+                                    "Add Secondary UEFI Boot Image (efisys.bin)"
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (state.bootConfig.secondaryEfiSource != null) {
+                            IconButton(onClick = onClearSecondaryEfiImage) {
+                                Icon(Icons.Filled.Clear, contentDescription = "Remove UEFI boot image")
+                            }
+                        }
                     }
                 }
             }

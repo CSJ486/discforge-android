@@ -65,8 +65,11 @@ object CapacityCalculator {
             metadataSectors += 45L + totalDirCount + fileCount
         }
         if (bootConfig.enabled && bootConfig.bootImageSource != null) {
-            val bootSectors = ceil(bootConfig.bootImageSize.toDouble() / userSectorSize.toDouble()).toLong()
-            metadataSectors += 2L + bootSectors
+            val bootSectors = ceil(bootConfig.bootImageSize.toDouble() / userSectorSize.toDouble()).toLong().coerceAtLeast(1L)
+            val efiSectors = if (bootConfig.secondaryEfiSource != null) {
+                ceil(bootConfig.secondaryEfiSize.toDouble() / userSectorSize.toDouble()).toLong().coerceAtLeast(1L)
+            } else 0L
+            metadataSectors += 2L + bootSectors + efiSectors
         }
 
         val rawImageSectors = if (fsConfig.usesUdf) {

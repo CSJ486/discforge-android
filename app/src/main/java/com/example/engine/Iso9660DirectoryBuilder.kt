@@ -441,8 +441,8 @@ internal object Iso9660DirectoryBuilder {
 
         putIso17DateTime(sec, 813, metadata.creationTimestampMillis)
         putIso17DateTime(sec, 830, metadata.creationTimestampMillis)
-        sec[847] = '0'.code.toByte() // Expiration unspecified
-        sec[863] = '0'.code.toByte()
+        sec.fill('0'.code.toByte(), 847, 863) // Expiration unspecified (ECMA-119)
+        sec[863] = 0
         putIso17DateTime(sec, 864, metadata.creationTimestampMillis)
         sec[881] = 1 // File structure version
         return sec
@@ -466,7 +466,26 @@ internal object Iso9660DirectoryBuilder {
         return sec
     }
 
-    fun buildElToritoBootCatalog(bootConfig: BootConfig, bootImageLba: Long): ByteArray {
+    fun resolveCatalogSectorCount(bootConfig: BootConfig): Int {
+        bootConfig.emulationType.fixedSectors?.let { return it }
+        if (bootConfig.platform == BootPlatform.EFI) {
+            val secs = (bootConfig.bootImageSize + 511L) / 512L
+            return if (secs in 1L..65535L) secs.toInt() else 0
+        }
+        return bootConfig.sectorsToLoad.coerceIn(1, 65535)
+    }
+
+    fun resolveSecondaryEfiSectorCount(efiImageSize: Long): Int {
+        val secs = (efiImageSize + 511L) / 512L
+        return if (secs in 1L..65535L) secs.toInt() else 0
+    }
+
+    fun buildElToritoBootCatalog(
+        bootConfig: BootConfig,
+        bootImageLba: Long,
+        efiBootImageLba: Long = 0L,
+        systemTypeByte: Int = 0
+    ): ByteArray {
         val sec = ByteArray(SECTOR_SIZE)
         // Validation Entry (32 bytes at offset 0)
         sec[0] = 0x01 // Header ID
@@ -474,7 +493,6 @@ internal object Iso9660DirectoryBuilder {
         putAsciiPadded(sec, 4, 24, "DISCFORGE", 0x00)
         sec[30] = 0x55
         sec[31] = 0xAA.toByte()
-        // Compute 16-bit checksum so sum of all 16 words == 0
         var sum = 0
         for (i in 0 until 32 step 2) {
             if (i != 28) {
@@ -487,11 +505,47 @@ internal object Iso9660DirectoryBuilder {
         // Initial / Default Entry (32 bytes at offset 32)
         sec[32] = 0x88.toByte() // Bootable
         sec[33] = bootConfig.emulationType.code.toByte()
-        putU16LE(sec, 34, bootConfig.loadSegment)
-        sec[36] = 0 // System Type
-        val sectorCount = bootConfig.emulationType.fixedSectors ?: bootConfig.sectorsToLoad.coerceIn(1, 65535)
+        val loadSeg = if (bootConfig.platform == BootPlatform.EFI) 0 else bootConfig.loadSegment
+        putU16LE(sec, 34, loadSeg and 0xFFFF)
+        sec[36] = (systemTypeByte and 0xFF).toByte()
+        val sectorCount = resolveCatalogSectorCount(bootConfig)
         putU16LE(sec, 38, sectorCount)
         putU32LE(sec, 40, bootImageLba)
+
+        // Optional UEFI Section Header + Section Entry (Dual BIOS + UEFI boot)
+        if (bootConfig.secondaryEfiSource != null && efiBootImageLba > 0L) {
+            // Section Header Entry at offset 64
+            sec[64] = 0x91.toByte() // Final Section Header
+            sec[65] = BootPlatform.EFI.code.toByte()
+            putU16LE(sec, 66, 1) // 1 Section Entry follows
+            putAsciiPadded(sec, 68, 28, "DISCFORGE EFI", 0x00)
+
+            // Section Entry at offset 96
+            sec[96] = 0x88.toByte() // Bootable
+            sec[97] = BootEmulationType.NO_EMULATION.code.toByte()
+            putU16LE(sec, 98, 0) // Load Segment (0 for UEFI)
+            sec[100] = 0
+            val efiSecCount = resolveSecondaryEfiSectorCount(bootConfig.secondaryEfiSize)
+            putU16LE(sec, 102, efiSecCount)
+            putU32LE(sec, 104, efiBootImageLba)
+        }
+
         return sec
     }
+
+    fun patchBootInfoTableSector(
+        sector0: ByteArray,
+        pvdLba: Long = 16L,
+        bootImageLba: Long,
+        bootImageLength: Long,
+        checksumFromByte64: Long
+    ) {
+        if (sector0.size < 64) return
+        sector0.fill(0, 8, 64)
+        putU32LE(sector0, 8, pvdLba)
+        putU32LE(sector0, 12, bootImageLba)
+        putU32LE(sector0, 16, bootImageLength)
+        putU32LE(sector0, 20, checksumFromByte64 and 0xFFFFFFFFL)
+    }
 }
+

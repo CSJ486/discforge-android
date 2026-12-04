@@ -10,6 +10,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import java.io.BufferedOutputStream
 import java.io.OutputStream
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -27,6 +28,7 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
         customCueSheetText: String? = null
     ): Flow<ImageCreationProgress> = flow {
         val isBinCue = fsConfig.outputFormat == OutputImageFormat.BIN_CUE
+        val bufferedOut = BufferedOutputStream(outputStream, 262_144)
         if (isBinCue && capacityConfig.sectorMode == SectorMode.AUDIO_2352) {
             val tracks = AudioCdEngine.collectOrderedAudioTracks(root)
             if (tracks.isEmpty()) {
@@ -75,9 +77,8 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
                         streamResolver = streamResolver,
                         source = track.source,
                         filename = track.name,
-                        output = outputStream
+                        output = bufferedOut
                     ) { bytesInTrack ->
-                        // Note: emit inside coroutine isn't legal from non-suspend lambda, so emit happens per track below
                         lastReport = bytesInTrack
                     }
                     actualTrackSectors.add(sectorsForTrack)
@@ -95,7 +96,7 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
                     )
                 }
 
-                outputStream.flush()
+                bufferedOut.flush()
 
                 if (cueOutputStream != null) {
                     val finalCue = if (!customCueSheetText.isNullOrBlank()) {
@@ -272,6 +273,11 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
         val bootImageSectors = if (usesBoot) {
             ((bootConfig.bootImageSize + SECTOR_SIZE - 1L) / SECTOR_SIZE).coerceAtLeast(1L)
         } else 0L
+        val usesSecondaryEfi = usesBoot && bootConfig.secondaryEfiSource != null
+        var efiBootImageLba = 0L
+        val efiBootImageSectors = if (usesSecondaryEfi) {
+            ((bootConfig.secondaryEfiSize + SECTOR_SIZE - 1L) / SECTOR_SIZE).coerceAtLeast(1L)
+        } else 0L
 
         if (usesIso) {
             val (lBytes, mBytes) = Iso9660DirectoryBuilder.buildPathTables(allDirsBfs, false)
@@ -285,7 +291,7 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
                     val jptSec = ((jPathTableBytes + SECTOR_SIZE - 1) / SECTOR_SIZE).coerceAtLeast(1)
                     (jptSec * 2) + allDirsBfs.sumOf { (it.jolietDirBytes + SECTOR_SIZE - 1) / SECTOR_SIZE }
                 } else 0) +
-                (if (usesBoot) 1 + bootImageSectors.toInt() else 0)
+                (if (usesBoot) 1 + bootImageSectors.toInt() + efiBootImageSectors.toInt() else 0)
 
             // If UDF active and ISO/Joliet metadata would cross LBA 256, start it cleanly at LBA 257
             if (usesUdf && cursorLba + neededIsoSectors > 255L) {
@@ -312,6 +318,10 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
                 cursorLba += 1L
                 bootImageLba = cursorLba
                 cursorLba += bootImageSectors
+                if (usesSecondaryEfi) {
+                    efiBootImageLba = cursorLba
+                    cursorLba += efiBootImageSectors
+                }
             }
 
             for (dir in allDirsBfs) {
@@ -380,7 +390,13 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
         }
 
         val trailingAvdpNeeded = usesUdf
-        val minImageSectors = if (trailingAvdpNeeded) cursorLba + 1L else cursorLba
+        val rawMinSectors = if (trailingAvdpNeeded) cursorLba + 1L else cursorLba
+        // VMs & optical drivers often read ahead 32-64KB past the last file; pad bootable/ISO images to at least 150 sectors (300 KB)
+        val minImageSectors = if (!trailingAvdpNeeded && usesBoot) {
+            maxOf(rawMinSectors + 16L, 150L)
+        } else {
+            rawMinSectors
+        }
         val finalTotalSectors = if (capacityConfig.fullCapacityPadding) {
             maxOf(minImageSectors, capacityConfig.totalSectors)
         } else {
@@ -400,10 +416,10 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
                     lba = currentSector,
                     mode = capacityConfig.sectorMode
                 )
-                outputStream.write(raw)
+                bufferedOut.write(raw)
                 bytesWritten += 2352L
             } else {
-                outputStream.write(data2048, 0, SECTOR_SIZE)
+                bufferedOut.write(data2048, 0, SECTOR_SIZE)
                 bytesWritten += SECTOR_SIZE.toLong()
             }
             currentSector++
@@ -559,17 +575,59 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
                 }
 
                 if (usesBoot) {
+                    val bootSrc = bootConfig.bootImageSource
+                    val sysType = if (bootConfig.emulationType == BootEmulationType.HARD_DISK) {
+                        extractHardDiskPartitionType(bootSrc)
+                    } else 0
                     emitSector(
-                        Iso9660DirectoryBuilder.buildElToritoBootCatalog(bootConfig, bootImageLba),
+                        Iso9660DirectoryBuilder.buildElToritoBootCatalog(
+                            bootConfig = bootConfig,
+                            bootImageLba = bootImageLba,
+                            efiBootImageLba = efiBootImageLba,
+                            systemTypeByte = sysType
+                        ),
                         bootConfig.bootImageName,
                         "Writing El Torito Boot Catalog..."
                     )
+                    val shouldPatchBit = bootConfig.patchBootInfoTable &&
+                        bootConfig.emulationType == BootEmulationType.NO_EMULATION &&
+                        bootConfig.platform == BootPlatform.X86_BIOS &&
+                        bootConfig.bootImageSize >= 64L
+                    val bitChecksum = if (shouldPatchBit) {
+                        computeBootInfoTableChecksum(bootSrc, bootConfig.bootImageSize)
+                    } else 0L
+
+                    var bootSecIdx = 0L
                     streamSourceSectors(
-                        source = bootConfig.bootImageSource,
+                        source = bootSrc,
                         filename = bootConfig.bootImageName,
                         operation = "Writing Boot Image (${bootConfig.bootImageName})...",
-                        emitSector = ::emitSector
+                        emitSector = { sec, fname, op ->
+                            if (bootSecIdx == 0L && shouldPatchBit) {
+                                Iso9660DirectoryBuilder.patchBootInfoTableSector(
+                                    sector0 = sec,
+                                    pvdLba = 16L,
+                                    bootImageLba = bootImageLba,
+                                    bootImageLength = bootConfig.bootImageSize,
+                                    checksumFromByte64 = bitChecksum
+                                )
+                            }
+                            bootSecIdx++
+                            emitSector(sec, fname, op)
+                        }
                     )
+                    padToLba(bootImageLba + bootImageSectors, "Aligning El Torito Boot Image...")
+
+                    val efiSrc = bootConfig.secondaryEfiSource
+                    if (efiSrc != null) {
+                        streamSourceSectors(
+                            source = efiSrc,
+                            filename = bootConfig.secondaryEfiName,
+                            operation = "Writing UEFI Boot Image (${bootConfig.secondaryEfiName})...",
+                            emitSector = ::emitSector
+                        )
+                        padToLba(efiBootImageLba + efiBootImageSectors, "Aligning UEFI Boot Image...")
+                    }
                 }
 
                 for (dir in allDirsBfs) {
@@ -710,6 +768,7 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
                 cueOutputStream.flush()
             }
 
+            bufferedOut.flush()
             outputStream.flush()
             emit(
                 ImageCreationProgress(
@@ -780,6 +839,73 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
                 remaining -= toRead
             }
         }
+    }
+
+    private fun extractHardDiskPartitionType(source: FileContentSource): Int {
+        return try {
+            streamResolver.openStream(source).use { input ->
+                val mbr = ByteArray(512)
+                var read = 0
+                while (read < 512) {
+                    val n = input.read(mbr, read, 512 - read)
+                    if (n <= 0) break
+                    read += n
+                }
+                if (read >= 512 && (mbr[510].toInt() and 0xFF) == 0x55 && (mbr[511].toInt() and 0xFF) == 0xAA) {
+                    mbr[450].toInt() and 0xFF
+                } else 0
+            }
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    private fun computeBootInfoTableChecksum(source: FileContentSource, totalSize: Long): Long {
+        if (totalSize <= 64L) return 0L
+        var sum = 0L
+        streamResolver.openStream(source).use { input ->
+            // Skip first 64 bytes
+            var skipped = 0L
+            while (skipped < 64L) {
+                val n = input.skip(64L - skipped)
+                if (n <= 0L) {
+                    if (input.read() < 0) return 0L
+                    skipped++
+                } else {
+                    skipped += n
+                }
+            }
+            val buf = ByteArray(64 * 1024)
+            val word = ByteArray(4)
+            var wordIdx = 0
+            var remaining = totalSize - 64L
+            while (remaining > 0L) {
+                val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                val n = input.read(buf, 0, toRead)
+                if (n <= 0) break
+                for (i in 0 until n) {
+                    word[wordIdx++] = buf[i]
+                    if (wordIdx == 4) {
+                        val v = (word[0].toLong() and 0xFFL) or
+                            ((word[1].toLong() and 0xFFL) shl 8) or
+                            ((word[2].toLong() and 0xFFL) shl 16) or
+                            ((word[3].toLong() and 0xFFL) shl 24)
+                        sum = (sum + v) and 0xFFFFFFFFL
+                        wordIdx = 0
+                    }
+                }
+                remaining -= n
+            }
+            if (wordIdx > 0) {
+                for (k in wordIdx until 4) word[k] = 0
+                val v = (word[0].toLong() and 0xFFL) or
+                    ((word[1].toLong() and 0xFFL) shl 8) or
+                    ((word[2].toLong() and 0xFFL) shl 16) or
+                    ((word[3].toLong() and 0xFFL) shl 24)
+                sum = (sum + v) and 0xFFFFFFFFL
+            }
+        }
+        return sum and 0xFFFFFFFFL
     }
 
     private fun padToSector(bytes: ByteArray): ByteArray {

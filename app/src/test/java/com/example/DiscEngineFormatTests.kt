@@ -868,6 +868,102 @@ class DiscEngineFormatTests {
         assertTrue("WAV" in audioSpec.primaryExtensions)
         assertTrue(audioSpec.autoConvertedExtensions.containsAll(listOf("MP3", "AIFF", "AIF", "M4A", "WMA")))
     }
+
+    @Test
+    fun `el torito floppy emulation sets 1 initial sector, patches boot info table, and supports dual uefi sections`() = runBlocking {
+        val (root, _) = buildSampleTree()
+        val writer = DiscImageWriterEngine(ContentStreamResolver(null))
+        val reader = IsoImageReader()
+
+        // 1. 1.44 MB Floppy emulation must write SectorCount = 1 (never 2880) so BIOS loads 512B to 0x7C00
+        val floppyBytes = ByteArray(1_474_560).apply {
+            BinaryPrimitives.putU16LE(this, 11, 512)
+            BinaryPrimitives.putU16LE(this, 19, 2880)
+            this[510] = 0x55
+            this[511] = 0xAA.toByte()
+        }
+        val floppyIso = File(tempFolder.root, "floppy_boot.iso")
+        FileOutputStream(floppyIso).use { os ->
+            writer.writeImage(
+                root = root,
+                fsConfig = FileSystemConfig(preset = FileSystemPreset.ISO_9660_JOLIET),
+                capacityConfig = DiscCapacityConfig(),
+                metadata = DiscMetadata(volumeLabel = "FLOPPY_BOOT"),
+                bootConfig = BootConfig(
+                    enabled = true,
+                    bootImageName = "dos144.img",
+                    bootImageSource = FileContentSource.InMemoryBytes(floppyBytes),
+                    bootImageSize = floppyBytes.size.toLong(),
+                    emulationType = BootEmulationType.FLOPPY_1_44,
+                    platform = BootPlatform.X86_BIOS
+                ),
+                outputStream = os
+            ).toList()
+        }
+        reader.openLocalFile(floppyIso).use { src ->
+            val info = reader.inspectImage(src, floppyIso.name, "")
+            assertTrue(info.integrity.isValid)
+            assertTrue(info.isBootable)
+            assertEquals(1, info.bootEntries.size)
+            val entry = info.bootEntries.first()
+            assertEquals(BootEmulationType.FLOPPY_1_44, entry.emulationType)
+            assertEquals(1, entry.sectorCount)
+            assertEquals(1_474_560L, entry.estimatedSizeBytes)
+        }
+
+        // 2. Dual BIOS (No-Emulation + Boot Info Table) + Secondary UEFI section
+        val isolinuxPayload = ByteArray(10_243) { idx -> if (idx < 64) 0 else ((idx * 7) and 0xFF).toByte() }
+        val efiPayload = ByteArray(512 * 32).apply {
+            BinaryPrimitives.putU16LE(this, 11, 512)
+            BinaryPrimitives.putU16LE(this, 19, 32)
+            this[510] = 0x55
+            this[511] = 0xAA.toByte()
+        }
+        val dualIso = File(tempFolder.root, "dual_bios_uefi.iso")
+        FileOutputStream(dualIso).use { os ->
+            writer.writeImage(
+                root = root,
+                fsConfig = FileSystemConfig(preset = FileSystemPreset.ISO_9660_JOLIET),
+                capacityConfig = DiscCapacityConfig(),
+                metadata = DiscMetadata(volumeLabel = "DUAL_BOOT"),
+                bootConfig = BootConfig(
+                    enabled = true,
+                    bootImageName = "isolinux.bin",
+                    bootImageSource = FileContentSource.InMemoryBytes(isolinuxPayload),
+                    bootImageSize = isolinuxPayload.size.toLong(),
+                    emulationType = BootEmulationType.NO_EMULATION,
+                    platform = BootPlatform.X86_BIOS,
+                    sectorsToLoad = 4,
+                    patchBootInfoTable = true,
+                    secondaryEfiSource = FileContentSource.InMemoryBytes(efiPayload),
+                    secondaryEfiName = "efisys.bin",
+                    secondaryEfiSize = efiPayload.size.toLong()
+                ),
+                outputStream = os
+            ).toList()
+        }
+        reader.openLocalFile(dualIso).use { src ->
+            val info = reader.inspectImage(src, dualIso.name, "")
+            assertTrue(info.integrity.isValid)
+            assertTrue(info.sectorCount >= 150L)
+            assertEquals(2, info.bootEntries.size)
+            val bios = info.bootEntries[0]
+            val efi = info.bootEntries[1]
+            assertEquals(BootPlatform.X86_BIOS, bios.platform)
+            assertTrue(bios.hasBootInfoTable)
+            assertEquals(isolinuxPayload.size.toLong(), bios.estimatedSizeBytes)
+
+            val patchedSec0 = src.readSector(bios.bootImageLba)
+            assertEquals(16L, BinaryPrimitives.getU32LE(patchedSec0, 8))
+            assertEquals(bios.bootImageLba, BinaryPrimitives.getU32LE(patchedSec0, 12))
+            assertEquals(isolinuxPayload.size.toLong(), BinaryPrimitives.getU32LE(patchedSec0, 16))
+            assertTrue(BinaryPrimitives.getU32LE(patchedSec0, 20) != 0L)
+
+            assertEquals(BootPlatform.EFI, efi.platform)
+            assertEquals(32, efi.sectorCount)
+        }
+    }
 }
+
 
 

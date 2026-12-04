@@ -277,18 +277,159 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setBootImageUri(uri: Uri) {
-        val docFile = SafDocumentHelper.resolveDocumentFile(appContext, uri, "boot")
+        viewModelScope.launch {
+            _processingMessage.value = "Processing..... Inspecting boot image..."
+            try {
+                val (docFile, inferred) = withContext(Dispatchers.IO) {
+                    runCatching {
+                        appContext.contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    }
+                    val doc = SafDocumentHelper.resolveDocumentFile(appContext, uri, "boot")
+                    val header = ByteArray(512)
+                    var readBytes = 0
+                    runCatching {
+                        appContext.contentResolver.openInputStream(uri)?.use { ins ->
+                            while (readBytes < 512) {
+                                val n = ins.read(header, readBytes, 512 - readBytes)
+                                if (n <= 0) break
+                                readBytes += n
+                            }
+                        }
+                    }
+                    doc to inferBootDefaults(doc.name, doc.source.sizeBytes, header, readBytes)
+                }
+
+                _projectState.update {
+                    it.copy(
+                        bootConfig = it.bootConfig.copy(
+                            enabled = true,
+                            bootImageName = docFile.name,
+                            bootImageSource = docFile.source,
+                            bootImageSize = docFile.source.sizeBytes,
+                            emulationType = inferred.emulationType,
+                            platform = inferred.platform,
+                            loadSegment = inferred.loadSegment,
+                            sectorsToLoad = inferred.sectorsToLoad,
+                            patchBootInfoTable = inferred.patchBootInfoTable
+                        ),
+                        statusBanner = "Attached boot image: ${docFile.name} (${inferred.emulationType.label})"
+                    )
+                }
+            } finally {
+                _processingMessage.value = null
+            }
+        }
+    }
+
+    fun setSecondaryEfiBootImageUri(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                appContext.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            val docFile = withContext(Dispatchers.IO) {
+                SafDocumentHelper.resolveDocumentFile(appContext, uri, "efi_boot")
+            }
+            _projectState.update {
+                it.copy(
+                    bootConfig = it.bootConfig.copy(
+                        enabled = true,
+                        secondaryEfiSource = docFile.source,
+                        secondaryEfiName = docFile.name,
+                        secondaryEfiSize = docFile.source.sizeBytes
+                    ),
+                    statusBanner = "Attached secondary UEFI boot image: ${docFile.name}"
+                )
+            }
+        }
+    }
+
+    fun clearSecondaryEfiBootImage() {
         _projectState.update {
             it.copy(
                 bootConfig = it.bootConfig.copy(
-                    enabled = true,
-                    bootImageName = docFile.name,
-                    bootImageSource = docFile.source,
-                    bootImageSize = docFile.source.sizeBytes
-                ),
-                statusBanner = "Attached boot image: ${docFile.name}"
+                    secondaryEfiSource = null,
+                    secondaryEfiName = "",
+                    secondaryEfiSize = 0L
+                )
             )
         }
+    }
+
+    private data class InferredBootSettings(
+        val platform: BootPlatform,
+        val emulationType: BootEmulationType,
+        val loadSegment: Int,
+        val sectorsToLoad: Int,
+        val patchBootInfoTable: Boolean
+    )
+
+    private fun inferBootDefaults(
+        filename: String,
+        sizeBytes: Long,
+        header: ByteArray,
+        headerLen: Int
+    ): InferredBootSettings {
+        val lower = filename.lowercase()
+        val hasBootSig = headerLen >= 512 && (header[510].toInt() and 0xFF) == 0x55 && (header[511].toInt() and 0xFF) == 0xAA
+        val bytesPerSec = if (hasBootSig) BinaryPrimitives.getU16LE(header, 11) else 0
+        val tot16 = if (hasBootSig) BinaryPrimitives.getU16LE(header, 19) else 0
+        val tot32 = if (hasBootSig) BinaryPrimitives.getU32LE(header, 32) else 0L
+        val fatSectors = if (tot16 > 0) tot16.toLong() else tot32
+
+        val isEfiHint = lower.contains("efisys") || lower.contains("efiboot") || lower.endsWith(".efi")
+        if (isEfiHint) {
+            val efiSecs = ((sizeBytes + 511L) / 512L).let { if (it in 1L..65535L) it.toInt() else 0 }
+            return InferredBootSettings(
+                platform = BootPlatform.EFI,
+                emulationType = BootEmulationType.NO_EMULATION,
+                loadSegment = 0,
+                sectorsToLoad = efiSecs,
+                patchBootInfoTable = false
+            )
+        }
+
+        if (hasBootSig && bytesPerSec == 512) {
+            when {
+                fatSectors == 2400L || sizeBytes == 1_228_800L -> return InferredBootSettings(
+                    BootPlatform.X86_BIOS, BootEmulationType.FLOPPY_1_20, 0x07C0, 1, false
+                )
+                fatSectors == 2880L || sizeBytes == 1_474_560L -> return InferredBootSettings(
+                    BootPlatform.X86_BIOS, BootEmulationType.FLOPPY_1_44, 0x07C0, 1, false
+                )
+                fatSectors == 5760L || sizeBytes == 2_949_120L -> return InferredBootSettings(
+                    BootPlatform.X86_BIOS, BootEmulationType.FLOPPY_2_88, 0x07C0, 1, false
+                )
+            }
+        }
+
+        val isIsolinuxOrGrub = lower.contains("isolinux") ||
+            lower.contains("syslinux") ||
+            lower.contains("eltorito") ||
+            lower.contains("cdboot")
+        if (isIsolinuxOrGrub) {
+            return InferredBootSettings(
+                platform = BootPlatform.X86_BIOS,
+                emulationType = BootEmulationType.NO_EMULATION,
+                loadSegment = 0x07C0,
+                sectorsToLoad = 4,
+                patchBootInfoTable = true
+            )
+        }
+
+        val allSectors = ((sizeBytes + 511L) / 512L).coerceIn(1L, 65535L).toInt()
+        return InferredBootSettings(
+            platform = BootPlatform.X86_BIOS,
+            emulationType = BootEmulationType.NO_EMULATION,
+            loadSegment = 0x07C0,
+            sectorsToLoad = allSectors,
+            patchBootInfoTable = false
+        )
     }
 
     fun navigateToFolder(folderId: String) {
@@ -762,6 +903,50 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                     val outputFormat = if (inspected.sectorSize == 2352) OutputImageFormat.BIN_CUE else OutputImageFormat.ISO
                     val sectorMode = if (inspected.sectorSize == 2352) SectorMode.MODE_2_FORM_1_2048 else SectorMode.MODE_1_2048
 
+                    val primaryBoot = inspected.bootEntries.firstOrNull()
+                    val secondaryEfi = inspected.bootEntries.drop(1).firstOrNull { it.platform == BootPlatform.EFI }
+                    val importedBootConfig = if (inspected.isBootable && primaryBoot != null) {
+                        val matchingEntry = inspected.entries.firstOrNull { !it.isDirectory && it.extentLba == primaryBoot.bootImageLba }
+                        val bootName = matchingEntry?.name ?: "el_torito_boot.img"
+                        val bootSize = matchingEntry?.sizeBytes ?: primaryBoot.estimatedSizeBytes
+                        val bootSrc = FileContentSource.IsoExtentSlice(
+                            uriString = inspected.uriString,
+                            extentLba = primaryBoot.bootImageLba,
+                            sizeBytes = bootSize,
+                            displayName = bootName
+                        )
+                        val efiMatching = secondaryEfi?.let { e ->
+                            inspected.entries.firstOrNull { !it.isDirectory && it.extentLba == e.bootImageLba }
+                        }
+                        val efiName = efiMatching?.name ?: "uefi_boot.img"
+                        val efiSize = efiMatching?.sizeBytes ?: (secondaryEfi?.estimatedSizeBytes ?: 0L)
+                        val efiSrc = secondaryEfi?.let { e ->
+                            FileContentSource.IsoExtentSlice(
+                                uriString = inspected.uriString,
+                                extentLba = e.bootImageLba,
+                                sizeBytes = efiSize,
+                                displayName = efiName
+                            )
+                        }
+                        BootConfig(
+                            enabled = true,
+                            bootImageName = bootName,
+                            bootImageSource = bootSrc,
+                            bootImageSize = bootSize,
+                            emulationType = primaryBoot.emulationType,
+                            platform = primaryBoot.platform,
+                            loadSegment = primaryBoot.loadSegment,
+                            sectorsToLoad = primaryBoot.sectorCount.coerceAtLeast(1),
+                            patchBootInfoTable = primaryBoot.hasBootInfoTable,
+                            secondaryEfiSource = efiSrc,
+                            secondaryEfiName = if (efiSrc != null) efiName else "",
+                            secondaryEfiSize = if (efiSrc != null) efiSize else 0L
+                        )
+                    } else {
+                        BootConfig()
+                    }
+
+                    val bootStatusNote = if (importedBootConfig.enabled) ", El Torito boot preserved" else ""
                     DiscProjectUiState(
                         projectName = inspected.filename.substringBeforeLast('.').ifBlank { "Imported Disc" },
                         rootFolder = assembledRoot,
@@ -787,7 +972,8 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                             publisherId = inspected.publisherId,
                             applicationId = inspected.applicationId.ifBlank { "DISCFORGE_AUTHORING_ENGINE" }
                         ),
-                        statusBanner = "Loaded '${inspected.filename}' (${inspected.fileCount} files, zero-copy)"
+                        bootConfig = importedBootConfig,
+                        statusBanner = "Loaded '${inspected.filename}' (${inspected.fileCount} files, zero-copy$bootStatusNote)"
                     )
                 }
 

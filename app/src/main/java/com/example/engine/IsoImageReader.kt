@@ -9,8 +9,11 @@ import com.example.engine.BinaryPrimitives.getU16LE
 import com.example.engine.BinaryPrimitives.getU32LE
 import com.example.engine.BinaryPrimitives.getU64LE
 import com.example.engine.BinaryPrimitives.udfCrc16
+import com.example.model.BootEmulationType
+import com.example.model.BootPlatform
 import com.example.model.ImageChecksumResult
 import com.example.model.ImageInspectionResult
+import com.example.model.InspectedBootEntry
 import com.example.model.InspectedDiscEntry
 import com.example.model.IntegrityCheckResult
 import kotlinx.coroutines.Dispatchers
@@ -46,6 +49,14 @@ class ChannelSectorSource(
     override val isRaw2352: Boolean
     private val rawMode2Offset: Int
 
+    private val blockSize = 65_536L
+    private val maxCachedBlocks = 24
+    private val blockCache = object : LinkedHashMap<Long, ByteArray>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ByteArray>?): Boolean {
+            return size > maxCachedBlocks
+        }
+    }
+
     init {
         val probe = ByteArray(24)
         if (totalRawBytes >= 2352L) {
@@ -63,6 +74,45 @@ class ChannelSectorSource(
         }
     }
 
+    @Synchronized
+    private fun readRawAt(filePos: Long, dest: ByteArray, destOff: Int, length: Int): Int {
+        if (filePos < 0L || filePos >= totalRawBytes) return -1
+        var remaining = minOf(length.toLong(), totalRawBytes - filePos).toInt()
+        var curPos = filePos
+        var outOff = destOff
+        var totalRead = 0
+        while (remaining > 0) {
+            val blockIdx = curPos / blockSize
+            val inBlockOff = (curPos % blockSize).toInt()
+            var block = blockCache[blockIdx]
+            if (block == null) {
+                val blockStart = blockIdx * blockSize
+                val toLoad = minOf(blockSize, totalRawBytes - blockStart).toInt()
+                block = ByteArray(toLoad)
+                val bb = ByteBuffer.wrap(block)
+                channel.position(blockStart)
+                var loaded = 0
+                while (loaded < toLoad) {
+                    val n = channel.read(bb)
+                    if (n <= 0) break
+                    loaded += n
+                }
+                if (loaded < toLoad) {
+                    block = block.copyOf(loaded)
+                }
+                blockCache[blockIdx] = block
+            }
+            if (inBlockOff >= block.size) break
+            val copyLen = minOf(remaining, block.size - inBlockOff)
+            System.arraycopy(block, inBlockOff, dest, outOff, copyLen)
+            curPos += copyLen
+            outOff += copyLen
+            remaining -= copyLen
+            totalRead += copyLen
+        }
+        return if (totalRead == 0) -1 else totalRead
+    }
+
     override fun readSector(lba: Long): ByteArray {
         val buf = ByteArray(SECTOR_SIZE)
         val filePos = if (isRaw2352) {
@@ -73,14 +123,7 @@ class ChannelSectorSource(
         if (filePos < 0 || filePos >= totalRawBytes) {
             throw IOException("Sector $lba out of image bounds")
         }
-        val bb = ByteBuffer.wrap(buf)
-        channel.position(filePos)
-        var read = 0
-        while (read < SECTOR_SIZE) {
-            val n = channel.read(bb)
-            if (n <= 0) break
-            read += n
-        }
+        readRawAt(filePos, buf, 0, SECTOR_SIZE)
         return buf
     }
 
@@ -88,22 +131,20 @@ class ChannelSectorSource(
         val sectorOffset = offsetInExtent / SECTOR_SIZE
         val byteInSector = (offsetInExtent % SECTOR_SIZE).toInt()
         val currentLba = lba + sectorOffset
-        if (!isRaw2352) {
+        return if (!isRaw2352) {
             val filePos = currentLba * SECTOR_SIZE.toLong() + byteInSector
-            if (filePos >= totalRawBytes) return -1
-            val toRead = minOf(length.toLong(), totalRawBytes - filePos).toInt()
-            val bb = ByteBuffer.wrap(buffer, 0, toRead)
-            channel.position(filePos)
-            return channel.read(bb)
+            readRawAt(filePos, buffer, 0, length)
         } else {
             val sector = readSector(currentLba)
             val copyLen = minOf(length, SECTOR_SIZE - byteInSector)
             System.arraycopy(sector, byteInSector, buffer, 0, copyLen)
-            return copyLen
+            copyLen
         }
     }
 
+    @Synchronized
     override fun close() {
+        blockCache.clear()
         closer.close()
     }
 }
@@ -214,7 +255,8 @@ class IsoImageReader {
             lba++
         }
 
-        // Verify El Torito Boot Catalog
+        // Verify El Torito Boot Catalog (Initial/Default Entry + optional BIOS/UEFI Section Entries)
+        val rawBootEntries = mutableListOf<InspectedBootEntry>()
         if (isBootable && bootCatalogLba in 1 until totalSectors) {
             val cat = source.readSector(bootCatalogLba)
             var sum = 0
@@ -223,19 +265,38 @@ class IsoImageReader {
             }
             val sigOk = (cat[30].toInt() and 0xFF) == 0x55 && (cat[31].toInt() and 0xFF) == 0xAA
             if (sum == 0 && sigOk) {
-                val bootFlag = cat[32].toInt() and 0xFF
-                val mediaType = cat[33].toInt() and 0xFF
-                val loadRba = getU32LE(cat, 40)
-                val mediaLabel = when (mediaType) {
-                    0 -> "No Emulation"
-                    1 -> "1.2 MB Floppy"
-                    2 -> "1.44 MB Floppy"
-                    3 -> "2.88 MB Floppy"
-                    4 -> "Hard Disk"
-                    else -> "Unknown ($mediaType)"
-                }
-                bootDetails = "El Torito ($mediaLabel), Boot Flag=0x%02X, Boot Image LBA=$loadRba".format(bootFlag)
                 checks.add("El Torito Boot Catalog checksum & 0x55AA signature verified")
+                val initialPlatform = if ((cat[1].toInt() and 0xFF) == 0xEF) BootPlatform.EFI else BootPlatform.X86_BIOS
+                parseCatalogEntry(cat, 32, initialPlatform, source, totalSectors)?.let { rawBootEntries.add(it) }
+
+                // Scan subsequent Section Headers (0x90 more sections, 0x91 final section)
+                var pos = 64
+                while (pos + 32 <= SECTOR_SIZE) {
+                    val headerId = cat[pos].toInt() and 0xFF
+                    if (headerId != 0x90 && headerId != 0x91) break
+                    val secPlatform = if ((cat[pos + 1].toInt() and 0xFF) == 0xEF) BootPlatform.EFI else BootPlatform.X86_BIOS
+                    val entryCount = getU16LE(cat, pos + 2).coerceIn(0, 60)
+                    pos += 32
+                    for (eIdx in 0 until entryCount) {
+                        if (pos + 32 > SECTOR_SIZE) break
+                        parseCatalogEntry(cat, pos, secPlatform, source, totalSectors)?.let { rawBootEntries.add(it) }
+                        pos += 32
+                    }
+                    if (headerId == 0x91) break
+                }
+
+                if (rawBootEntries.isNotEmpty()) {
+                    val descriptions = rawBootEntries.joinToString(" + ") { b ->
+                        val pLabel = if (b.platform == BootPlatform.EFI) "UEFI" else "BIOS"
+                        val bitTag = if (b.hasBootInfoTable) ", BIT" else ""
+                        "$pLabel (${b.emulationType.label}$bitTag, LBA ${b.bootImageLba}, ${b.sectorCount} sec)"
+                    }
+                    bootDetails = "El Torito: $descriptions"
+                } else {
+                    val bootFlag = cat[32].toInt() and 0xFF
+                    val loadRba = getU32LE(cat, 40)
+                    bootDetails = "El Torito, Boot Flag=0x%02X, Boot Image LBA=$loadRba".format(bootFlag)
+                }
             } else {
                 warnings.add("El Torito Boot Catalog checksum verification failed")
             }
@@ -362,20 +423,28 @@ class IsoImageReader {
         var isoLevelDetected: String? = null
 
         if (hasIso) {
-            // Probe root "." record for Rock Ridge SP entry
+            // Probe root "." record for Rock Ridge SP entry anywhere in its SUSP area
             if (isoRootLba > 0L && isoRootLba < totalSectors) {
                 val rootSec = source.readSector(isoRootLba)
                 val recLen = rootSec[0].toInt() and 0xFF
                 val idLen = rootSec[32].toInt() and 0xFF
-                val suspStart = 33 + idLen + if (idLen % 2 == 0) 1 else 0
-                if (suspStart + 4 <= recLen && rootSec[suspStart] == 'S'.code.toByte() && rootSec[suspStart + 1] == 'P'.code.toByte()) {
-                    hasRockRidge = true
-                    checks.add("Rock Ridge SUSP System Use Sharing Protocol detected")
+                var p = 33 + idLen + if (idLen % 2 == 0) 1 else 0
+                while (p + 4 <= recLen && p + 4 <= SECTOR_SIZE) {
+                    val sig1 = rootSec[p].toInt() and 0xFF
+                    val sig2 = rootSec[p + 1].toInt() and 0xFF
+                    val eLen = rootSec[p + 2].toInt() and 0xFF
+                    if (eLen < 4 || p + eLen > recLen) break
+                    if (sig1 == 'S'.code && sig2 == 'P'.code) {
+                        hasRockRidge = true
+                        checks.add("Rock Ridge SUSP System Use Sharing Protocol detected")
+                        break
+                    }
+                    p += eLen
                 }
             }
 
             if (hasJoliet && jolietRootLba > 0L) {
-                traverseIsoTree(source, jolietRootLba, jolietRootSize, "", isJoliet = true, hasRockRidge = false, entries)
+                traverseIsoTree(source, jolietRootLba, jolietRootSize, "", isJoliet = true, hasRockRidge = false, visitedDirLbas = mutableSetOf(), out = entries)
                 isoLevelDetected = "ISO 9660 + Joliet"
             } else if (hasUdf && udfPartitionStart > 0L) {
                 traverseUdfTree(
@@ -389,11 +458,11 @@ class IsoImageReader {
                 )
                 isoLevelDetected = "ISO 9660"
                 if (entries.isEmpty() && isoRootLba > 0L) {
-                    traverseIsoTree(source, isoRootLba, isoRootSize, "", isJoliet = false, hasRockRidge = hasRockRidge, entries)
+                    traverseIsoTree(source, isoRootLba, isoRootSize, "", isJoliet = false, hasRockRidge = hasRockRidge, visitedDirLbas = mutableSetOf(), out = entries)
                     isoLevelDetected = detectIsoLevel(entries)
                 }
             } else if (isoRootLba > 0L) {
-                traverseIsoTree(source, isoRootLba, isoRootSize, "", isJoliet = false, hasRockRidge = hasRockRidge, entries)
+                traverseIsoTree(source, isoRootLba, isoRootSize, "", isJoliet = false, hasRockRidge = hasRockRidge, visitedDirLbas = mutableSetOf(), out = entries)
                 isoLevelDetected = detectIsoLevel(entries)
             }
         } else if (hasUdf && udfPartitionStart > 0L) {
@@ -406,6 +475,12 @@ class IsoImageReader {
                 totalSectors = totalSectors,
                 out = entries
             )
+        }
+
+        // Refine El Torito boot image sizes from matching ISO/UDF entries if present in directory tree
+        val refinedBootEntries = rawBootEntries.map { boot ->
+            val match = entries.firstOrNull { !it.isDirectory && it.extentLba == boot.bootImageLba && it.sizeBytes > 0L }
+            if (match != null) boot.copy(estimatedSizeBytes = match.sizeBytes) else boot
         }
 
         for (e in entries) {
@@ -480,6 +555,7 @@ class IsoImageReader {
             discCapacityProfile = profileGuess,
             isBootable = isBootable,
             bootDetails = bootDetails,
+            bootEntries = refinedBootEntries,
             entries = entries,
             integrity = IntegrityCheckResult(
                 isValid = isValid,
@@ -487,6 +563,67 @@ class IsoImageReader {
                 checks = checks,
                 warnings = warnings
             )
+        )
+    }
+
+    private fun parseCatalogEntry(
+        cat: ByteArray,
+        offset: Int,
+        platform: BootPlatform,
+        source: RandomAccessSectorSource,
+        totalSectors: Long
+    ): InspectedBootEntry? {
+        val bootFlag = cat[offset].toInt() and 0xFF
+        if (bootFlag != 0x88) return null
+        val mediaType = cat[offset + 1].toInt() and 0xFF
+        val loadSegment = getU16LE(cat, offset + 2)
+        val systemType = cat[offset + 4].toInt() and 0xFF
+        val sectorCount = getU16LE(cat, offset + 6)
+        val loadRba = getU32LE(cat, offset + 8)
+        val emulation = BootEmulationType.entries.firstOrNull { it.code == mediaType } ?: BootEmulationType.NO_EMULATION
+
+        var hasBit = false
+        var estSize = when (emulation) {
+            BootEmulationType.FLOPPY_1_20 -> 1_228_800L
+            BootEmulationType.FLOPPY_1_44 -> 1_474_560L
+            BootEmulationType.FLOPPY_2_88 -> 2_949_120L
+            else -> maxOf(sectorCount.toLong() * 512L, 2048L)
+        }
+
+        if (loadRba in 1 until totalSectors) {
+            runCatching {
+                val sec0 = source.readSector(loadRba)
+                val bitPvd = getU32LE(sec0, 8)
+                val bitFile = getU32LE(sec0, 12)
+                val bitLen = getU32LE(sec0, 16)
+                if (bitPvd == 16L && bitFile == loadRba && bitLen in 64L..64L * 1024L * 1024L) {
+                    hasBit = true
+                    estSize = bitLen
+                } else if ((sec0[510].toInt() and 0xFF) == 0x55 && (sec0[511].toInt() and 0xFF) == 0xAA) {
+                    val bytesPerSec = getU16LE(sec0, 11)
+                    val totSec16 = getU16LE(sec0, 19)
+                    val totSec32 = getU32LE(sec0, 32)
+                    val totalFatSectors = if (totSec16 > 0) totSec16.toLong() else totSec32
+                    if (bytesPerSec == 512 && totalFatSectors in 100L..1_048_576L) {
+                        val fatBytes = totalFatSectors * 512L
+                        if (fatBytes > estSize || sectorCount == 0 || sectorCount == 1) {
+                            estSize = fatBytes
+                        }
+                    }
+                }
+            }
+        }
+
+        return InspectedBootEntry(
+            platform = platform,
+            emulationType = emulation,
+            bootable = true,
+            loadSegment = if (loadSegment == 0) 0x07C0 else loadSegment,
+            systemType = systemType,
+            sectorCount = sectorCount,
+            bootImageLba = loadRba,
+            estimatedSizeBytes = estSize,
+            hasBootInfoTable = hasBit
         )
     }
 
@@ -527,9 +664,11 @@ class IsoImageReader {
         parentPath: String,
         isJoliet: Boolean,
         hasRockRidge: Boolean,
+        visitedDirLbas: MutableSet<Long>,
         out: MutableList<InspectedDiscEntry>
     ) {
-        val totalSectors = ((dirSize + SECTOR_SIZE - 1L) / SECTOR_SIZE).coerceAtLeast(1L)
+        if (!visitedDirLbas.add(dirLba)) return
+        val totalSectors = ((dirSize + SECTOR_SIZE - 1L) / SECTOR_SIZE).coerceIn(1L, 4096L)
         val raw = ByteArray((totalSectors * SECTOR_SIZE).toInt())
         for (s in 0 until totalSectors) {
             val sec = source.readSector(dirLba + s)
@@ -594,7 +733,7 @@ class IsoImageReader {
         for (entry in pendingChildren) {
             out.add(entry)
             if (entry.isDirectory) {
-                traverseIsoTree(source, entry.extentLba, entry.sizeBytes, entry.path, isJoliet, hasRockRidge, out)
+                traverseIsoTree(source, entry.extentLba, entry.sizeBytes, entry.path, isJoliet, hasRockRidge, visitedDirLbas, out)
             }
         }
     }
