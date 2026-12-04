@@ -2,6 +2,10 @@
 
 **DiscForge** is an offline-first native Android optical disc authoring tool built with Kotlin, Jetpack Compose (Material 3), Coroutines/Flow, and Android Storage Access Framework (SAF).
 
+# Build use:
+
+This app was building using **Gemini 4 Hydrogen** from Google AI Studio.
+
 ## Architecture
 
 - **UI Layer (`com.example.ui`)**: Material 3 adaptive screens (`NavigationBar` on phones, `NavigationRail` + two-pane folder tree on tablets), drag-and-drop file addition, live capacity telemetry, and optional Gemini Disc Assistant (`Firebase.ai` + App Check).
