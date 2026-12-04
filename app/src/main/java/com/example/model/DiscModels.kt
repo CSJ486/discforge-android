@@ -1,0 +1,390 @@
+package com.example.model
+
+import android.net.Uri
+import com.squareup.moshi.JsonClass
+
+enum class Iso9660Level(val label: String, val maxNameLength: Int, val allowsMultiExtent: Boolean) {
+    LEVEL_1("Level 1 (8.3 DOS)", 12, false),
+    LEVEL_2("Level 2 (31 chars)", 31, false),
+    LEVEL_3("Level 3 (>4GB Multi-Extent)", 31, true)
+}
+
+enum class UdfRevision(val code: Int, val label: String, val nsrDescriptor: String) {
+    REV_1_02(0x0102, "UDF 1.02", "NSR02"),
+    REV_1_50(0x0150, "UDF 1.50", "NSR02"),
+    REV_2_00(0x0200, "UDF 2.00", "NSR03"),
+    REV_2_01(0x0201, "UDF 2.01", "NSR03"),
+    REV_2_50(0x0250, "UDF 2.50", "NSR03"),
+    REV_2_60(0x0260, "UDF 2.60", "NSR03")
+}
+
+enum class FileSystemPreset(
+    val displayName: String,
+    val shortCode: String,
+    val description: String,
+    val hasIso9660: Boolean,
+    val hasJoliet: Boolean,
+    val hasUdf: Boolean,
+    val defaultUdfRevision: UdfRevision = UdfRevision.REV_1_02
+) {
+    ISO_9660(
+        displayName = "ISO 9660",
+        shortCode = "ISO9660",
+        description = "Standard cross-platform optical filesystem (Level 1/2/3)",
+        hasIso9660 = true,
+        hasJoliet = false,
+        hasUdf = false
+    ),
+    ISO_9660_JOLIET(
+        displayName = "ISO 9660 + Joliet",
+        shortCode = "ISO+Joliet",
+        description = "ISO 9660 with Unicode long filenames up to 64 chars",
+        hasIso9660 = true,
+        hasJoliet = true,
+        hasUdf = false
+    ),
+    UDF_ONLY(
+        displayName = "UDF (Universal Disk Format)",
+        shortCode = "UDF",
+        description = "Modern optical filesystem supporting large files & Unicode",
+        hasIso9660 = false,
+        hasJoliet = false,
+        hasUdf = true,
+        defaultUdfRevision = UdfRevision.REV_2_01
+    ),
+    ISO_9660_UDF(
+        displayName = "ISO 9660 + UDF Bridge",
+        shortCode = "ISO+UDF",
+        description = "Interoperable bridge sharing extents between ISO 9660 & UDF",
+        hasIso9660 = true,
+        hasJoliet = false,
+        hasUdf = true,
+        defaultUdfRevision = UdfRevision.REV_1_02
+    ),
+    ISO_9660_JOLIET_UDF(
+        displayName = "ISO 9660 + Joliet + UDF",
+        shortCode = "ISO+Jol+UDF",
+        description = "Maximum compatibility across legacy BIOS, Windows, macOS & Linux",
+        hasIso9660 = true,
+        hasJoliet = true,
+        hasUdf = true,
+        defaultUdfRevision = UdfRevision.REV_1_02
+    ),
+    UDF_BRIDGE(
+        displayName = "UDF Bridge (DVD Compatible)",
+        shortCode = "UDF Bridge",
+        description = "ECMA-167 / OSTA UDF 1.02 + ISO 9660 bridge for DVD players & OSes",
+        hasIso9660 = true,
+        hasJoliet = false,
+        hasUdf = true,
+        defaultUdfRevision = UdfRevision.REV_1_02
+    )
+}
+
+enum class OutputImageFormat(val extension: String, val label: String) {
+    ISO("iso", "Standard ISO Image (.iso)"),
+    BIN_CUE("bin", "Raw BIN/CUE Track Image (.bin + .cue)")
+}
+
+enum class SectorMode(
+    val label: String,
+    val physicalSectorBytes: Int,
+    val userDataBytes: Int,
+    val description: String
+) {
+    MODE_1_2048("Mode 1 (2048 B)", 2048, 2048, "Standard data CD/DVD/BD sector layout"),
+    MODE_2_FORM_1_2048("Mode 2 Form 1 (2048 B)", 2352, 2048, "CD-ROM XA data sector inside 2352-byte raw frame"),
+    MODE_2_FORM_2_2324("Mode 2 Form 2 (2324 B)", 2352, 2324, "VCD/SVCD MPEG payload sector inside 2352-byte raw frame"),
+    AUDIO_2352("CD-DA Audio (2352 B)", 2352, 2352, "Raw PCM audio track sector (BIN/CUE only)")
+}
+
+data class FileSystemConfig(
+    val preset: FileSystemPreset = FileSystemPreset.ISO_9660_JOLIET,
+    val isoLevel: Iso9660Level = Iso9660Level.LEVEL_2,
+    val includeJoliet: Boolean = true,
+    val includeRockRidge: Boolean = false,
+    val includeUdf: Boolean = false,
+    val udfRevision: UdfRevision = UdfRevision.REV_1_02,
+    val outputFormat: OutputImageFormat = OutputImageFormat.ISO,
+    val sectorMode: SectorMode = SectorMode.MODE_1_2048
+) {
+    val usesIso9660: Boolean get() = preset.hasIso9660
+    val usesJoliet: Boolean get() = preset.hasJoliet || (preset.hasIso9660 && includeJoliet)
+    val usesUdf: Boolean get() = preset.hasUdf || includeUdf
+
+    fun summaryLabel(): String {
+        val parts = mutableListOf<String>()
+        if (usesIso9660) parts.add("ISO 9660 ${isoLevel.name.replace('_', ' ')}")
+        if (usesJoliet) parts.add("Joliet")
+        if (includeRockRidge && usesIso9660) parts.add("Rock Ridge")
+        if (usesUdf) parts.add(udfRevision.label)
+        return parts.joinToString(" + ")
+    }
+}
+
+enum class CapacityUnit(val label: String, val multiplierBytes: Long) {
+    BYTES("Bytes", 1L),
+    KB("KB (1024 B)", 1024L),
+    MB("MB (1024 KB)", 1024L * 1024L),
+    GB("GB (1024 MB)", 1024L * 1024L * 1024L)
+}
+
+enum class DiscMediaPreset(
+    val displayName: String,
+    val category: String,
+    val defaultSectors: Long,
+    val defaultSectorMode: SectorMode,
+    val isConfigurable: Boolean
+) {
+    CD_ROM_650("CD-ROM 650 MB", "CD", 333_000L, SectorMode.MODE_1_2048, false),
+    CD_R_700("CD-R 700 MB", "CD", 360_000L, SectorMode.MODE_1_2048, false),
+    MINI_CD("Mini CD (185 MB)", "CD", 94_500L, SectorMode.MODE_1_2048, true),
+    CUSTOM_CD("Custom CD Size", "CD", 360_000L, SectorMode.MODE_1_2048, true),
+    DVD_5("DVD-5 Single Layer (4.7 GB)", "DVD", 2_295_104L, SectorMode.MODE_1_2048, false),
+    DVD_9("DVD-9 Dual Layer (8.5 GB)", "DVD", 4_173_824L, SectorMode.MODE_1_2048, false),
+    MINI_DVD("Mini DVD (1.46 GB)", "DVD", 714_544L, SectorMode.MODE_1_2048, true),
+    CUSTOM_DVD("Custom DVD Size", "DVD", 2_295_104L, SectorMode.MODE_1_2048, true),
+    BLURAY_25("Blu-ray BD-R (25 GB)", "BD", 12_219_392L, SectorMode.MODE_1_2048, false),
+    CUSTOM_BLURAY("Custom Blu-ray Size", "BD", 12_219_392L, SectorMode.MODE_1_2048, true),
+    CUSTOM("Custom Capacity", "Custom", 360_000L, SectorMode.MODE_1_2048, true)
+}
+
+data class DiscCapacityConfig(
+    val mediaPreset: DiscMediaPreset = DiscMediaPreset.CD_R_700,
+    val totalSectors: Long = mediaPreset.defaultSectors,
+    val sectorMode: SectorMode = mediaPreset.defaultSectorMode,
+    val fullCapacityPadding: Boolean = false
+) {
+    val totalUserCapacityBytes: Long get() = totalSectors * sectorMode.userDataBytes
+    val totalPhysicalCapacityBytes: Long get() = totalSectors * sectorMode.physicalSectorBytes
+}
+
+data class DiscCapacityStats(
+    val totalCapacityBytes: Long,
+    val usedDataBytes: Long,
+    val metadataOverheadBytes: Long,
+    val estimatedImageBytes: Long,
+    val availableCapacityBytes: Long,
+    val fileCount: Int,
+    val folderCount: Int,
+    val totalSectorsRequired: Long,
+    val discTotalSectors: Long,
+    val percentConsumed: Float,
+    val exceedsCapacity: Boolean
+)
+
+data class DiscMetadata(
+    val volumeLabel: String = "DISCFORGE_DISC",
+    val systemId: String = "ANDROID_DISCFORGE",
+    val publisherId: String = "",
+    val applicationId: String = "DISCFORGE_AUTHORING_ENGINE",
+    val creationTimestampMillis: Long = System.currentTimeMillis()
+)
+
+enum class BootEmulationType(val code: Int, val label: String, val fixedSectors: Int?) {
+    NO_EMULATION(0x00, "No Emulation", null),
+    FLOPPY_1_20(0x01, "1.2 MB Floppy", 2400),
+    FLOPPY_1_44(0x02, "1.44 MB Floppy", 2880),
+    FLOPPY_2_88(0x03, "2.88 MB Floppy", 5760),
+    HARD_DISK(0x04, "Hard Disk Emulation", null)
+}
+
+enum class BootPlatform(val code: Int, val label: String) {
+    X86_BIOS(0x00, "80x86 / Legacy BIOS"),
+    EFI(0xEF, "UEFI / EFI")
+}
+
+data class BootConfig(
+    val enabled: Boolean = false,
+    val bootImageName: String = "",
+    val bootImageSource: FileContentSource? = null,
+    val bootImageSize: Long = 0L,
+    val emulationType: BootEmulationType = BootEmulationType.NO_EMULATION,
+    val platform: BootPlatform = BootPlatform.X86_BIOS,
+    val loadSegment: Int = 0x07C0,
+    val sectorsToLoad: Int = 4
+)
+
+sealed interface FileContentSource {
+    val sizeBytes: Long
+
+    data class SafUri(
+        val uriString: String,
+        override val sizeBytes: Long,
+        val displayName: String
+    ) : FileContentSource {
+        val uri: Uri get() = Uri.parse(uriString)
+    }
+
+    data class LocalFile(
+        val path: String,
+        override val sizeBytes: Long
+    ) : FileContentSource
+
+    data class AssetZipEntry(
+        val zipAssetPath: String,
+        val entryPath: String,
+        override val sizeBytes: Long
+    ) : FileContentSource
+
+    data class InMemoryBytes(
+        val bytes: ByteArray
+    ) : FileContentSource {
+        override val sizeBytes: Long get() = bytes.size.toLong()
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is InMemoryBytes) return false
+            return bytes.contentEquals(other.bytes)
+        }
+        override fun hashCode(): Int = bytes.contentHashCode()
+    }
+}
+
+sealed interface DiscEntry {
+    val id: String
+    val name: String
+    val parentId: String?
+    val modifiedAtMillis: Long
+}
+
+data class DiscFolder(
+    override val id: String,
+    override val name: String,
+    override val parentId: String?,
+    override val modifiedAtMillis: Long = System.currentTimeMillis(),
+    val children: List<DiscEntry> = emptyList()
+) : DiscEntry
+
+data class DiscFile(
+    override val id: String,
+    override val name: String,
+    override val parentId: String?,
+    override val modifiedAtMillis: Long = System.currentTimeMillis(),
+    val source: FileContentSource,
+    val extension: String = name.substringAfterLast('.', "").uppercase(),
+    val isTemplateLegacyFile: Boolean = false
+) : DiscEntry
+
+enum class DiscSortField {
+    NAME, SIZE, TYPE
+}
+
+enum class ValidationSeverity {
+    INFO, WARNING, ERROR
+}
+
+data class FilenameValidationIssue(
+    val entryId: String,
+    val originalName: String,
+    val suggestedName: String,
+    val reason: String,
+    val severity: ValidationSeverity
+)
+
+enum class DiscTemplateCategory(val label: String) {
+    CD("CD Templates"),
+    DVD("DVD Templates"),
+    SPECIAL("Boot & High-Capacity")
+}
+
+enum class DiscTemplateId {
+    BLANK_DATA_CD,
+    BLANK_CD_ROM,
+    VCD_2_0,
+    SVCD,
+    AUDIO_DATA_CD,
+    BLANK_DVD,
+    DVD_DATA_DISC,
+    DVD_VIDEO,
+    BOOTABLE_DVD,
+    BOOTABLE_DATA_CD,
+    BOOTABLE_DATA_DVD,
+    MIXED_DATA_DISC,
+    SOFTWARE_INSTALL_DISC,
+    RECOVERY_DISC,
+    BLURAY_DATA_DISC
+}
+
+data class DiscTemplateSpec(
+    val id: DiscTemplateId,
+    val title: String,
+    val subtitle: String,
+    val description: String,
+    val category: DiscTemplateCategory,
+    val defaultFileSystem: FileSystemConfig,
+    val defaultCapacity: DiscCapacityConfig,
+    val defaultVolumeLabel: String,
+    val complianceNote: String? = null,
+    val supportsLegacyAutorunToggle: Boolean = false
+)
+
+data class ImageCreationProgress(
+    val currentOperation: String,
+    val bytesWritten: Long,
+    val totalBytes: Long,
+    val currentFilename: String,
+    val sectorsWritten: Long,
+    val totalSectors: Long,
+    val isCompleted: Boolean = false,
+    val isCancelled: Boolean = false,
+    val errorMessage: String? = null
+) {
+    val percentage: Float
+        get() = if (totalBytes <= 0L) 0f else (bytesWritten.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+}
+
+data class InspectedDiscEntry(
+    val path: String,
+    val name: String,
+    val isDirectory: Boolean,
+    val sizeBytes: Long,
+    val extentLba: Long,
+    val modifiedTimestamp: String
+)
+
+data class IntegrityCheckResult(
+    val isValid: Boolean,
+    val summary: String,
+    val checks: List<String>,
+    val warnings: List<String>
+)
+
+data class ImageInspectionResult(
+    val filename: String,
+    val uriString: String,
+    val imageFormat: String,
+    val filesystemSummary: String,
+    val iso9660Level: String?,
+    val hasJoliet: Boolean,
+    val hasRockRidge: Boolean,
+    val udfRevision: String?,
+    val volumeLabel: String,
+    val systemId: String,
+    val publisherId: String,
+    val applicationId: String,
+    val totalImageBytes: Long,
+    val sectorCount: Long,
+    val sectorSize: Int,
+    val fileCount: Int,
+    val directoryCount: Int,
+    val creationTimestamp: String,
+    val discCapacityProfile: String,
+    val isBootable: Boolean,
+    val bootDetails: String?,
+    val entries: List<InspectedDiscEntry>,
+    val integrity: IntegrityCheckResult
+)
+
+@JsonClass(generateAdapter = true)
+data class RecentProjectRecord(
+    val id: String,
+    val projectName: String,
+    val volumeLabel: String,
+    val filesystemSummary: String,
+    val mediaPresetName: String,
+    val templateName: String?,
+    val fileCount: Int,
+    val usedBytes: Long,
+    val updatedAtMillis: Long,
+    val lastOutputUri: String? = null
+)

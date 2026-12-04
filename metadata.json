@@ -1,0 +1,6 @@
+{
+  "name": "DiscForge",
+  "description": "Native offline optical disc authoring and ISO/UDF image creator with Gemini disc assistant.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

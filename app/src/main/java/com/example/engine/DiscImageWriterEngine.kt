@@ -1,0 +1,739 @@
+package com.example.engine
+
+import com.example.engine.BinaryPrimitives.SECTOR_SIZE
+import com.example.engine.BinaryPrimitives.intToBcd
+import com.example.engine.BinaryPrimitives.putU32LE
+import com.example.model.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import java.io.OutputStream
+import kotlin.coroutines.cancellation.CancellationException
+
+class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
+
+    fun writeImage(
+        root: DiscFolder,
+        fsConfig: FileSystemConfig,
+        capacityConfig: DiscCapacityConfig,
+        metadata: DiscMetadata,
+        bootConfig: BootConfig,
+        outputStream: OutputStream,
+        cueOutputStream: OutputStream? = null,
+        binFilenameForCue: String = "disc_image.bin"
+    ): Flow<ImageCreationProgress> = flow {
+        val isBinCue = fsConfig.outputFormat == OutputImageFormat.BIN_CUE
+        val physicalSectorSize = if (isBinCue) 2352 else SECTOR_SIZE
+
+        // 1. Build deterministic directory & file tree
+        val allDirsBfs = mutableListOf<PlannedDir>()
+        val allFiles = mutableListOf<PlannedFile>()
+        var nextDirNum = 1
+        var nextUniqueId = 16L
+
+        val rootPlanned = PlannedDir(
+            folder = root,
+            parent = null,
+            dirNumber = nextDirNum++,
+            isoName = "",
+            jolietName = "",
+            rockRidgeName = "",
+            udfUniqueId = 0L
+        )
+        val queue = ArrayDeque<PlannedDir>()
+        queue.add(rootPlanned)
+        allDirsBfs.add(rootPlanned)
+
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            val usedIso = mutableSetOf<String>()
+            val usedJoliet = mutableSetOf<String>()
+
+            val subFolders = cur.folder.children.filterIsInstance<DiscFolder>().sortedBy { it.name.lowercase() }
+            val files = cur.folder.children.filterIsInstance<DiscFile>().sortedBy { it.name.lowercase() }
+
+            for (sub in subFolders) {
+                val baseIso = FilenameValidator.normalizeForPrimaryFs(sub.name, true, fsConfig)
+                val uniqueIso = deduplicateName(baseIso, usedIso, isDir = true, maxLen = if (fsConfig.isoLevel == Iso9660Level.LEVEL_1) 8 else 31)
+                val baseJoliet = FilenameValidator.toJolietName(sub.name)
+                val uniqueJoliet = deduplicateName(baseJoliet, usedJoliet, isDir = true, maxLen = 64)
+
+                val childPlanned = PlannedDir(
+                    folder = sub,
+                    parent = cur,
+                    dirNumber = nextDirNum++,
+                    isoName = uniqueIso,
+                    jolietName = uniqueJoliet,
+                    rockRidgeName = sub.name,
+                    udfUniqueId = nextUniqueId++
+                )
+                cur.subDirs.add(childPlanned)
+                allDirsBfs.add(childPlanned)
+                queue.add(childPlanned)
+            }
+
+            for (file in files) {
+                val baseIso = FilenameValidator.normalizeForPrimaryFs(file.name, false, fsConfig)
+                val uniqueIso = deduplicateName(baseIso, usedIso, isDir = false, maxLen = if (fsConfig.isoLevel == Iso9660Level.LEVEL_1) 12 else 31)
+                val baseJoliet = FilenameValidator.toJolietName(file.name)
+                val uniqueJoliet = deduplicateName(baseJoliet, usedJoliet, isDir = false, maxLen = 64)
+
+                val secCount = if (file.source.sizeBytes == 0L) 0L else {
+                    (file.source.sizeBytes + SECTOR_SIZE - 1L) / SECTOR_SIZE
+                }
+                val pf = PlannedFile(
+                    file = file,
+                    isoName = uniqueIso,
+                    jolietName = uniqueJoliet,
+                    rockRidgeName = file.name,
+                    sectorCount = secCount
+                )
+                cur.files.add(pf)
+                allFiles.add(pf)
+            }
+        }
+
+        // 2. Plan LBA layout deterministically
+        val usesIso = fsConfig.usesIso9660
+        val usesJoliet = fsConfig.usesJoliet
+        val usesUdf = fsConfig.usesUdf
+        val usesBoot = usesIso && bootConfig.enabled && bootConfig.bootImageSource != null
+        val allowsMultiExtent = fsConfig.isoLevel.allowsMultiExtent
+        val useExtendedUdfEntry = fsConfig.udfRevision.code >= 0x0250
+
+        // Count Volume Descriptors starting at LBA 16
+        var vdCount = 0
+        if (usesIso) {
+            vdCount++ // PVD
+            if (usesBoot) vdCount++ // El Torito BRVD
+            if (usesJoliet) vdCount++ // Joliet SVD
+            vdCount++ // VDT
+        }
+        val vrsCount = if (usesUdf) 3 else 0
+
+        // Calculate metadata sector sizes via 2-pass convergence for ISO & Joliet directories
+        // Pass A: compute directory byte sizes
+        if (usesIso) {
+            for (dir in allDirsBfs.asReversed()) {
+                val isoBytes = Iso9660DirectoryBuilder.buildDirectoryBytes(
+                    dir = dir,
+                    isJoliet = false,
+                    includeRockRidge = fsConfig.includeRockRidge,
+                    allowsMultiExtent = allowsMultiExtent,
+                    isRoot = dir.parent == null
+                )
+                dir.isoDirBytes = isoBytes.size
+            }
+        }
+        if (usesJoliet) {
+            for (dir in allDirsBfs.asReversed()) {
+                val jolietBytes = Iso9660DirectoryBuilder.buildDirectoryBytes(
+                    dir = dir,
+                    isJoliet = true,
+                    includeRockRidge = false,
+                    allowsMultiExtent = allowsMultiExtent,
+                    isRoot = dir.parent == null
+                )
+                dir.jolietDirBytes = jolietBytes.size
+            }
+        }
+
+        // Assign LBAs after VDs (LBA 16 + vdCount + vrsCount)
+        var cursorLba = if (usesUdf) 66L else (16L + vdCount)
+
+        // If UDF is used, LBA 32..65 are Main VDS (16), Reserve VDS (16), LVID (2).
+        // Also LBA 256 MUST be reserved exclusively for AVDP!
+        var lPathLba = 0L
+        var mPathLba = 0L
+        var pathTableBytes = 0
+        var jLPathLba = 0L
+        var jMPathLba = 0L
+        var jPathTableBytes = 0
+        var bootCatalogLba = 0L
+        var bootImageLba = 0L
+        val bootImageSectors = if (usesBoot) {
+            ((bootConfig.bootImageSize + SECTOR_SIZE - 1L) / SECTOR_SIZE).coerceAtLeast(1L)
+        } else 0L
+
+        if (usesIso) {
+            val (lBytes, mBytes) = Iso9660DirectoryBuilder.buildPathTables(allDirsBfs, false)
+            pathTableBytes = lBytes.size
+            val ptSectors = ((pathTableBytes + SECTOR_SIZE - 1) / SECTOR_SIZE).coerceAtLeast(1)
+            val neededIsoSectors = (ptSectors * 2) +
+                allDirsBfs.sumOf { (it.isoDirBytes + SECTOR_SIZE - 1) / SECTOR_SIZE } +
+                (if (usesJoliet) {
+                    val (jl, _) = Iso9660DirectoryBuilder.buildPathTables(allDirsBfs, true)
+                    jPathTableBytes = jl.size
+                    val jptSec = ((jPathTableBytes + SECTOR_SIZE - 1) / SECTOR_SIZE).coerceAtLeast(1)
+                    (jptSec * 2) + allDirsBfs.sumOf { (it.jolietDirBytes + SECTOR_SIZE - 1) / SECTOR_SIZE }
+                } else 0) +
+                (if (usesBoot) 1 + bootImageSectors.toInt() else 0)
+
+            // If UDF active and ISO/Joliet metadata would cross LBA 256, start it cleanly at LBA 257
+            if (usesUdf && cursorLba + neededIsoSectors > 255L) {
+                cursorLba = 257L
+            }
+
+            lPathLba = cursorLba
+            cursorLba += ptSectors
+            mPathLba = cursorLba
+            cursorLba += ptSectors
+
+            if (usesJoliet) {
+                val (jl, _) = Iso9660DirectoryBuilder.buildPathTables(allDirsBfs, true)
+                jPathTableBytes = jl.size
+                val jptSec = ((jPathTableBytes + SECTOR_SIZE - 1) / SECTOR_SIZE).coerceAtLeast(1)
+                jLPathLba = cursorLba
+                cursorLba += jptSec
+                jMPathLba = cursorLba
+                cursorLba += jptSec
+            }
+
+            if (usesBoot) {
+                bootCatalogLba = cursorLba
+                cursorLba += 1L
+                bootImageLba = cursorLba
+                cursorLba += bootImageSectors
+            }
+
+            for (dir in allDirsBfs) {
+                dir.isoDirLba = cursorLba
+                cursorLba += ((dir.isoDirBytes + SECTOR_SIZE - 1) / SECTOR_SIZE).coerceAtLeast(1)
+            }
+            if (usesJoliet) {
+                for (dir in allDirsBfs) {
+                    dir.jolietDirLba = cursorLba
+                    cursorLba += ((dir.jolietDirBytes + SECTOR_SIZE - 1) / SECTOR_SIZE).coerceAtLeast(1)
+                }
+            }
+        }
+
+        // Now plan UDF Partition if enabled
+        var partitionStartLba = 0L
+        var partitionLengthSectors = 0L
+        val fileUdfUniqueIdMap = mutableMapOf<String, Pair<Long, Long>>() // fileId -> (feRelLba, uniqueId)
+
+        if (usesUdf) {
+            if (cursorLba <= 256L) {
+                cursorLba = 257L
+            }
+            partitionStartLba = cursorLba
+            var relCursor = 2L // 0 = FSD, 1 = Terminator
+
+            // Assign UDF Directory FE + FID relative LBAs
+            for (dir in allDirsBfs) {
+                dir.udfFeRelLba = relCursor++
+                val sampleFids = UdfVolumeBuilder.buildDirectoryFids(dir, fsConfig.udfRevision)
+                dir.udfFidBytes = sampleFids.size.toLong()
+                dir.udfFidRelLba = relCursor
+                val fidSectors = ((sampleFids.size + SECTOR_SIZE - 1) / SECTOR_SIZE).coerceAtLeast(1)
+                relCursor += fidSectors
+            }
+
+            // Assign UDF File FE relative LBAs
+            for (pf in allFiles) {
+                val uid = nextUniqueId++
+                fileUdfUniqueIdMap[pf.file.id] = relCursor to uid
+                relCursor++
+            }
+
+            // Assign shared File Data LBAs
+            for (pf in allFiles) {
+                if (pf.sectorCount > 0L) {
+                    pf.dataStartLba = partitionStartLba + relCursor
+                    relCursor += pf.sectorCount
+                } else {
+                    pf.dataStartLba = 0L
+                }
+            }
+
+            partitionLengthSectors = relCursor
+            cursorLba = partitionStartLba + partitionLengthSectors
+        } else {
+            // Non-UDF shared File Data LBAs
+            for (pf in allFiles) {
+                if (pf.sectorCount > 0L) {
+                    pf.dataStartLba = cursorLba
+                    cursorLba += pf.sectorCount
+                } else {
+                    pf.dataStartLba = 0L
+                }
+            }
+        }
+
+        val trailingAvdpNeeded = usesUdf
+        val minImageSectors = if (trailingAvdpNeeded) cursorLba + 1L else cursorLba
+        val finalTotalSectors = if (capacityConfig.fullCapacityPadding) {
+            maxOf(minImageSectors, capacityConfig.totalSectors)
+        } else {
+            minImageSectors
+        }
+        val totalOutputBytes = finalTotalSectors * physicalSectorSize
+
+        // 3. Stream sectors sequentially from LBA 0 to finalTotalSectors - 1
+        var currentSector = 0L
+        var bytesWritten = 0L
+
+        suspend fun emitSector(data2048: ByteArray, filenameLabel: String, operation: String) {
+            currentCoroutineContext().ensureActive()
+            if (isBinCue) {
+                val raw = wrapAsRaw2352Sector(
+                    data2048 = data2048,
+                    lba = currentSector,
+                    mode = capacityConfig.sectorMode
+                )
+                outputStream.write(raw)
+                bytesWritten += 2352L
+            } else {
+                outputStream.write(data2048, 0, SECTOR_SIZE)
+                bytesWritten += SECTOR_SIZE.toLong()
+            }
+            currentSector++
+            if (currentSector % 128L == 0L || currentSector == finalTotalSectors) {
+                emit(
+                    ImageCreationProgress(
+                        currentOperation = operation,
+                        bytesWritten = bytesWritten,
+                        totalBytes = totalOutputBytes,
+                        currentFilename = filenameLabel,
+                        sectorsWritten = currentSector,
+                        totalSectors = finalTotalSectors
+                    )
+                )
+            }
+        }
+
+        suspend fun padToLba(targetLba: Long, operation: String) {
+            val zero = ByteArray(SECTOR_SIZE)
+            while (currentSector < targetLba) {
+                emitSector(zero, "", operation)
+            }
+        }
+
+        try {
+            emit(
+                ImageCreationProgress(
+                    currentOperation = "Initializing optical volume structures...",
+                    bytesWritten = 0L,
+                    totalBytes = totalOutputBytes,
+                    currentFilename = metadata.volumeLabel,
+                    sectorsWritten = 0L,
+                    totalSectors = finalTotalSectors
+                )
+            )
+
+            // System Area (LBA 0..15)
+            padToLba(16L, "Writing System Area (Sectors 0–15)...")
+
+            // ISO / Joliet / Boot Volume Descriptors
+            if (usesIso) {
+                val rootIso = allDirsBfs.first()
+                emitSector(
+                    Iso9660DirectoryBuilder.buildVolumeDescriptor(
+                        type = 1,
+                        metadata = metadata,
+                        totalSectors = finalTotalSectors,
+                        pathTableBytes = pathTableBytes,
+                        lPathLba = lPathLba,
+                        mPathLba = mPathLba,
+                        rootDirLba = rootIso.isoDirLba,
+                        rootDirBytes = rootIso.isoDirBytes,
+                        isJoliet = false
+                    ),
+                    metadata.volumeLabel,
+                    "Writing ISO 9660 Primary Volume Descriptor..."
+                )
+                if (usesBoot) {
+                    emitSector(
+                        Iso9660DirectoryBuilder.buildElToritoBootRecord(bootCatalogLba),
+                        bootConfig.bootImageName,
+                        "Writing El Torito Boot Record..."
+                    )
+                }
+                if (usesJoliet) {
+                    emitSector(
+                        Iso9660DirectoryBuilder.buildVolumeDescriptor(
+                            type = 2,
+                            metadata = metadata,
+                            totalSectors = finalTotalSectors,
+                            pathTableBytes = jPathTableBytes,
+                            lPathLba = jLPathLba,
+                            mPathLba = jMPathLba,
+                            rootDirLba = rootIso.jolietDirLba,
+                            rootDirBytes = rootIso.jolietDirBytes,
+                            isJoliet = true
+                        ),
+                        metadata.volumeLabel,
+                        "Writing Joliet Supplementary Volume Descriptor..."
+                    )
+                }
+                emitSector(
+                    Iso9660DirectoryBuilder.buildTerminatorDescriptor(),
+                    "",
+                    "Writing Volume Descriptor Terminator..."
+                )
+            }
+
+            // UDF Volume Recognition Sequence & VDS
+            if (usesUdf) {
+                for (sec in UdfVolumeBuilder.buildVrsSectors(fsConfig.udfRevision)) {
+                    emitSector(sec, "", "Writing UDF Volume Recognition Sequence...")
+                }
+                padToLba(32L, "Aligning to UDF Main VDS...")
+
+                val mainVds = UdfVolumeBuilder.buildVolumeDescriptorSequence(
+                    baseLba = 32L,
+                    revision = fsConfig.udfRevision,
+                    metadata = metadata,
+                    partitionStartLba = partitionStartLba,
+                    partitionLengthSectors = partitionLengthSectors,
+                    lvidLba = 64L
+                )
+                writeChunkedSectors(mainVds, "Writing UDF Main Volume Descriptor Sequence...") { sec, op ->
+                    emitSector(sec, "", op)
+                }
+
+                val reserveVds = UdfVolumeBuilder.buildVolumeDescriptorSequence(
+                    baseLba = 48L,
+                    revision = fsConfig.udfRevision,
+                    metadata = metadata,
+                    partitionStartLba = partitionStartLba,
+                    partitionLengthSectors = partitionLengthSectors,
+                    lvidLba = 64L
+                )
+                writeChunkedSectors(reserveVds, "Writing UDF Reserve Volume Descriptor Sequence...") { sec, op ->
+                    emitSector(sec, "", op)
+                }
+
+                val lvid = UdfVolumeBuilder.buildLvidSectors(
+                    lvidLba = 64L,
+                    revision = fsConfig.udfRevision,
+                    metadata = metadata,
+                    fileCount = allFiles.size,
+                    dirCount = allDirsBfs.size,
+                    nextUniqueId = nextUniqueId,
+                    partitionLengthSectors = partitionLengthSectors
+                )
+                writeChunkedSectors(lvid, "Writing UDF Logical Volume Integrity...") { sec, op ->
+                    emitSector(sec, "", op)
+                }
+            }
+
+            // ISO / Joliet Path Tables, Boot Catalog, Boot Image, and Directory Records
+            if (usesIso) {
+                padToLba(lPathLba, "Aligning ISO Path Tables...")
+                val (lBytes, mBytes) = Iso9660DirectoryBuilder.buildPathTables(allDirsBfs, false)
+                writeChunkedSectors(padToSector(lBytes), "Writing ISO L-Path Table...") { sec, op ->
+                    emitSector(sec, "", op)
+                }
+                writeChunkedSectors(padToSector(mBytes), "Writing ISO M-Path Table...") { sec, op ->
+                    emitSector(sec, "", op)
+                }
+
+                if (usesJoliet) {
+                    val (jl, jm) = Iso9660DirectoryBuilder.buildPathTables(allDirsBfs, true)
+                    writeChunkedSectors(padToSector(jl), "Writing Joliet L-Path Table...") { sec, op ->
+                        emitSector(sec, "", op)
+                    }
+                    writeChunkedSectors(padToSector(jm), "Writing Joliet M-Path Table...") { sec, op ->
+                        emitSector(sec, "", op)
+                    }
+                }
+
+                if (usesBoot) {
+                    emitSector(
+                        Iso9660DirectoryBuilder.buildElToritoBootCatalog(bootConfig, bootImageLba),
+                        bootConfig.bootImageName,
+                        "Writing El Torito Boot Catalog..."
+                    )
+                    streamSourceSectors(
+                        source = bootConfig.bootImageSource,
+                        filename = bootConfig.bootImageName,
+                        operation = "Writing Boot Image (${bootConfig.bootImageName})...",
+                        emitSector = ::emitSector
+                    )
+                }
+
+                for (dir in allDirsBfs) {
+                    val dirBytes = Iso9660DirectoryBuilder.buildDirectoryBytes(
+                        dir = dir,
+                        isJoliet = false,
+                        includeRockRidge = fsConfig.includeRockRidge,
+                        allowsMultiExtent = allowsMultiExtent,
+                        isRoot = dir.parent == null
+                    )
+                    writeChunkedSectors(dirBytes, "Writing ISO Directory: /${dir.isoName}") { sec, op ->
+                        emitSector(sec, dir.folder.name, op)
+                    }
+                }
+
+                if (usesJoliet) {
+                    for (dir in allDirsBfs) {
+                        val jDirBytes = Iso9660DirectoryBuilder.buildDirectoryBytes(
+                            dir = dir,
+                            isJoliet = true,
+                            includeRockRidge = false,
+                            allowsMultiExtent = allowsMultiExtent,
+                            isRoot = dir.parent == null
+                        )
+                        writeChunkedSectors(jDirBytes, "Writing Joliet Directory: /${dir.jolietName}") { sec, op ->
+                            emitSector(sec, dir.folder.name, op)
+                        }
+                    }
+                }
+            }
+
+            // UDF AVDP at LBA 256 + Partition Metadata
+            if (usesUdf) {
+                padToLba(256L, "Padding to UDF Anchor LBA 256...")
+                emitSector(
+                    UdfVolumeBuilder.buildAvdpSector(256L, fsConfig.udfRevision, 32L, 48L),
+                    "",
+                    "Writing UDF Anchor Volume Descriptor Pointer..."
+                )
+                padToLba(partitionStartLba, "Aligning UDF Partition Start...")
+
+                val fsd = UdfVolumeBuilder.buildFileSetDescriptor(
+                    revision = fsConfig.udfRevision,
+                    metadata = metadata,
+                    rootDirFeRelLba = rootPlanned.udfFeRelLba
+                )
+                writeChunkedSectors(fsd, "Writing UDF File Set Descriptor...") { sec, op ->
+                    emitSector(sec, "", op)
+                }
+
+                for (dir in allDirsBfs) {
+                    val fidBytes = UdfVolumeBuilder.buildDirectoryFidsWithExactIcb(
+                        dir = dir,
+                        fileIcbMap = fileUdfUniqueIdMap,
+                        revision = fsConfig.udfRevision
+                    )
+                    val fidSectors = ((fidBytes.size + SECTOR_SIZE - 1) / SECTOR_SIZE).toLong()
+                    val feSector = UdfVolumeBuilder.buildFileEntrySector(
+                        feRelLba = dir.udfFeRelLba,
+                        revision = fsConfig.udfRevision,
+                        isDirectory = true,
+                        informationLength = fidBytes.size.toLong(),
+                        logicalBlocksRecorded = fidSectors,
+                        linkCount = 1 + dir.subDirs.size,
+                        timestampMillis = dir.folder.modifiedAtMillis,
+                        uniqueId = dir.udfUniqueId,
+                        dataStartRelLba = dir.udfFidRelLba,
+                        useExtendedEntry = useExtendedUdfEntry
+                    )
+                    emitSector(feSector, dir.folder.name, "Writing UDF Directory Entry: ${dir.folder.name}")
+                    writeChunkedSectors(padToSector(fidBytes), "Writing UDF Directory FIDs: ${dir.folder.name}") { sec, op ->
+                        emitSector(sec, dir.folder.name, op)
+                    }
+                }
+
+                for (pf in allFiles) {
+                    val (feRelLba, uid) = fileUdfUniqueIdMap[pf.file.id]!!
+                    val dataStartRelLba = if (pf.sectorCount > 0L) pf.dataStartLba - partitionStartLba else 0L
+                    val feSector = UdfVolumeBuilder.buildFileEntrySector(
+                        feRelLba = feRelLba,
+                        revision = fsConfig.udfRevision,
+                        isDirectory = false,
+                        informationLength = pf.file.source.sizeBytes,
+                        logicalBlocksRecorded = pf.sectorCount,
+                        linkCount = 1,
+                        timestampMillis = pf.file.modifiedAtMillis,
+                        uniqueId = uid,
+                        dataStartRelLba = dataStartRelLba,
+                        useExtendedEntry = useExtendedUdfEntry
+                    )
+                    emitSector(feSector, pf.file.name, "Writing UDF File Entry: ${pf.file.name}")
+                }
+            }
+
+            // Stream all file data payloads sequentially
+            for (pf in allFiles) {
+                if (pf.sectorCount > 0L) {
+                    padToLba(pf.dataStartLba, "Aligning file extent...")
+                    streamSourceSectors(
+                        source = pf.file.source,
+                        filename = pf.file.name,
+                        operation = "Writing data: ${pf.file.name}",
+                        emitSector = ::emitSector
+                    )
+                }
+            }
+
+            // Optional full-capacity padding & trailing AVDP
+            if (trailingAvdpNeeded) {
+                val trailingAvdpLba = finalTotalSectors - 1L
+                padToLba(trailingAvdpLba, "Padding disc image capacity...")
+                emitSector(
+                    UdfVolumeBuilder.buildAvdpSector(trailingAvdpLba, fsConfig.udfRevision, 32L, 48L),
+                    "",
+                    "Writing Closing UDF Anchor Descriptor..."
+                )
+            } else {
+                padToLba(finalTotalSectors, "Padding disc image capacity...")
+            }
+
+            // Write optional CUE sheet
+            if (isBinCue && cueOutputStream != null) {
+                val trackMode = when (capacityConfig.sectorMode) {
+                    SectorMode.MODE_2_FORM_1_2048, SectorMode.MODE_2_FORM_2_2324 -> "MODE2/2352"
+                    SectorMode.AUDIO_2352 -> "AUDIO"
+                    SectorMode.MODE_1_2048 -> "MODE1/2352"
+                }
+                val cueContent = buildString {
+                    appendLine("FILE \"$binFilenameForCue\" BINARY")
+                    appendLine("  TRACK 01 $trackMode")
+                    appendLine("    INDEX 01 00:00:00")
+                }
+                cueOutputStream.write(cueContent.toByteArray())
+                cueOutputStream.flush()
+            }
+
+            outputStream.flush()
+            emit(
+                ImageCreationProgress(
+                    currentOperation = "Image generation completed successfully",
+                    bytesWritten = bytesWritten,
+                    totalBytes = totalOutputBytes,
+                    currentFilename = metadata.volumeLabel,
+                    sectorsWritten = currentSector,
+                    totalSectors = finalTotalSectors,
+                    isCompleted = true
+                )
+            )
+        } catch (e: CancellationException) {
+            emit(
+                ImageCreationProgress(
+                    currentOperation = "Image generation cancelled",
+                    bytesWritten = bytesWritten,
+                    totalBytes = totalOutputBytes,
+                    currentFilename = "",
+                    sectorsWritten = currentSector,
+                    totalSectors = finalTotalSectors,
+                    isCancelled = true
+                )
+            )
+            throw e
+        }
+    }.flowOn(Dispatchers.IO)
+
+    private suspend fun writeChunkedSectors(
+        bytes: ByteArray,
+        operation: String,
+        emitSector: suspend (ByteArray, String) -> Unit
+    ) {
+        var offset = 0
+        while (offset < bytes.size) {
+            val sec = ByteArray(SECTOR_SIZE)
+            val len = minOf(SECTOR_SIZE, bytes.size - offset)
+            System.arraycopy(bytes, offset, sec, 0, len)
+            emitSector(sec, operation)
+            offset += SECTOR_SIZE
+        }
+    }
+
+    private suspend fun streamSourceSectors(
+        source: FileContentSource,
+        filename: String,
+        operation: String,
+        emitSector: suspend (ByteArray, String, String) -> Unit
+    ) {
+        val expectedBytes = source.sizeBytes
+        var remaining = expectedBytes
+        streamResolver.openStream(source).use { input ->
+            val buf = ByteArray(SECTOR_SIZE)
+            while (remaining > 0L) {
+                currentCoroutineContext().ensureActive()
+                buf.fill(0)
+                val toRead = minOf(SECTOR_SIZE.toLong(), remaining).toInt()
+                var readTotal = 0
+                while (readTotal < toRead) {
+                    val n = input.read(buf, readTotal, toRead - readTotal)
+                    if (n < 0) break
+                    readTotal += n
+                }
+                if (readTotal < toRead) {
+                    throw java.io.IOException("Unexpected EOF while reading $filename (expected $expectedBytes bytes)")
+                }
+                emitSector(buf, filename, operation)
+                remaining -= toRead
+            }
+        }
+    }
+
+    private fun padToSector(bytes: ByteArray): ByteArray {
+        if (bytes.isEmpty()) return ByteArray(SECTOR_SIZE)
+        val rem = bytes.size % SECTOR_SIZE
+        return if (rem == 0) bytes else bytes.copyOf(bytes.size + (SECTOR_SIZE - rem))
+    }
+
+    private fun wrapAsRaw2352Sector(data2048: ByteArray, lba: Long, mode: SectorMode): ByteArray {
+        val raw = ByteArray(2352)
+        // 12-byte sync header
+        raw[0] = 0x00
+        for (i in 1..10) raw[i] = 0xFF.toByte()
+        raw[11] = 0x00
+        // MSF header (LBA + 150 pregap)
+        val totalFrames = (lba + 150L).toInt()
+        val minutes = totalFrames / (75 * 60)
+        val seconds = (totalFrames / 75) % 60
+        val frames = totalFrames % 75
+        raw[12] = intToBcd(minutes)
+        raw[13] = intToBcd(seconds)
+        raw[14] = intToBcd(frames)
+
+        when (mode) {
+            SectorMode.MODE_1_2048 -> {
+                raw[15] = 0x01
+                System.arraycopy(data2048, 0, raw, 16, SECTOR_SIZE)
+                val edc = computeEdc(raw, 0, 2064)
+                putU32LE(raw, 2064, edc)
+            }
+            SectorMode.MODE_2_FORM_1_2048, SectorMode.MODE_2_FORM_2_2324 -> {
+                raw[15] = 0x02
+                // 8-byte XA subheader (Form 1: 00 00 08 00 repeated)
+                raw[16] = 0x00; raw[17] = 0x00; raw[18] = 0x08; raw[19] = 0x00
+                raw[20] = 0x00; raw[21] = 0x00; raw[22] = 0x08; raw[23] = 0x00
+                System.arraycopy(data2048, 0, raw, 24, SECTOR_SIZE)
+                val edc = computeEdc(raw, 16, 2056)
+                putU32LE(raw, 2072, edc)
+            }
+            SectorMode.AUDIO_2352 -> {
+                System.arraycopy(data2048, 0, raw, 0, SECTOR_SIZE)
+            }
+        }
+        return raw
+    }
+
+    private fun computeEdc(buf: ByteArray, offset: Int, length: Int): Long {
+        var edc = 0L
+        for (i in 0 until length) {
+            edc = edc xor (buf[offset + i].toLong() and 0xFFL)
+            repeat(8) {
+                edc = if ((edc and 1L) != 0L) (edc ushr 1) xor 0xD8018001L else (edc ushr 1)
+            }
+        }
+        return edc and 0xFFFFFFFFL
+    }
+
+    private fun deduplicateName(base: String, used: MutableSet<String>, isDir: Boolean, maxLen: Int): String {
+        val key = base.uppercase()
+        if (used.add(key)) return base
+        var idx = 2
+        while (true) {
+            val suffix = "_$idx"
+            val candidate = if (!isDir && base.contains('.')) {
+                val dot = base.lastIndexOf('.')
+                val ext = base.substring(dot)
+                val stem = base.substring(0, dot).take((maxLen - ext.length - suffix.length).coerceAtLeast(1))
+                "$stem$suffix$ext"
+            } else {
+                base.take((maxLen - suffix.length).coerceAtLeast(1)) + suffix
+            }
+            if (used.add(candidate.uppercase())) return candidate
+            idx++
+        }
+    }
+}
