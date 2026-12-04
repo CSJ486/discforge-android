@@ -9,7 +9,7 @@ import java.util.zip.ZipInputStream
 object VcdAuthoringEngine {
 
     const val VCD_TEMPLATE_ZIP = "templates/vcd_template.zip"
-    private val LEGACY_ROOT_FILES = setOf("AUTORUN.INF", "VCD_PLAY.EXE", "desktop.ini")
+    private val LEGACY_ROOT_FILES_UPPER = setOf("AUTORUN.INF", "VCD_PLAY.EXE", "DESKTOP.INI")
 
     fun loadVcdTemplateTree(
         context: Context,
@@ -21,14 +21,60 @@ object VcdAuthoringEngine {
         }
     }
 
+    private data class RawZipEntry(
+        val path: String,
+        val isDirectory: Boolean,
+        val bytes: ByteArray
+    )
+
     fun loadVcdTemplateFromStream(
         zipStream: java.io.InputStream,
         volumeLabel: String,
         preserveLegacyAutorunFiles: Boolean
     ): DiscFolder {
+        val rawEntries = mutableListOf<RawZipEntry>()
+
+        ZipInputStream(zipStream).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                val normalized = entry.name
+                    .replace('\\', '/')
+                    .removePrefix("./")
+                    .trim('/')
+                val isDir = entry.isDirectory || entry.name.endsWith("/") || entry.name.endsWith("\\")
+                val topSegment = normalized.substringBefore('/')
+                val leafName = normalized.substringAfterLast('/')
+                val isJunk = normalized.isEmpty() ||
+                    topSegment.equals("__MACOSX", ignoreCase = true) ||
+                    leafName.equals(".DS_Store", ignoreCase = true) ||
+                    leafName.equals("Thumbs.db", ignoreCase = true)
+
+                if (!isJunk) {
+                    val data = if (isDir) ByteArray(0) else zis.readBytes()
+                    rawEntries.add(RawZipEntry(normalized, isDir, data))
+                }
+                entry = zis.nextEntry
+            }
+        }
+
+        // If the user zipped a wrapper folder (e.g. "MyVcdTemplate/VCD/INFO.VCD"), strip that single prefix
+        val hasDirectVcd = rawEntries.any {
+            it.path.substringBefore('/').equals("VCD", ignoreCase = true)
+        }
+        val topSegments = rawEntries.map { it.path.substringBefore('/') }.distinct()
+        val wrapperPrefix = if (!hasDirectVcd && topSegments.size == 1) {
+            val candidate = topSegments.first()
+            val nestedHasVcd = rawEntries.any {
+                it.path.startsWith("$candidate/", ignoreCase = true) &&
+                    it.path.substringAfter('/').substringBefore('/').equals("VCD", ignoreCase = true)
+            }
+            if (nestedHasVcd) "$candidate/" else ""
+        } else ""
+
         val rootId = "root"
         val folderMap = linkedMapOf<String, DiscFolder>()
         val childrenByParent = linkedMapOf<String, MutableList<DiscEntry>>()
+        val seenFiles = hashSetOf<String>()
         childrenByParent[""] = mutableListOf()
 
         fun ensureFolder(path: String): String {
@@ -39,44 +85,54 @@ object VcdAuthoringEngine {
             if (parentPath.isNotEmpty()) ensureFolder(parentPath)
             val name = clean.substringAfterLast('/')
             val id = "vcd_dir_$clean"
-            folderMap[clean] = DiscFolder(id = id, name = name, parentId = if (parentPath.isEmpty()) rootId else "vcd_dir_$parentPath")
+            folderMap[clean] = DiscFolder(
+                id = id,
+                name = name,
+                parentId = if (parentPath.isEmpty()) rootId else "vcd_dir_$parentPath"
+            )
             childrenByParent.getOrPut(clean) { mutableListOf() }
             return clean
         }
 
-        ZipInputStream(zipStream).use { zis ->
-                var entry = zis.nextEntry
-                while (entry != null) {
-                    val entryName = entry.name.trim('/')
-                    if (entryName.isNotEmpty()) {
-                        if (entry.isDirectory || entry.name.endsWith("/")) {
-                            ensureFolder(entryName)
-                        } else {
-                            val isLegacy = entryName in LEGACY_ROOT_FILES
-                            if (!isLegacy || preserveLegacyAutorunFiles) {
-                                val parentPath = entryName.substringBeforeLast('/', "")
-                                if (parentPath.isNotEmpty()) ensureFolder(parentPath)
-                                val fileName = entryName.substringAfterLast('/')
-                                val bytes = zis.readBytes()
-                                val finalBytes = when (entryName) {
-                                    "VCD/INFO.VCD" -> buildInfoVcd(volumeLabel, trackCount = 0)
-                                    "VCD/ENTRIES.VCD" -> buildEntriesVcd(emptyList())
-                                    else -> bytes
-                                }
-                                val parentId = if (parentPath.isEmpty()) rootId else "vcd_dir_$parentPath"
-                                val file = DiscFile(
-                                    id = "vcd_file_${UUID.randomUUID()}",
-                                    name = fileName,
-                                    parentId = parentId,
-                                    source = FileContentSource.InMemoryBytes(finalBytes),
-                                    isTemplateLegacyFile = isLegacy
-                                )
-                                childrenByParent.getOrPut(parentPath) { mutableListOf() }.add(file)
-                            }
-                        }
+        val wrapperDirName = wrapperPrefix.trimEnd('/')
+        for (raw in rawEntries) {
+            if (wrapperDirName.isNotEmpty() && raw.path.equals(wrapperDirName, ignoreCase = true)) {
+                continue
+            }
+            val entryName = if (wrapperPrefix.isNotEmpty() && raw.path.startsWith(wrapperPrefix, ignoreCase = true)) {
+                raw.path.substring(wrapperPrefix.length).trim('/')
+            } else {
+                raw.path
+            }
+            if (entryName.isEmpty()) continue
+
+            if (raw.isDirectory) {
+                ensureFolder(entryName)
+            } else {
+                val isLegacy = entryName.uppercase() in LEGACY_ROOT_FILES_UPPER
+                if (!isLegacy || preserveLegacyAutorunFiles) {
+                    val dedupKey = entryName.lowercase()
+                    if (!seenFiles.add(dedupKey)) continue
+
+                    val parentPath = entryName.substringBeforeLast('/', "")
+                    if (parentPath.isNotEmpty()) ensureFolder(parentPath)
+                    val fileName = entryName.substringAfterLast('/')
+                    val finalBytes = when {
+                        entryName.equals("VCD/INFO.VCD", ignoreCase = true) -> buildInfoVcd(volumeLabel, trackCount = 0)
+                        entryName.equals("VCD/ENTRIES.VCD", ignoreCase = true) -> buildEntriesVcd(emptyList())
+                        else -> raw.bytes
                     }
-                    entry = zis.nextEntry
+                    val parentId = if (parentPath.isEmpty()) rootId else "vcd_dir_$parentPath"
+                    val file = DiscFile(
+                        id = "vcd_file_${UUID.randomUUID()}",
+                        name = fileName,
+                        parentId = parentId,
+                        source = FileContentSource.InMemoryBytes(finalBytes),
+                        isTemplateLegacyFile = isLegacy
+                    )
+                    childrenByParent.getOrPut(parentPath) { mutableListOf() }.add(file)
                 }
+            }
         }
 
         fun assemble(path: String): DiscFolder {
@@ -91,7 +147,7 @@ object VcdAuthoringEngine {
             return folder.copy(children = subFolders + files)
         }
 
-        return assemble("")
+        return regenerateVcdControlFiles(assemble(""), volumeLabel)
     }
 
     fun regenerateVcdControlFiles(

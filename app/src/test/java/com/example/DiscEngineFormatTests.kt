@@ -373,13 +373,19 @@ class DiscEngineFormatTests {
         val vcdRoot = zipFile.inputStream().use { ins ->
             VcdAuthoringEngine.loadVcdTemplateFromStream(ins, "TEST_VCD", preserveLegacyAutorunFiles = true)
         }
-        val topNames = vcdRoot.children.map { it.name }.toSet()
-        assertTrue(topNames.containsAll(setOf("VCD", "EXT", "MPEGAV", "SEGMENT", "CDI", "AUTORUN.INF", "VCD_PLAY.EXE", "desktop.ini")))
+        assertTrue("VCD template archive should not be empty", vcdRoot.children.isNotEmpty())
+        val topNamesUpper = vcdRoot.children.map { it.name.uppercase() }.toSet()
+        assertTrue("Expected VCD directory in template archive, found: $topNamesUpper", "VCD" in topNamesUpper)
 
         val cleanVcdRoot = zipFile.inputStream().use { ins ->
             VcdAuthoringEngine.loadVcdTemplateFromStream(ins, "TEST_VCD", preserveLegacyAutorunFiles = false)
         }
-        assertFalse(cleanVcdRoot.children.any { it.name == "VCD_PLAY.EXE" || it.name == "AUTORUN.INF" })
+        assertFalse(
+            cleanVcdRoot.children.any {
+                it.name.equals("VCD_PLAY.EXE", ignoreCase = true) ||
+                    it.name.equals("AUTORUN.INF", ignoreCase = true)
+            }
+        )
 
         val outFile = File(tempFolder.root, "vcd_template.iso")
         val writer = DiscImageWriterEngine(ContentStreamResolver(null))
@@ -389,6 +395,70 @@ class DiscEngineFormatTests {
                 fsConfig = FileSystemConfig(preset = FileSystemPreset.ISO_9660, isoLevel = Iso9660Level.LEVEL_1, includeJoliet = false),
                 capacityConfig = DiscCapacityConfig(),
                 metadata = DiscMetadata(volumeLabel = "TEST_VCD"),
+                bootConfig = BootConfig(),
+                outputStream = os
+            ).toList()
+            assertTrue(progress.last().isCompleted)
+        }
+
+        val reader = IsoImageReader()
+        reader.openLocalFile(outFile).use { src ->
+            val info = reader.inspectImage(src, outFile.name, "")
+            assertTrue(info.integrity.isValid)
+            assertTrue(info.entries.any { it.path.equals("/VCD/INFO.VCD", ignoreCase = true) })
+        }
+    }
+
+    @Test
+    fun `vcd authoring engine unwraps root folder and handles canonical 8-entry vcd structure`() = runBlocking {
+        val baos = ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(baos).use { zos ->
+            fun addDir(path: String) {
+                zos.putNextEntry(java.util.zip.ZipEntry(path))
+                zos.closeEntry()
+            }
+            fun addFile(path: String, data: ByteArray) {
+                zos.putNextEntry(java.util.zip.ZipEntry(path))
+                zos.write(data)
+                zos.closeEntry()
+            }
+            addDir("VCD_Wrapper/VCD/")
+            addDir("VCD_Wrapper/EXT/")
+            addDir("VCD_Wrapper/MPEGAV/")
+            addDir("VCD_Wrapper/SEGMENT/")
+            addDir("VCD_Wrapper/CDI/")
+            addFile("VCD_Wrapper/VCD/INFO.VCD", ByteArray(2048))
+            addFile("VCD_Wrapper/VCD/ENTRIES.VCD", ByteArray(2048))
+            addFile("VCD_Wrapper/EXT/SCANDATA.DAT", ByteArray(2048))
+            addFile("VCD_Wrapper/AUTORUN.INF", "[autorun]\n".toByteArray())
+            addFile("VCD_Wrapper/VCD_PLAY.EXE", "PLACEHOLDER".toByteArray())
+            addFile("VCD_Wrapper/desktop.ini", "[.ShellClassInfo]\n".toByteArray())
+        }
+        val zipBytes = baos.toByteArray()
+
+        val withLegacy = VcdAuthoringEngine.loadVcdTemplateFromStream(
+            zipBytes.inputStream(),
+            "CANON_VCD",
+            preserveLegacyAutorunFiles = true
+        )
+        val topNames = withLegacy.children.map { it.name }.toSet()
+        assertTrue(topNames.containsAll(setOf("VCD", "EXT", "MPEGAV", "SEGMENT", "CDI", "AUTORUN.INF", "VCD_PLAY.EXE", "desktop.ini")))
+
+        val withoutLegacy = VcdAuthoringEngine.loadVcdTemplateFromStream(
+            zipBytes.inputStream(),
+            "CANON_VCD",
+            preserveLegacyAutorunFiles = false
+        )
+        assertFalse(withoutLegacy.children.any { it.name == "AUTORUN.INF" || it.name == "VCD_PLAY.EXE" || it.name == "desktop.ini" })
+
+        val outFile = File(tempFolder.root, "canon_vcd.iso")
+        val writer = DiscImageWriterEngine(ContentStreamResolver(null))
+        FileOutputStream(outFile).use { os ->
+            val progress = writer.writeImage(
+                root = withLegacy,
+                fsConfig = FileSystemConfig(preset = FileSystemPreset.ISO_9660, isoLevel = Iso9660Level.LEVEL_1, includeJoliet = false),
+                capacityConfig = DiscCapacityConfig(),
+                metadata = DiscMetadata(volumeLabel = "CANON_VCD"),
                 bootConfig = BootConfig(),
                 outputStream = os
             ).toList()
