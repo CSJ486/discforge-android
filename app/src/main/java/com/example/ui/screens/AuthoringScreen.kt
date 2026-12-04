@@ -44,7 +44,6 @@ import com.example.ui.viewmodel.DiscProjectUiState
 fun AuthoringScreen(
     state: DiscProjectUiState,
     isWideScreen: Boolean,
-    geminiEnabled: Boolean,
     onProjectNameChange: (String) -> Unit,
     onVolumeLabelChange: (String) -> Unit,
     onSystemIdChange: (String) -> Unit,
@@ -73,7 +72,6 @@ fun AuthoringScreen(
     onSortChange: (DiscSortField) -> Unit,
     onSearchChange: (String) -> Unit,
     onAutoFixIssue: (FilenameValidationIssue) -> Unit,
-    onSuggestFastLabel: () -> Unit,
     onNavigate: (AppDestination) -> Unit,
     onCreateImageClick: () -> Unit
 ) {
@@ -89,43 +87,45 @@ fun AuthoringScreen(
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             tonalElevation = 2.dp
         ) {
-            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = state.projectName.ifBlank { "Untitled Disc" },
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "${state.fsConfig.summaryLabel()} • ${state.fsConfig.outputFormat.extension.uppercase()}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = state.projectName.ifBlank { "Untitled Disc" },
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${state.fsConfig.summaryLabel()} • ${state.fsConfig.outputFormat.extension.uppercase()}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { onNavigate(AppDestination.CAPACITY) },
+                        modifier = Modifier.testTag("author_capacity_button")
+                    ) {
+                        Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Capacity")
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { onNavigate(AppDestination.CAPACITY) },
-                            modifier = Modifier.testTag("author_capacity_button")
-                        ) {
-                            Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Capacity")
-                        }
-                        Button(
-                            onClick = onCreateImageClick,
-                            enabled = !state.capacityStats.exceedsCapacity,
-                            modifier = Modifier.testTag("create_image_button")
-                        ) {
-                            Icon(Icons.Filled.Album, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Create ${state.fsConfig.outputFormat.extension.uppercase()}")
-                        }
+                    Button(
+                        onClick = onCreateImageClick,
+                        enabled = !state.capacityStats.exceedsCapacity,
+                        modifier = Modifier.testTag("create_image_button")
+                    ) {
+                        Icon(Icons.Filled.Album, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Create ${state.fsConfig.outputFormat.extension.uppercase()}")
                     }
                 }
             }
@@ -162,7 +162,6 @@ fun AuthoringScreen(
             )
             1 -> FilesystemMetadataTab(
                 state = state,
-                geminiEnabled = geminiEnabled,
                 onProjectNameChange = onProjectNameChange,
                 onVolumeLabelChange = onVolumeLabelChange,
                 onSystemIdChange = onSystemIdChange,
@@ -175,7 +174,6 @@ fun AuthoringScreen(
                 onToggleUdf = onToggleUdf,
                 onSelectUdfRevision = onSelectUdfRevision,
                 onToggleLegacyVcdFiles = onToggleLegacyVcdFiles,
-                onSuggestFastLabel = onSuggestFastLabel,
                 onNavigateTemplates = { onNavigate(AppDestination.TEMPLATES) }
             )
             2 -> BootAndOutputTab(
@@ -382,7 +380,13 @@ private fun DiscContentTab(
             }
         }
 
-        Column(
+        val entriesToShow = if (state.searchQuery.isNotBlank()) {
+            state.searchResults.map { it.first }
+        } else {
+            state.displayedEntries
+        }
+
+        LazyColumn(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
@@ -398,160 +402,186 @@ private fun DiscContentTab(
                     if (isDragHover) {
                         Modifier.border(2.dp, MaterialTheme.colorScheme.primary)
                     } else Modifier
-                )
-                .padding(14.dp),
+                ),
+            contentPadding = PaddingValues(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            DiscCapacityMeterCard(stats = state.capacityStats, capacityConfig = state.capacityConfig)
+            item(key = "capacity_meter") {
+                DiscCapacityMeterCard(stats = state.capacityStats, capacityConfig = state.capacityConfig)
+            }
 
             state.vcdComplianceNote?.let { note ->
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                item(key = "vcd_compliance_note") {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
                     ) {
-                        Icon(
-                            Icons.Filled.Info,
-                            contentDescription = "Compliance info",
-                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = note,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onTertiaryContainer
-                        )
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Filled.Info,
+                                contentDescription = "Compliance info",
+                                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = note,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                        }
                     }
                 }
             }
 
             // Toolbar: Add Files, Add Folder, New Folder
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = onAddFilesClick,
-                    modifier = Modifier.testTag("add_files_button")
+            item(key = "content_toolbar") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.NoteAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Add Files")
-                }
-                FilledTonalButton(
-                    onClick = onAddFolderClick,
-                    modifier = Modifier.testTag("add_folder_button")
-                ) {
-                    Icon(Icons.Filled.DriveFolderUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Add Folder")
-                }
-                OutlinedButton(
-                    onClick = onOpenNewFolderDialog,
-                    modifier = Modifier.testTag("new_folder_button")
-                ) {
-                    Icon(Icons.Filled.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("New Folder")
+                    Button(
+                        onClick = onAddFilesClick,
+                        modifier = Modifier.testTag("add_files_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.NoteAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Add Files")
+                    }
+                    FilledTonalButton(
+                        onClick = onAddFolderClick,
+                        modifier = Modifier.testTag("add_folder_button")
+                    ) {
+                        Icon(Icons.Filled.DriveFolderUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Add Folder")
+                    }
+                    OutlinedButton(
+                        onClick = onOpenNewFolderDialog,
+                        modifier = Modifier.testTag("new_folder_button")
+                    ) {
+                        Icon(Icons.Filled.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("New Folder")
+                    }
                 }
             }
 
             // Search & Sort row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = state.searchQuery,
-                    onValueChange = onSearchChange,
-                    placeholder = { Text("Search disc files...") },
-                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                    trailingIcon = {
-                        if (state.searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { onSearchChange("") }) {
-                                Icon(Icons.Filled.Clear, contentDescription = "Clear search")
+            item(key = "search_sort_row") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = state.searchQuery,
+                        onValueChange = onSearchChange,
+                        placeholder = { Text("Search disc files...") },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (state.searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { onSearchChange("") }) {
+                                    Icon(Icons.Filled.Clear, contentDescription = "Clear search")
+                                }
                             }
-                        }
-                    },
-                    singleLine = true,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("disc_search_input")
-                )
-                FilterChip(
-                    selected = state.sortField == DiscSortField.NAME,
-                    onClick = { onSortChange(DiscSortField.NAME) },
-                    label = { Text("Name") }
-                )
-                FilterChip(
-                    selected = state.sortField == DiscSortField.SIZE,
-                    onClick = { onSortChange(DiscSortField.SIZE) },
-                    label = { Text("Size") }
-                )
-                FilterChip(
-                    selected = state.sortField == DiscSortField.TYPE,
-                    onClick = { onSortChange(DiscSortField.TYPE) },
-                    label = { Text("Type") }
-                )
-            }
-
-            // Breadcrumbs
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                state.breadcrumbs.forEachIndexed { idx, folder ->
-                    if (idx > 0) {
-                        Icon(
-                            Icons.Filled.ChevronRight,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("disc_search_input")
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(
+                            selected = state.sortField == DiscSortField.NAME,
+                            onClick = { onSortChange(DiscSortField.NAME) },
+                            label = { Text("Name") }
                         )
-                    }
-                    TextButton(onClick = { onNavigateFolder(folder.id) }) {
-                        Text(if (folder.parentId == null) "/" else folder.name)
+                        FilterChip(
+                            selected = state.sortField == DiscSortField.SIZE,
+                            onClick = { onSortChange(DiscSortField.SIZE) },
+                            label = { Text("Size") }
+                        )
+                        FilterChip(
+                            selected = state.sortField == DiscSortField.TYPE,
+                            onClick = { onSortChange(DiscSortField.TYPE) },
+                            label = { Text("Type") }
+                        )
                     }
                 }
             }
 
-            // Filename Validation Warnings
-            AnimatedVisibility(visible = state.validationIssues.isNotEmpty()) {
-                val firstIssue = state.validationIssues.first()
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (firstIssue.severity == ValidationSeverity.ERROR)
-                            LaserError.copy(alpha = 0.14f) else LaserWarning.copy(alpha = 0.14f)
-                    )
+            // Breadcrumbs & Current Directory Count
+            item(key = "breadcrumbs_row") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "${state.validationIssues.size} filesystem naming notice(s)",
-                                style = MaterialTheme.typography.titleSmall
-                            )
-                            Text(
-                                "${firstIssue.originalName}: ${firstIssue.reason}",
-                                style = MaterialTheme.typography.bodySmall
-                            )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        state.breadcrumbs.forEachIndexed { idx, folder ->
+                            if (idx > 0) {
+                                Icon(
+                                    Icons.Filled.ChevronRight,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            TextButton(onClick = { onNavigateFolder(folder.id) }) {
+                                Text(if (folder.parentId == null) "/" else folder.name)
+                            }
                         }
-                        if (firstIssue.suggestedName != firstIssue.originalName) {
-                            TextButton(onClick = { onAutoFixIssue(firstIssue) }) {
-                                Text("Auto-Fix")
+                    }
+                    Text(
+                        text = "${entriesToShow.size} items",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(end = 4.dp)
+                    )
+                }
+            }
+
+            // Filename Validation Warnings
+            if (state.validationIssues.isNotEmpty()) {
+                item(key = "validation_warning") {
+                    val firstIssue = state.validationIssues.first()
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (firstIssue.severity == ValidationSeverity.ERROR)
+                                LaserError.copy(alpha = 0.14f) else LaserWarning.copy(alpha = 0.14f)
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "${state.validationIssues.size} filesystem naming notice(s)",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    "${firstIssue.originalName}: ${firstIssue.reason}",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                            if (firstIssue.suggestedName != firstIssue.originalName) {
+                                TextButton(onClick = { onAutoFixIssue(firstIssue) }) {
+                                    Text("Auto-Fix")
+                                }
                             }
                         }
                     }
@@ -559,59 +589,50 @@ private fun DiscContentTab(
             }
 
             // Entry List or Empty Dropzone
-            val entriesToShow = if (state.searchQuery.isNotBlank()) {
-                state.searchResults.map { it.first }
-            } else {
-                state.displayedEntries
-            }
-
             if (entriesToShow.isEmpty()) {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-                ) {
-                    Column(
+                item(key = "empty_folder_card") {
+                    Card(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
+                            .fillMaxWidth()
+                            .heightIn(min = 140.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.CloudUpload,
-                            contentDescription = "Empty disc folder",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(44.dp)
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            text = if (isDragHover) "Drop files here to add to disc" else "Folder is empty",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Text(
-                            text = "Tap Add Files, Add Folder, or drag and drop files directly into this workspace.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CloudUpload,
+                                contentDescription = "Empty disc folder",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(40.dp)
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = if (isDragHover) "Drop files here to add to disc" else "Folder is empty",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                text = "Tap Add Files, Add Folder, or drag and drop files directly into this workspace.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             } else {
-                LazyColumn(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    items(entriesToShow, key = { it.id }) { entry ->
-                        DiscEntryRow(
-                            entry = entry,
-                            onOpenFolder = { if (entry is DiscFolder) onNavigateFolder(entry.id) },
-                            onRename = { onRename(entry) },
-                            onMove = { onMove(entry) },
-                            onInfo = { onInfo(entry) },
-                            onRemove = { onRemove(entry) }
-                        )
-                    }
+                items(entriesToShow, key = { it.id }) { entry ->
+                    DiscEntryRow(
+                        entry = entry,
+                        onOpenFolder = { if (entry is DiscFolder) onNavigateFolder(entry.id) },
+                        onRename = { onRename(entry) },
+                        onMove = { onMove(entry) },
+                        onInfo = { onInfo(entry) },
+                        onRemove = { onRemove(entry) }
+                    )
                 }
             }
         }
@@ -698,7 +719,6 @@ private fun DiscEntryRow(
 @Composable
 private fun FilesystemMetadataTab(
     state: DiscProjectUiState,
-    geminiEnabled: Boolean,
     onProjectNameChange: (String) -> Unit,
     onVolumeLabelChange: (String) -> Unit,
     onSystemIdChange: (String) -> Unit,
@@ -711,7 +731,6 @@ private fun FilesystemMetadataTab(
     onToggleUdf: (Boolean) -> Unit,
     onSelectUdfRevision: (UdfRevision) -> Unit,
     onToggleLegacyVcdFiles: (Boolean) -> Unit,
-    onSuggestFastLabel: () -> Unit,
     onNavigateTemplates: () -> Unit
 ) {
     Column(
@@ -740,27 +759,13 @@ private fun FilesystemMetadataTab(
             singleLine = true
         )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            OutlinedTextField(
-                value = state.metadata.volumeLabel,
-                onValueChange = onVolumeLabelChange,
-                label = { Text("Disc Volume Label") },
-                modifier = Modifier.weight(1f).testTag("volume_label_input"),
-                singleLine = true
-            )
-            if (geminiEnabled) {
-                FilledTonalIconButton(
-                    onClick = onSuggestFastLabel,
-                    modifier = Modifier.size(48.dp).testTag("ai_quick_label_button")
-                ) {
-                    Icon(Icons.Filled.AutoAwesome, contentDescription = "Suggest volume label with Gemini")
-                }
-            }
-        }
+        OutlinedTextField(
+            value = state.metadata.volumeLabel,
+            onValueChange = onVolumeLabelChange,
+            label = { Text("Disc Volume Label") },
+            modifier = Modifier.fillMaxWidth().testTag("volume_label_input"),
+            singleLine = true
+        )
 
         OutlinedTextField(
             value = state.metadata.systemId,

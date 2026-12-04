@@ -8,6 +8,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -23,10 +25,8 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import com.example.ai.configureAppCheck
 import com.example.model.InspectedDiscEntry
 import com.example.model.OutputImageFormat
-import com.example.ui.components.GeminiAssistantBottomSheet
 import com.example.ui.components.ImageBuildProgressDialog
 import com.example.ui.screens.*
 import com.example.ui.theme.DiscForgeTheme
@@ -36,9 +36,6 @@ import com.example.ui.viewmodel.DiscForgeViewModel
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        // STEP 1: Configure App Check with launch intent BEFORE setContent or ViewModels
-        configureAppCheck(this, intent)
 
         enableEdgeToEdge()
         setContent {
@@ -70,9 +67,7 @@ fun DiscForgeApp(
     val isInspecting by viewModel.isInspecting.collectAsStateWithLifecycle()
     val explorerStatus by viewModel.explorerStatus.collectAsStateWithLifecycle()
     val extractionProgress by viewModel.extractionProgress.collectAsStateWithLifecycle()
-    val aiState by viewModel.aiState.collectAsStateWithLifecycle()
 
-    var showGeminiSheet by remember { mutableStateOf(false) }
     var pendingBinUri by remember { mutableStateOf<Uri?>(null) }
     var pendingExtractEntry by remember { mutableStateOf<InspectedDiscEntry?>(null) }
     var pendingExtractFolderPrefix by remember { mutableStateOf<String?>(null) }
@@ -209,16 +204,6 @@ fun DiscForgeApp(
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                             }
                         }
-                    },
-                    actions = {
-                        if (settings.enableGeminiAssistant) {
-                            IconButton(
-                                onClick = { showGeminiSheet = true },
-                                modifier = Modifier.testTag("topbar_gemini_button")
-                            ) {
-                                Icon(Icons.Filled.AutoAwesome, contentDescription = "Open Gemini Disc Assistant")
-                            }
-                        }
                     }
                 )
             },
@@ -245,14 +230,21 @@ fun DiscForgeApp(
             ) {
                 if (isWideScreen) {
                     NavigationRail {
-                        primaryNavItems.forEach { (dest, icon, shortLabel) ->
-                            NavigationRailItem(
-                                selected = currentRoute == dest.route,
-                                onClick = { navigateTo(dest) },
-                                icon = { Icon(icon, contentDescription = shortLabel) },
-                                label = { Text(shortLabel) },
-                                modifier = Modifier.testTag("rail_${dest.route}")
-                            )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            primaryNavItems.forEach { (dest, icon, shortLabel) ->
+                                NavigationRailItem(
+                                    selected = currentRoute == dest.route,
+                                    onClick = { navigateTo(dest) },
+                                    icon = { Icon(icon, contentDescription = shortLabel) },
+                                    label = { Text(shortLabel) },
+                                    modifier = Modifier.testTag("rail_${dest.route}")
+                                )
+                            }
                         }
                     }
                 }
@@ -267,7 +259,6 @@ fun DiscForgeApp(
                             projectState = projectState,
                             recentProjects = recentProjects,
                             isWideScreen = isWideScreen,
-                            geminiEnabled = settings.enableGeminiAssistant,
                             onNewDiscImage = {
                                 viewModel.createNewBlankProject()
                                 navigateTo(AppDestination.AUTHOR)
@@ -282,8 +273,7 @@ fun DiscForgeApp(
                                     navigateTo(AppDestination.EXPLORER)
                                 }
                             },
-                            onNavigate = { navigateTo(it) },
-                            onOpenGemini = { showGeminiSheet = true }
+                            onNavigate = { navigateTo(it) }
                         )
                     }
 
@@ -291,7 +281,6 @@ fun DiscForgeApp(
                         AuthoringScreen(
                             state = projectState,
                             isWideScreen = isWideScreen,
-                            geminiEnabled = settings.enableGeminiAssistant,
                             onProjectNameChange = viewModel::updateProjectName,
                             onVolumeLabelChange = { lbl -> viewModel.updateMetadata { it.copy(volumeLabel = lbl) } },
                             onSystemIdChange = { id -> viewModel.updateMetadata { it.copy(systemId = id) } },
@@ -329,7 +318,6 @@ fun DiscForgeApp(
                             onSortChange = viewModel::setSort,
                             onSearchChange = viewModel::setSearchQuery,
                             onAutoFixIssue = viewModel::autoFixFilenameIssue,
-                            onSuggestFastLabel = viewModel::suggestFastVolumeLabel,
                             onNavigate = { navigateTo(it) },
                             onCreateImageClick = {
                                 val baseName = projectState.metadata.volumeLabel
@@ -420,15 +408,6 @@ fun DiscForgeApp(
             progress = progress,
             onCancel = viewModel::cancelImageBuild,
             onDismiss = viewModel::dismissBuildProgress
-        )
-    }
-
-    if (showGeminiSheet) {
-        GeminiAssistantBottomSheet(
-            aiState = aiState,
-            onAsk = viewModel::askGeminiAssistant,
-            onAnalyzeProject = viewModel::analyzeProjectWithGemini,
-            onDismiss = { showGeminiSheet = false }
         )
     }
 }

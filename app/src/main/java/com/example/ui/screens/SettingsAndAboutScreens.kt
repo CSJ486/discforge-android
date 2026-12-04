@@ -86,25 +86,6 @@ fun SettingsScreen(
             )
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Enable Gemini Disc Assistant", style = MaterialTheme.typography.titleSmall)
-                Text(
-                    "Optional online AI recommendations and volume label suggestions. Core authoring stays 100% offline.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Switch(
-                checked = settings.enableGeminiAssistant,
-                onCheckedChange = { checked -> onUpdateSettings { it.copy(enableGeminiAssistant = checked) } }
-            )
-        }
-
         HorizontalDivider()
         OutlinedButton(
             onClick = onClearRecentProjects,

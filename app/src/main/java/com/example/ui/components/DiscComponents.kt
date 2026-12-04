@@ -1,28 +1,21 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.example.ai.AiAssistantState
 import com.example.engine.CapacityCalculator
 import com.example.model.DiscCapacityConfig
 import com.example.model.DiscCapacityStats
@@ -248,157 +241,6 @@ fun ImageBuildProgressDialog(
                             Text("Done")
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun GeminiAssistantBottomSheet(
-    aiState: AiAssistantState,
-    onAsk: (String, Boolean) -> Unit,
-    onAnalyzeProject: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    var promptText by remember { mutableStateOf("") }
-    var useLowLatency by remember { mutableStateOf(true) }
-
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(
-                        imageVector = Icons.Filled.AutoAwesome,
-                        contentDescription = "Gemini Disc Assistant",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Column {
-                        Text("Gemini Disc Assistant", style = MaterialTheme.typography.titleLarge)
-                        Text(
-                            "Optional online assistant • Core authoring works 100% offline",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                AssistChip(
-                    onClick = onAnalyzeProject,
-                    label = { Text("Analyze Project") },
-                    leadingIcon = { Icon(Icons.Filled.Analytics, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    modifier = Modifier.testTag("ai_analyze_project_chip")
-                )
-                AssistChip(
-                    onClick = { onAsk("Check if my current filesystem and disc size match standard OS compatibility.", true) },
-                    label = { Text("Fast Compatibility") },
-                    leadingIcon = { Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    modifier = Modifier.testTag("ai_fast_compat_chip")
-                )
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Switch(
-                    checked = useLowLatency,
-                    onCheckedChange = { useLowLatency = it }
-                )
-                Text(
-                    text = if (useLowLatency) "Low-latency Flash-Lite mode" else "Deep reasoning mode",
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 110.dp, max = 260.dp)
-                    .clip(MaterialTheme.shapes.medium)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                MaterialTheme.colorScheme.surfaceContainer,
-                                MaterialTheme.colorScheme.surfaceContainerHigh
-                            )
-                        )
-                    )
-                    .padding(14.dp)
-                    .verticalScroll(rememberScrollState())
-            ) {
-                when (aiState) {
-                    AiAssistantState.Idle -> {
-                        Text(
-                            "Ask about ISO 9660 levels, UDF revisions, El Torito booting, VCD/DVD-Video rules, or tap Analyze Project.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    AiAssistantState.Loading -> {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                            Text("Analyzing disc layout...", style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                    is AiAssistantState.Streaming -> {
-                        Text(aiState.text, style = MaterialTheme.typography.bodyMedium)
-                    }
-                    is AiAssistantState.Success -> {
-                        Text(aiState.text, style = MaterialTheme.typography.bodyMedium)
-                    }
-                    is AiAssistantState.Error -> {
-                        Text(
-                            aiState.message,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = LaserError
-                        )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = promptText,
-                    onValueChange = { promptText = it },
-                    placeholder = { Text("Ask optical disc question...") },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("ai_prompt_input"),
-                    singleLine = true
-                )
-                FilledIconButton(
-                    onClick = {
-                        if (promptText.isNotBlank()) {
-                            onAsk(promptText, useLowLatency)
-                            promptText = ""
-                        }
-                    },
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("ai_send_button")
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send question")
                 }
             }
         }

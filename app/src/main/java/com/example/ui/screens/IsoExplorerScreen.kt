@@ -71,127 +71,9 @@ fun IsoExplorerScreen(
             }
         }
 
-        if (isInspecting) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-        }
-
-        extractionMessage?.let { msg ->
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(msg, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                    TextButton(onClick = onDismissExtraction) { Text("Dismiss") }
-                }
-            }
-        }
-
-        if (inspected == null) {
-            Card(
-                modifier = Modifier.fillMaxWidth().weight(1f),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxSize().padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.DiscFull,
-                        contentDescription = "No image opened",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(56.dp)
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Text("No Disc Image Loaded", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "Tap Open Image to inspect ISO 9660, Joliet, Rock Ridge, UDF, El Torito, or BIN images directly from Storage Access Framework without root.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    statusMessage?.let {
-                        Spacer(Modifier.height(8.dp))
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = LaserError)
-                    }
-                }
-            }
-        } else {
-            // Quick Summary + Actions
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
-            ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(inspected.volumeLabel, style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                "${inspected.filesystemSummary} • ${inspected.fileCount} files, ${inspected.directoryCount} folders",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        Icon(
-                            imageVector = if (inspected.integrity.isValid) Icons.Filled.Verified else Icons.Filled.Warning,
-                            contentDescription = inspected.integrity.summary,
-                            tint = if (inspected.integrity.isValid) LaserSuccess else LaserWarning
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = onExtractAllClick,
-                            modifier = Modifier.testTag("extract_all_button")
-                        ) {
-                            Icon(Icons.Filled.Unarchive, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Extract All")
-                        }
-                        if (currentPath.isNotEmpty()) {
-                            FilledTonalButton(onClick = { onExtractFolderClick(currentPath) }) {
-                                Text("Extract Folder")
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = onInspectPropertiesClick,
-                            modifier = Modifier.testTag("view_properties_button")
-                        ) {
-                            Text("Properties")
-                        }
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (currentPath.isNotEmpty()) {
-                    FilledTonalIconButton(
-                        onClick = { currentPath = currentPath.substringBeforeLast('/', "") },
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Icon(Icons.Filled.ArrowUpward, contentDescription = "Up directory")
-                    }
-                }
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text("Filter in ${currentPath.ifEmpty { "/" }}...") },
-                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            val visibleEntries = remember(inspected.entries, currentPath, searchQuery) {
+        val visibleEntries = remember(inspected?.entries, currentPath, searchQuery) {
+            if (inspected == null) emptyList()
+            else {
                 val base = if (searchQuery.isNotBlank()) {
                     inspected.entries.filter { it.name.contains(searchQuery, ignoreCase = true) }
                 } else {
@@ -202,11 +84,141 @@ fun IsoExplorerScreen(
                 }
                 base.sortedWith(compareByDescending<InspectedDiscEntry> { it.isDirectory }.thenBy { it.name.lowercase() })
             }
+        }
 
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (isInspecting) {
+                item(key = "inspecting_bar") {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+
+            extractionMessage?.let { msg ->
+                item(key = "extraction_message") {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(msg, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                            TextButton(onClick = onDismissExtraction) { Text("Dismiss") }
+                        }
+                    }
+                }
+            }
+
+            if (inspected == null) {
+                item(key = "empty_explorer_card") {
+                    Card(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DiscFull,
+                                contentDescription = "No image opened",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(56.dp)
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            Text("No Disc Image Loaded", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Tap Open Image to inspect ISO 9660, Joliet, Rock Ridge, UDF, El Torito, or BIN images directly from Storage Access Framework without root.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            statusMessage?.let {
+                                Spacer(Modifier.height(8.dp))
+                                Text(it, style = MaterialTheme.typography.bodySmall, color = LaserError)
+                            }
+                        }
+                    }
+                }
+            } else {
+                item(key = "image_summary_card") {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(inspected.volumeLabel, style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        "${inspected.filesystemSummary} • ${inspected.fileCount} files, ${inspected.directoryCount} folders",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Icon(
+                                    imageVector = if (inspected.integrity.isValid) Icons.Filled.Verified else Icons.Filled.Warning,
+                                    contentDescription = inspected.integrity.summary,
+                                    tint = if (inspected.integrity.isValid) LaserSuccess else LaserWarning
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = onExtractAllClick,
+                                    modifier = Modifier.testTag("extract_all_button")
+                                ) {
+                                    Icon(Icons.Filled.Unarchive, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Extract All")
+                                }
+                                if (currentPath.isNotEmpty()) {
+                                    FilledTonalButton(onClick = { onExtractFolderClick(currentPath) }) {
+                                        Text("Extract Folder")
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = onInspectPropertiesClick,
+                                    modifier = Modifier.testTag("view_properties_button")
+                                ) {
+                                    Text("Properties")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item(key = "explorer_search_bar") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (currentPath.isNotEmpty()) {
+                            FilledTonalIconButton(
+                                onClick = { currentPath = currentPath.substringBeforeLast('/', "") },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(Icons.Filled.ArrowUpward, contentDescription = "Up directory")
+                            }
+                        }
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = { Text("Filter in ${currentPath.ifEmpty { "/" }}...") },
+                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
                 items(visibleEntries, key = { it.path }) { entry ->
                     Card(
                         modifier = Modifier

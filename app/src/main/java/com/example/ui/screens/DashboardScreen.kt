@@ -44,12 +44,10 @@ fun DashboardScreen(
     projectState: DiscProjectUiState,
     recentProjects: List<RecentProjectRecord>,
     isWideScreen: Boolean,
-    geminiEnabled: Boolean,
     onNewDiscImage: () -> Unit,
     onOpenExistingIso: () -> Unit,
     onExtractIso: () -> Unit,
-    onNavigate: (AppDestination) -> Unit,
-    onOpenGemini: () -> Unit
+    onNavigate: (AppDestination) -> Unit
 ) {
     val actions = listOf(
         DashboardAction("New Disc Image", "Create blank ISO / UDF", Icons.Filled.CreateNewFolder, "dash_new_disc") {
@@ -148,25 +146,13 @@ fun DashboardScreen(
                         )
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(
-                            onClick = { onNavigate(AppDestination.AUTHOR) },
-                            modifier = Modifier.testTag("hero_open_workspace_button")
-                        ) {
-                            Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Open Workspace")
-                        }
-                        if (geminiEnabled) {
-                            FilledTonalButton(
-                                onClick = onOpenGemini,
-                                modifier = Modifier.testTag("hero_gemini_button")
-                            ) {
-                                Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("AI Advisor")
-                            }
-                        }
+                    Button(
+                        onClick = { onNavigate(AppDestination.AUTHOR) },
+                        modifier = Modifier.testTag("hero_open_workspace_button")
+                    ) {
+                        Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open Workspace")
                     }
                 }
             }

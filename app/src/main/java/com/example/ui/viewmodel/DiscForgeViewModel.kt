@@ -5,9 +5,6 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.ai.AiAssistantState
-import com.example.ai.DiscRecommendation
-import com.example.ai.GeminiDiscAssistant
 import com.example.engine.*
 import com.example.model.*
 import com.example.storage.AppSettings
@@ -79,7 +76,6 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
     private val streamResolver = ContentStreamResolver(appContext)
     private val writerEngine = DiscImageWriterEngine(streamResolver)
     private val imageReader = IsoImageReader()
-    private val geminiAssistant = GeminiDiscAssistant()
 
     private val _projectState = MutableStateFlow(DiscProjectUiState())
     val projectState: StateFlow<DiscProjectUiState> = _projectState.asStateFlow()
@@ -105,12 +101,6 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _extractionProgress = MutableStateFlow<String?>(null)
     val extractionProgress: StateFlow<String?> = _extractionProgress.asStateFlow()
-
-    private val _aiState = MutableStateFlow<AiAssistantState>(AiAssistantState.Idle)
-    val aiState: StateFlow<AiAssistantState> = _aiState.asStateFlow()
-
-    private val _aiRecommendation = MutableStateFlow<DiscRecommendation?>(null)
-    val aiRecommendation: StateFlow<DiscRecommendation?> = _aiRecommendation.asStateFlow()
 
     private var activeSectorSource: RandomAccessSectorSource? = null
 
@@ -506,92 +496,6 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun clearStatusBanner() {
         _projectState.update { it.copy(statusBanner = null) }
-    }
-
-    // Gemini Disc Assistant functions
-    fun askGeminiAssistant(question: String, lowLatency: Boolean = false) {
-        if (question.isBlank()) return
-        val state = _projectState.value
-        val stats = state.capacityStats
-        val enrichedPrompt = buildString {
-            appendLine("Active DiscForge project context:")
-            appendLine("- Name: ${state.projectName}, Volume Label: ${state.metadata.volumeLabel}")
-            appendLine("- Filesystem: ${state.fsConfig.summaryLabel()}, Output: ${state.fsConfig.outputFormat.extension}")
-            appendLine("- Media: ${state.capacityConfig.mediaPreset.displayName}, Files: ${stats.fileCount}, Used: ${CapacityCalculator.formatBytes(stats.usedDataBytes)}")
-            appendLine()
-            appendLine("User question: $question")
-        }
-
-        viewModelScope.launch {
-            _aiState.value = AiAssistantState.Loading
-            try {
-                val result = geminiAssistant.streamQuickAdvice(
-                    prompt = enrichedPrompt,
-                    lowLatencyOnly = lowLatency,
-                    onChunk = { partial -> _aiState.value = AiAssistantState.Streaming(partial) }
-                )
-                _aiState.value = if (result.isNotBlank()) {
-                    AiAssistantState.Success(result)
-                } else {
-                    AiAssistantState.Error("Assistant returned an empty response.")
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "Gemini assistant query failed", e)
-                _aiState.value = AiAssistantState.Error(
-                    e.localizedMessage ?: "AI request failed. Check internet connection."
-                )
-            }
-        }
-    }
-
-    fun analyzeProjectWithGemini() {
-        val state = _projectState.value
-        val stats = state.capacityStats
-        val sampleNames = state.currentFolder.children.map { it.name }
-        viewModelScope.launch {
-            _aiState.value = AiAssistantState.Loading
-            try {
-                val rec = geminiAssistant.analyzeProjectStructured(
-                    projectName = state.projectName,
-                    fileCount = stats.fileCount,
-                    usedBytesFormatted = CapacityCalculator.formatBytes(stats.usedDataBytes),
-                    sampleFilenames = sampleNames,
-                    currentFs = state.fsConfig.summaryLabel()
-                )
-                _aiRecommendation.value = rec
-                _aiState.value = AiAssistantState.Success(
-                    "Suggested Label: ${rec.suggestedVolumeLabel}\n" +
-                        "Filesystem: ${rec.recommendedPreset}\n" +
-                        "Disc Profile: ${rec.recommendedCapacity}\n\n${rec.reasoning}"
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "Gemini structured analysis failed", e)
-                _aiState.value = AiAssistantState.Error(
-                    e.localizedMessage ?: "Unable to analyze project online."
-                )
-            }
-        }
-    }
-
-    fun suggestFastVolumeLabel() {
-        val state = _projectState.value
-        val sampleNames = state.currentFolder.children.map { it.name }
-        viewModelScope.launch {
-            try {
-                val label = geminiAssistant.suggestQuickVolumeLabel(state.projectName, sampleNames)
-                updateMetadata { it.copy(volumeLabel = label) }
-                _projectState.update { it.copy(statusBanner = "Gemini suggested volume label: $label") }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "Quick label suggestion failed", e)
-                _projectState.update { it.copy(statusBanner = "Quick AI label unavailable offline: ${e.localizedMessage}") }
-            }
-        }
     }
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
