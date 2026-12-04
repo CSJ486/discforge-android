@@ -22,7 +22,8 @@ data class AppSettings(
     val defaultFileSystemPreset: FileSystemPreset = FileSystemPreset.ISO_9660_JOLIET,
     val defaultMediaPreset: DiscMediaPreset = DiscMediaPreset.CD_R_700,
     val preserveLegacyVcdFiles: Boolean = true,
-    val confirmOverwrite: Boolean = true
+    val confirmOverwrite: Boolean = true,
+    val verifyAfterWrite: Boolean = true
 )
 
 class ProjectStorageRepository(private val context: Context) {
@@ -37,6 +38,7 @@ class ProjectStorageRepository(private val context: Context) {
         val DEFAULT_MEDIA = stringPreferencesKey("default_media")
         val PRESERVE_LEGACY_VCD = booleanPreferencesKey("preserve_legacy_vcd")
         val CONFIRM_OVERWRITE = booleanPreferencesKey("confirm_overwrite")
+        val VERIFY_AFTER_WRITE = booleanPreferencesKey("verify_after_write")
         val RECENT_PROJECTS_JSON = stringPreferencesKey("recent_projects_json")
     }
 
@@ -46,7 +48,8 @@ class ProjectStorageRepository(private val context: Context) {
             defaultFileSystemPreset = prefs[Keys.DEFAULT_FS]?.let { runCatching { FileSystemPreset.valueOf(it) }.getOrNull() } ?: FileSystemPreset.ISO_9660_JOLIET,
             defaultMediaPreset = prefs[Keys.DEFAULT_MEDIA]?.let { runCatching { DiscMediaPreset.valueOf(it) }.getOrNull() } ?: DiscMediaPreset.CD_R_700,
             preserveLegacyVcdFiles = prefs[Keys.PRESERVE_LEGACY_VCD] ?: true,
-            confirmOverwrite = prefs[Keys.CONFIRM_OVERWRITE] ?: true
+            confirmOverwrite = prefs[Keys.CONFIRM_OVERWRITE] ?: true,
+            verifyAfterWrite = prefs[Keys.VERIFY_AFTER_WRITE] ?: true
         )
     }
 
@@ -62,7 +65,8 @@ class ProjectStorageRepository(private val context: Context) {
                 defaultFileSystemPreset = prefs[Keys.DEFAULT_FS]?.let { runCatching { FileSystemPreset.valueOf(it) }.getOrNull() } ?: FileSystemPreset.ISO_9660_JOLIET,
                 defaultMediaPreset = prefs[Keys.DEFAULT_MEDIA]?.let { runCatching { DiscMediaPreset.valueOf(it) }.getOrNull() } ?: DiscMediaPreset.CD_R_700,
                 preserveLegacyVcdFiles = prefs[Keys.PRESERVE_LEGACY_VCD] ?: true,
-                confirmOverwrite = prefs[Keys.CONFIRM_OVERWRITE] ?: true
+                confirmOverwrite = prefs[Keys.CONFIRM_OVERWRITE] ?: true,
+                verifyAfterWrite = prefs[Keys.VERIFY_AFTER_WRITE] ?: true
             )
             val updated = transform(current)
             prefs[Keys.THEME_MODE] = updated.themeMode.name
@@ -70,6 +74,7 @@ class ProjectStorageRepository(private val context: Context) {
             prefs[Keys.DEFAULT_MEDIA] = updated.defaultMediaPreset.name
             prefs[Keys.PRESERVE_LEGACY_VCD] = updated.preserveLegacyVcdFiles
             prefs[Keys.CONFIRM_OVERWRITE] = updated.confirmOverwrite
+            prefs[Keys.VERIFY_AFTER_WRITE] = updated.verifyAfterWrite
         }
     }
 

@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -13,11 +15,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.engine.CapacityCalculator
+import com.example.model.ImageChecksumResult
 import com.example.model.ImageInspectionResult
 import com.example.model.InspectedDiscEntry
 import com.example.ui.theme.LaserError
@@ -34,11 +39,20 @@ fun IsoExplorerScreen(
     onExtractAllClick: () -> Unit,
     onExtractFolderClick: (String) -> Unit,
     onExtractFileClick: (InspectedDiscEntry) -> Unit,
+    onEditInWorkspaceClick: () -> Unit,
     onInspectPropertiesClick: () -> Unit,
     onDismissExtraction: () -> Unit
 ) {
     var currentPath by remember(inspected?.uriString) { mutableStateOf("") }
     var searchQuery by remember { mutableStateOf("") }
+
+    BackHandler(enabled = searchQuery.isNotBlank() || currentPath.isNotEmpty()) {
+        if (searchQuery.isNotBlank()) {
+            searchQuery = ""
+        } else {
+            currentPath = currentPath.substringBeforeLast('/', "")
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -169,7 +183,12 @@ fun IsoExplorerScreen(
                                     tint = if (inspected.integrity.isValid) LaserSuccess else LaserWarning
                                 )
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 Button(
                                     onClick = onExtractAllClick,
                                     modifier = Modifier.testTag("extract_all_button")
@@ -177,6 +196,14 @@ fun IsoExplorerScreen(
                                     Icon(Icons.Filled.Unarchive, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text("Extract All")
+                                }
+                                FilledTonalButton(
+                                    onClick = onEditInWorkspaceClick,
+                                    modifier = Modifier.testTag("edit_iso_in_workspace_button")
+                                ) {
+                                    Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Edit in Author")
                                 }
                                 if (currentPath.isNotEmpty()) {
                                     FilledTonalButton(onClick = { onExtractFolderClick(currentPath) }) {
@@ -272,8 +299,14 @@ fun IsoExplorerScreen(
 @Composable
 fun ImagePropertiesScreen(
     inspected: ImageInspectionResult?,
+    checksumResult: ImageChecksumResult?,
+    isComputingChecksums: Boolean,
+    onComputeChecksums: () -> Unit,
     onOpenIsoClick: () -> Unit
 ) {
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -283,12 +316,19 @@ fun ImagePropertiesScreen(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Image Properties & Integrity", style = MaterialTheme.typography.headlineSmall)
-            OutlinedButton(onClick = onOpenIsoClick) {
-                Text("Open ISO")
+            Text(
+                text = "Image Properties & Integrity",
+                style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedButton(
+                onClick = onOpenIsoClick,
+                modifier = Modifier.testTag("properties_open_iso_button")
+            ) {
+                Text("Open ISO", maxLines = 1)
             }
         }
 
@@ -297,7 +337,7 @@ fun ImagePropertiesScreen(
                 Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("No image selected", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Open an existing .iso or .bin optical image to inspect volume descriptors, UDF revision, ISO 9660 level, sector counts, bootable status, and run an integrity audit.",
+                        "Open an existing .iso or .bin optical image to inspect volume descriptors, UDF revision, ISO 9660 level, sector counts, bootable status, checksums, and run an integrity audit.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -329,6 +369,43 @@ fun ImagePropertiesScreen(
                 }
             }
 
+            // Checksums (MD5 / SHA-1 / SHA-256) Verification Card
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+                Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Cryptographic Checksums", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Verify MD5, SHA-1, and SHA-256 hashes of the disc image file.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = onComputeChecksums,
+                            enabled = !isComputingChecksums,
+                            modifier = Modifier.testTag("compute_checksums_button")
+                        ) {
+                            Text(if (isComputingChecksums) "Hashing..." else "Compute")
+                        }
+                    }
+
+                    if (isComputingChecksums) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+
+                    checksumResult?.let { hash ->
+                        ChecksumRow("MD5", hash.md5) { clipboard.setText(AnnotatedString(hash.md5)) }
+                        ChecksumRow("SHA-1", hash.sha1) { clipboard.setText(AnnotatedString(hash.sha1)) }
+                        ChecksumRow("SHA-256", hash.sha256) { clipboard.setText(AnnotatedString(hash.sha256)) }
+                    }
+                }
+            }
+
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PropertyRow("Image Filename", inspected.filename)
@@ -352,6 +429,23 @@ fun ImagePropertiesScreen(
                     if (inspected.applicationId.isNotBlank()) PropertyRow("Application Identifier", inspected.applicationId)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ChecksumRow(label: String, value: String, onCopy: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            Text(value, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+        }
+        IconButton(onClick = onCopy) {
+            Icon(Icons.Filled.ContentCopy, contentDescription = "Copy $label checksum", modifier = Modifier.size(18.dp))
         }
     }
 }

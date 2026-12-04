@@ -500,4 +500,131 @@ class DiscEngineFormatTests {
             assertTrue(stats.estimatedImageBytes < 2L * 1024L * 1024L)
         }
     }
+
+    @Test
+    fun `iso image reader computes accurate md5 sha1 and sha256 checksums`() = runBlocking {
+        val (root, _) = buildSampleTree()
+        val isoFile = File(tempFolder.root, "checksum_test.iso")
+        val writer = DiscImageWriterEngine(ContentStreamResolver(null))
+        FileOutputStream(isoFile).use { os ->
+            writer.writeImage(
+                root = root,
+                fsConfig = FileSystemConfig(preset = FileSystemPreset.ISO_9660_JOLIET),
+                capacityConfig = DiscCapacityConfig(),
+                metadata = DiscMetadata(volumeLabel = "HASH_TEST"),
+                bootConfig = BootConfig(),
+                outputStream = os
+            ).toList()
+        }
+
+        val reader = IsoImageReader()
+        val result = reader.computeChecksums(isoFile)
+        val rawBytes = isoFile.readBytes()
+
+        fun expectedHash(alg: String): String =
+            java.security.MessageDigest.getInstance(alg)
+                .digest(rawBytes)
+                .joinToString("") { "%02x".format(it) }
+
+        assertEquals(isoFile.length(), result.byteCount)
+        assertEquals(32, result.md5.length)
+        assertEquals(40, result.sha1.length)
+        assertEquals(64, result.sha256.length)
+        assertEquals(expectedHash("MD5"), result.md5)
+        assertEquals(expectedHash("SHA-1"), result.sha1)
+        assertEquals(expectedHash("SHA-256"), result.sha256)
+    }
+
+    @Test
+    fun `local iso extent slice remasters existing iso cleanly with bit-exact payloads`() = runBlocking {
+        val (root, payloads) = buildSampleTree()
+        val originalIso = File(tempFolder.root, "original.iso")
+        val writer = DiscImageWriterEngine(ContentStreamResolver(null))
+        FileOutputStream(originalIso).use { os ->
+            writer.writeImage(
+                root = root,
+                fsConfig = FileSystemConfig(preset = FileSystemPreset.ISO_9660_JOLIET),
+                capacityConfig = DiscCapacityConfig(),
+                metadata = DiscMetadata(volumeLabel = "ORIG_DISC"),
+                bootConfig = BootConfig(),
+                outputStream = os
+            ).toList()
+        }
+
+        val reader = IsoImageReader()
+        val info = reader.openLocalFile(originalIso).use { src ->
+            reader.inspectImage(src, originalIso.name, "")
+        }
+
+        val readmeEntry = info.entries.first { it.name == "README.TXT" }
+        val nestedEntry = info.entries.first { it.name == "Long Mixed-Case Report (2026) — Résumé.txt" }
+        val extraPayload = "Added during re-mastering workflow".toByteArray()
+
+        val remasteredRoot = DiscFolder(
+            id = "root",
+            name = "ROOT",
+            parentId = null,
+            children = listOf(
+                DiscFile(
+                    id = "s1",
+                    name = readmeEntry.name,
+                    parentId = "root",
+                    source = FileContentSource.LocalIsoExtentSlice(
+                        filePath = originalIso.absolutePath,
+                        extentLba = readmeEntry.extentLba,
+                        sizeBytes = readmeEntry.sizeBytes
+                    )
+                ),
+                DiscFile(
+                    id = "s2",
+                    name = nestedEntry.name,
+                    parentId = "root",
+                    source = FileContentSource.LocalIsoExtentSlice(
+                        filePath = originalIso.absolutePath,
+                        extentLba = nestedEntry.extentLba,
+                        sizeBytes = nestedEntry.sizeBytes
+                    )
+                ),
+                DiscFile(
+                    id = "added",
+                    name = "ADDED.TXT",
+                    parentId = "root",
+                    source = FileContentSource.InMemoryBytes(extraPayload)
+                )
+            )
+        )
+
+        val remasteredIso = File(tempFolder.root, "remastered.iso")
+        FileOutputStream(remasteredIso).use { os ->
+            val progress = writer.writeImage(
+                root = remasteredRoot,
+                fsConfig = FileSystemConfig(preset = FileSystemPreset.ISO_9660_JOLIET),
+                capacityConfig = DiscCapacityConfig(),
+                metadata = DiscMetadata(volumeLabel = "REMASTERED"),
+                bootConfig = BootConfig(),
+                outputStream = os
+            ).toList()
+            assertTrue(progress.last().isCompleted)
+        }
+
+        reader.openLocalFile(remasteredIso).use { src ->
+            val info2 = reader.inspectImage(src, remasteredIso.name, "")
+            assertTrue(info2.integrity.isValid)
+            assertEquals("REMASTERED", info2.volumeLabel)
+            assertEquals(3, info2.fileCount)
+
+            val outReadme = ByteArrayOutputStream()
+            reader.extractEntryToStream(src, info2.entries.first { it.name == "README.TXT" }, outReadme)
+            assertArrayEquals(payloads["README.TXT"], outReadme.toByteArray())
+
+            val outNested = ByteArrayOutputStream()
+            reader.extractEntryToStream(src, info2.entries.first { it.name == "Long Mixed-Case Report (2026) — Résumé.txt" }, outNested)
+            assertArrayEquals(payloads["Long Mixed-Case Report (2026) — Résumé.txt"], outNested.toByteArray())
+
+            val outAdded = ByteArrayOutputStream()
+            reader.extractEntryToStream(src, info2.entries.first { it.name == "ADDED.TXT" }, outAdded)
+            assertArrayEquals(extraPayload, outAdded.toByteArray())
+        }
+    }
 }
+

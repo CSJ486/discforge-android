@@ -102,6 +102,12 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
     private val _extractionProgress = MutableStateFlow<String?>(null)
     val extractionProgress: StateFlow<String?> = _extractionProgress.asStateFlow()
 
+    private val _checksumResult = MutableStateFlow<ImageChecksumResult?>(null)
+    val checksumResult: StateFlow<ImageChecksumResult?> = _checksumResult.asStateFlow()
+
+    private val _isComputingChecksums = MutableStateFlow(false)
+    val isComputingChecksums: StateFlow<Boolean> = _isComputingChecksums.asStateFlow()
+
     private var activeSectorSource: RandomAccessSectorSource? = null
 
     fun createNewBlankProject() {
@@ -354,6 +360,26 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 }
 
                 if (succeeded) {
+                    if (settings.value.verifyAfterWrite && cueUri == null) {
+                        _buildProgress.value = _buildProgress.value?.copy(
+                            currentOperation = "Verifying written ISO structure..."
+                        )
+                        try {
+                            val verified = imageReader.openSafUri(appContext, outputUri).use { src ->
+                                imageReader.inspectImage(src, binDisplayName, outputUri.toString())
+                            }
+                            _buildProgress.value = _buildProgress.value?.copy(
+                                currentOperation = if (verified.integrity.isValid) {
+                                    "Completed & Verified: ${verified.fileCount} file(s), ${verified.sectorCount} sectors (${verified.filesystemSummary})"
+                                } else {
+                                    "Image written with verification notice: ${verified.integrity.summary}"
+                                }
+                            )
+                        } catch (verifyEx: Exception) {
+                            Log.w(TAG, "Post-write verification skipped", verifyEx)
+                        }
+                    }
+
                     val stats = state.capacityStats
                     storageRepo.saveRecentProject(
                         RecentProjectRecord(
@@ -413,6 +439,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             _isInspecting.value = true
             _explorerStatus.value = null
+            _checksumResult.value = null
             try {
                 activeSectorSource?.close()
                 val name = SafDocumentHelper.resolveDocumentFile(appContext, uri, "root").name
@@ -427,6 +454,140 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
             } finally {
                 _isInspecting.value = false
             }
+        }
+    }
+
+    fun computeOpenedImageChecksums() {
+        val inspected = _inspectedImage.value ?: return
+        if (_isComputingChecksums.value || inspected.uriString.isBlank()) return
+        viewModelScope.launch {
+            _isComputingChecksums.value = true
+            try {
+                val res = imageReader.computeChecksums(appContext, Uri.parse(inspected.uriString))
+                _checksumResult.value = res
+            } catch (e: Exception) {
+                Log.e(TAG, "Checksum computation failed", e)
+                _projectState.update { it.copy(statusBanner = "Checksum failed: ${e.localizedMessage}") }
+            } finally {
+                _isComputingChecksums.value = false
+            }
+        }
+    }
+
+    fun importOpenedIsoToWorkspace(): Boolean {
+        val inspected = _inspectedImage.value ?: return false
+        if (inspected.uriString.isBlank()) return false
+
+        val folderMap = linkedMapOf<String, DiscFolder>()
+        val childrenByParent = linkedMapOf<String, MutableList<DiscEntry>>()
+        childrenByParent[""] = mutableListOf()
+
+        fun ensureDir(path: String): String {
+            val clean = path.trim('/')
+            if (clean.isEmpty()) return ""
+            if (folderMap.containsKey(clean)) return clean
+            val parent = clean.substringBeforeLast('/', "")
+            if (parent.isNotEmpty()) ensureDir(parent)
+            val name = clean.substringAfterLast('/')
+            folderMap[clean] = DiscFolder(
+                id = "iso_dir_${UUID.randomUUID()}",
+                name = name,
+                parentId = if (parent.isEmpty()) "root" else folderMap[parent]?.id ?: "root"
+            )
+            childrenByParent.getOrPut(clean) { mutableListOf() }
+            return clean
+        }
+
+        for (entry in inspected.entries) {
+            val cleanPath = entry.path.trim('/')
+            if (cleanPath.isEmpty()) continue
+            if (entry.isDirectory) {
+                ensureDir(cleanPath)
+            } else {
+                val parentPath = cleanPath.substringBeforeLast('/', "")
+                if (parentPath.isNotEmpty()) ensureDir(parentPath)
+                val parentId = if (parentPath.isEmpty()) "root" else folderMap[parentPath]?.id ?: "root"
+                val file = DiscFile(
+                    id = "iso_file_${UUID.randomUUID()}",
+                    name = entry.name,
+                    parentId = parentId,
+                    source = FileContentSource.IsoExtentSlice(
+                        uriString = inspected.uriString,
+                        extentLba = entry.extentLba,
+                        sizeBytes = entry.sizeBytes,
+                        displayName = entry.name
+                    )
+                )
+                childrenByParent.getOrPut(parentPath) { mutableListOf() }.add(file)
+            }
+        }
+
+        fun assemble(path: String): DiscFolder {
+            val folder = if (path.isEmpty()) {
+                DiscFolder(id = "root", name = "ROOT", parentId = null)
+            } else {
+                folderMap.getValue(path)
+            }
+            val subPaths = folderMap.keys.filter { it.substringBeforeLast('/', "") == path }
+            val subFolders = subPaths.map { assemble(it) }
+            val files = childrenByParent[path].orEmpty()
+            return folder.copy(children = subFolders + files)
+        }
+
+        val hasIso = inspected.iso9660Level != null
+        val hasUdf = inspected.udfRevision != null
+        val preset = when {
+            hasIso && inspected.hasJoliet && hasUdf -> FileSystemPreset.ISO_9660_JOLIET_UDF
+            hasIso && hasUdf -> FileSystemPreset.ISO_9660_UDF
+            hasUdf -> FileSystemPreset.UDF_ONLY
+            hasIso && inspected.hasJoliet -> FileSystemPreset.ISO_9660_JOLIET
+            else -> FileSystemPreset.ISO_9660
+        }
+        val udfRev = UdfRevision.entries.firstOrNull { it.label == inspected.udfRevision } ?: UdfRevision.REV_1_02
+        val isoLevel = if (inspected.iso9660Level?.contains("Level 1") == true) Iso9660Level.LEVEL_1 else Iso9660Level.LEVEL_2
+
+        val assembledRoot = assemble("")
+        val totalPayload = DiscTreeManager.computeFolderSize(assembledRoot)
+        val mediaPreset = when {
+            totalPayload > DiscMediaPreset.DVD_9.defaultSectors * 2048L -> DiscMediaPreset.BLURAY_25
+            totalPayload > DiscMediaPreset.DVD_5.defaultSectors * 2048L -> DiscMediaPreset.DVD_9
+            totalPayload > DiscMediaPreset.CD_R_700.defaultSectors * 2048L -> DiscMediaPreset.DVD_5
+            else -> DiscMediaPreset.CD_R_700
+        }
+
+        _projectState.value = DiscProjectUiState(
+            projectName = inspected.filename.substringBeforeLast('.').ifBlank { "Imported Disc" },
+            rootFolder = assembledRoot,
+            currentFolderId = "root",
+            fsConfig = FileSystemConfig(
+                preset = preset,
+                isoLevel = isoLevel,
+                includeJoliet = inspected.hasJoliet,
+                includeRockRidge = inspected.hasRockRidge,
+                includeUdf = hasUdf,
+                udfRevision = udfRev,
+                outputFormat = OutputImageFormat.ISO
+            ),
+            capacityConfig = DiscCapacityConfig(mediaPreset = mediaPreset),
+            metadata = DiscMetadata(
+                volumeLabel = inspected.volumeLabel.ifBlank { "IMPORTED_DISC" },
+                systemId = inspected.systemId.ifBlank { "ANDROID_DISCFORGE" },
+                publisherId = inspected.publisherId,
+                applicationId = inspected.applicationId.ifBlank { "DISCFORGE_AUTHORING_ENGINE" }
+            ),
+            statusBanner = "Loaded '${inspected.filename}' (${inspected.fileCount} files) into Author Workspace"
+        )
+        return true
+    }
+
+    fun clearWorkspace() {
+        _projectState.update { state ->
+            state.copy(
+                rootFolder = DiscFolder(id = "root", name = "ROOT", parentId = null),
+                currentFolderId = "root",
+                searchQuery = "",
+                statusBanner = "Workspace cleared"
+            )
         }
     }
 

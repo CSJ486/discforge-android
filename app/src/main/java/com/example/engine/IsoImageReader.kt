@@ -9,6 +9,7 @@ import com.example.engine.BinaryPrimitives.getU16LE
 import com.example.engine.BinaryPrimitives.getU32LE
 import com.example.engine.BinaryPrimitives.getU64LE
 import com.example.engine.BinaryPrimitives.udfCrc16
+import com.example.model.ImageChecksumResult
 import com.example.model.ImageInspectionResult
 import com.example.model.InspectedDiscEntry
 import com.example.model.IntegrityCheckResult
@@ -20,10 +21,12 @@ import java.io.Closeable
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 
 interface RandomAccessSectorSource : Closeable {
     val totalRawBytes: Long
@@ -638,5 +641,77 @@ class IsoImageReader {
     private fun detectIsoLevel(entries: List<InspectedDiscEntry>): String {
         val hasMultiExtentOrLong = entries.any { it.name.length > 12 }
         return if (hasMultiExtentOrLong) "ISO 9660 Level 2/3" else "ISO 9660 Level 1"
+    }
+
+    fun openExtentStream(
+        source: RandomAccessSectorSource,
+        extentLba: Long,
+        sizeBytes: Long
+    ): InputStream {
+        return object : InputStream() {
+            private var offset = 0L
+            private val single = ByteArray(1)
+
+            override fun read(): Int {
+                val n = read(single, 0, 1)
+                return if (n <= 0) -1 else single[0].toInt() and 0xFF
+            }
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (offset >= sizeBytes) return -1
+                val remaining = sizeBytes - offset
+                val toRead = minOf(len.toLong(), remaining).toInt()
+                if (toRead <= 0) return 0
+                val n = if (off == 0) {
+                    source.readBytesAtLba(extentLba, offset, b, toRead)
+                } else {
+                    val tmp = ByteArray(toRead)
+                    val readCount = source.readBytesAtLba(extentLba, offset, tmp, toRead)
+                    if (readCount > 0) System.arraycopy(tmp, 0, b, off, readCount)
+                    readCount
+                }
+                if (n <= 0) return -1
+                offset += n
+                return n
+            }
+
+            override fun close() {
+                source.close()
+            }
+        }
+    }
+
+    suspend fun computeChecksums(context: Context, uri: Uri): ImageChecksumResult = withContext(Dispatchers.IO) {
+        val ins = context.contentResolver.openInputStream(uri)
+            ?: throw IOException("Cannot open image stream for checksums: $uri")
+        ins.use { computeChecksumsFromStream(it) }
+    }
+
+    suspend fun computeChecksums(file: File): ImageChecksumResult = withContext(Dispatchers.IO) {
+        FileInputStream(file).use { computeChecksumsFromStream(it) }
+    }
+
+    private suspend fun computeChecksumsFromStream(stream: InputStream): ImageChecksumResult {
+        val md5 = MessageDigest.getInstance("MD5")
+        val sha1 = MessageDigest.getInstance("SHA-1")
+        val sha256 = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(64 * 1024)
+        var total = 0L
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val n = stream.read(buf)
+            if (n <= 0) break
+            md5.update(buf, 0, n)
+            sha1.update(buf, 0, n)
+            sha256.update(buf, 0, n)
+            total += n
+        }
+        fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
+        return ImageChecksumResult(
+            md5 = md5.digest().toHex(),
+            sha1 = sha1.digest().toHex(),
+            sha256 = sha256.digest().toHex(),
+            byteCount = total
+        )
     }
 }

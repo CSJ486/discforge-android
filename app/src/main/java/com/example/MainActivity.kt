@@ -1,12 +1,15 @@
 package com.example
 
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -17,7 +20,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -30,6 +35,7 @@ import com.example.model.OutputImageFormat
 import com.example.ui.components.ImageBuildProgressDialog
 import com.example.ui.screens.*
 import com.example.ui.theme.DiscForgeTheme
+import com.example.ui.theme.ThemeMode
 import com.example.ui.viewmodel.AppDestination
 import com.example.ui.viewmodel.DiscForgeViewModel
 
@@ -41,6 +47,28 @@ class MainActivity : ComponentActivity() {
         setContent {
             val viewModel: DiscForgeViewModel = viewModel()
             val settings by viewModel.settings.collectAsStateWithLifecycle()
+            val systemDark = isSystemInDarkTheme()
+            val isDark = when (settings.themeMode) {
+                ThemeMode.SYSTEM -> systemDark
+                ThemeMode.DARK -> true
+                ThemeMode.LIGHT -> false
+            }
+
+            DisposableEffect(isDark) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (isDark) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (isDark) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    }
+                )
+                onDispose {}
+            }
 
             DiscForgeTheme(themeMode = settings.themeMode) {
                 DiscForgeApp(viewModel = viewModel, incomingUri = intent?.data)
@@ -67,6 +95,8 @@ fun DiscForgeApp(
     val isInspecting by viewModel.isInspecting.collectAsStateWithLifecycle()
     val explorerStatus by viewModel.explorerStatus.collectAsStateWithLifecycle()
     val extractionProgress by viewModel.extractionProgress.collectAsStateWithLifecycle()
+    val checksumResult by viewModel.checksumResult.collectAsStateWithLifecycle()
+    val isComputingChecksums by viewModel.isComputingChecksums.collectAsStateWithLifecycle()
 
     var pendingBinUri by remember { mutableStateOf<Uri?>(null) }
     var pendingExtractEntry by remember { mutableStateOf<InspectedDiscEntry?>(null) }
@@ -88,13 +118,19 @@ fun DiscForgeApp(
         }
     }
 
-    fun navigateTo(dest: AppDestination) {
+    fun switchPrimaryTab(dest: AppDestination) {
         navController.navigate(dest.route) {
             popUpTo(navController.graph.findStartDestination().id) {
                 saveState = true
             }
             launchSingleTop = true
             restoreState = true
+        }
+    }
+
+    fun openScreen(dest: AppDestination) {
+        navController.navigate(dest.route) {
+            launchSingleTop = true
         }
     }
 
@@ -122,7 +158,7 @@ fun DiscForgeApp(
     ) { uri ->
         if (uri != null) {
             viewModel.openAndInspectIso(uri)
-            navigateTo(AppDestination.EXPLORER)
+            switchPrimaryTab(AppDestination.EXPLORER)
         }
     }
 
@@ -182,6 +218,7 @@ fun DiscForgeApp(
         Triple(AppDestination.TEMPLATES, Icons.Filled.ViewCarousel, "Templates"),
         Triple(AppDestination.SETTINGS, Icons.Filled.Settings, "Settings")
     )
+    val primaryRoutes = remember { primaryNavItems.map { it.first.route }.toSet() }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isWideScreen = maxWidth >= 700.dp
@@ -196,7 +233,7 @@ fun DiscForgeApp(
                         Text(titleText)
                     },
                     navigationIcon = {
-                        if (currentRoute != AppDestination.DASHBOARD.route) {
+                        if (currentRoute !in primaryRoutes) {
                             IconButton(
                                 onClick = { navController.popBackStack() },
                                 modifier = Modifier.testTag("top_back_button")
@@ -213,9 +250,17 @@ fun DiscForgeApp(
                         primaryNavItems.forEach { (dest, icon, shortLabel) ->
                             NavigationBarItem(
                                 selected = currentRoute == dest.route,
-                                onClick = { navigateTo(dest) },
+                                onClick = { switchPrimaryTab(dest) },
                                 icon = { Icon(icon, contentDescription = shortLabel) },
-                                label = { Text(shortLabel) },
+                                label = {
+                                    Text(
+                                        text = shortLabel,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                        fontSize = 11.sp
+                                    )
+                                },
                                 modifier = Modifier.testTag("nav_${dest.route}")
                             )
                         }
@@ -239,7 +284,7 @@ fun DiscForgeApp(
                             primaryNavItems.forEach { (dest, icon, shortLabel) ->
                                 NavigationRailItem(
                                     selected = currentRoute == dest.route,
-                                    onClick = { navigateTo(dest) },
+                                    onClick = { switchPrimaryTab(dest) },
                                     icon = { Icon(icon, contentDescription = shortLabel) },
                                     label = { Text(shortLabel) },
                                     modifier = Modifier.testTag("rail_${dest.route}")
@@ -261,7 +306,7 @@ fun DiscForgeApp(
                             isWideScreen = isWideScreen,
                             onNewDiscImage = {
                                 viewModel.createNewBlankProject()
-                                navigateTo(AppDestination.AUTHOR)
+                                switchPrimaryTab(AppDestination.AUTHOR)
                             },
                             onOpenExistingIso = {
                                 openIsoLauncher.launch(arrayOf("*/*"))
@@ -270,10 +315,12 @@ fun DiscForgeApp(
                                 if (inspectedImage == null) {
                                     openIsoLauncher.launch(arrayOf("*/*"))
                                 } else {
-                                    navigateTo(AppDestination.EXPLORER)
+                                    switchPrimaryTab(AppDestination.EXPLORER)
                                 }
                             },
-                            onNavigate = { navigateTo(it) }
+                            onNavigate = { dest ->
+                                if (dest.route in primaryRoutes) switchPrimaryTab(dest) else openScreen(dest)
+                            }
                         )
                     }
 
@@ -318,7 +365,10 @@ fun DiscForgeApp(
                             onSortChange = viewModel::setSort,
                             onSearchChange = viewModel::setSearchQuery,
                             onAutoFixIssue = viewModel::autoFixFilenameIssue,
-                            onNavigate = { navigateTo(it) },
+                            onClearWorkspace = viewModel::clearWorkspace,
+                            onNavigate = { dest ->
+                                if (dest.route in primaryRoutes) switchPrimaryTab(dest) else openScreen(dest)
+                            },
                             onCreateImageClick = {
                                 val baseName = projectState.metadata.volumeLabel
                                     .lowercase()
@@ -352,7 +402,12 @@ fun DiscForgeApp(
                                 pendingExtractEntry = entry
                                 extractFileLauncher.launch(entry.name)
                             },
-                            onInspectPropertiesClick = { navigateTo(AppDestination.PROPERTIES) },
+                            onEditInWorkspaceClick = {
+                                if (viewModel.importOpenedIsoToWorkspace()) {
+                                    switchPrimaryTab(AppDestination.AUTHOR)
+                                }
+                            },
+                            onInspectPropertiesClick = { openScreen(AppDestination.PROPERTIES) },
                             onDismissExtraction = viewModel::clearExtractionMessage
                         )
                     }
@@ -364,7 +419,7 @@ fun DiscForgeApp(
                             onToggleLegacyVcd = viewModel::togglePreserveLegacyVcdFiles,
                             onSelectTemplate = { tpl ->
                                 viewModel.applyTemplate(tpl)
-                                navigateTo(AppDestination.AUTHOR)
+                                switchPrimaryTab(AppDestination.AUTHOR)
                             }
                         )
                     }
@@ -383,6 +438,9 @@ fun DiscForgeApp(
                     composable(AppDestination.PROPERTIES.route) {
                         ImagePropertiesScreen(
                             inspected = inspectedImage,
+                            checksumResult = checksumResult,
+                            isComputingChecksums = isComputingChecksums,
+                            onComputeChecksums = viewModel::computeOpenedImageChecksums,
                             onOpenIsoClick = { openIsoLauncher.launch(arrayOf("*/*")) }
                         )
                     }
@@ -391,7 +449,8 @@ fun DiscForgeApp(
                         SettingsScreen(
                             settings = settings,
                             onUpdateSettings = viewModel::updateSettings,
-                            onClearRecentProjects = viewModel::clearRecentProjects
+                            onClearRecentProjects = viewModel::clearRecentProjects,
+                            onOpenAbout = { openScreen(AppDestination.ABOUT) }
                         )
                     }
 

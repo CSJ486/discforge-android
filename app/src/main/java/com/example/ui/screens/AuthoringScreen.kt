@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.app.Activity
 import android.content.ClipDescription
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
@@ -72,14 +73,25 @@ fun AuthoringScreen(
     onSortChange: (DiscSortField) -> Unit,
     onSearchChange: (String) -> Unit,
     onAutoFixIssue: (FilenameValidationIssue) -> Unit,
+    onClearWorkspace: () -> Unit,
     onNavigate: (AppDestination) -> Unit,
     onCreateImageClick: () -> Unit
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
+    var showClearConfirmDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<DiscEntry?>(null) }
     var moveTarget by remember { mutableStateOf<DiscEntry?>(null) }
     var infoTarget by remember { mutableStateOf<DiscEntry?>(null) }
+
+    BackHandler(enabled = state.searchQuery.isNotBlank() || state.currentFolderId != "root") {
+        when {
+            state.searchQuery.isNotBlank() -> onSearchChange("")
+            state.currentFolderId != "root" -> {
+                onNavigateFolder(state.currentFolder.parentId ?: "root")
+            }
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         // Top Action Bar for Create Image & Quick Links
@@ -87,45 +99,94 @@ fun AuthoringScreen(
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             tonalElevation = 2.dp
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = state.projectName.ifBlank { "Untitled Disc" },
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "${state.fsConfig.summaryLabel()} • ${state.fsConfig.outputFormat.extension.uppercase()}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = { onNavigate(AppDestination.CAPACITY) },
-                        modifier = Modifier.testTag("author_capacity_button")
-                    ) {
-                        Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Capacity")
+            if (isWideScreen) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = state.projectName.ifBlank { "Untitled Disc" },
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${state.fsConfig.summaryLabel()} • ${state.fsConfig.outputFormat.extension.uppercase()}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-                    Button(
-                        onClick = onCreateImageClick,
-                        enabled = !state.capacityStats.exceedsCapacity,
-                        modifier = Modifier.testTag("create_image_button")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { onNavigate(AppDestination.CAPACITY) },
+                            modifier = Modifier.testTag("author_capacity_button")
+                        ) {
+                            Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Capacity")
+                        }
+                        Button(
+                            onClick = onCreateImageClick,
+                            enabled = !state.capacityStats.exceedsCapacity,
+                            modifier = Modifier.testTag("create_image_button")
+                        ) {
+                            Icon(Icons.Filled.Album, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Create ${state.fsConfig.outputFormat.extension.uppercase()}")
+                        }
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = state.projectName.ifBlank { "Untitled Disc" },
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${state.fsConfig.summaryLabel()} • ${state.fsConfig.outputFormat.extension.uppercase()}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Filled.Album, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Create ${state.fsConfig.outputFormat.extension.uppercase()}")
+                        OutlinedButton(
+                            onClick = { onNavigate(AppDestination.CAPACITY) },
+                            modifier = Modifier.testTag("author_capacity_button")
+                        ) {
+                            Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Capacity")
+                        }
+                        Button(
+                            onClick = onCreateImageClick,
+                            enabled = !state.capacityStats.exceedsCapacity,
+                            modifier = Modifier.testTag("create_image_button")
+                        ) {
+                            Icon(Icons.Filled.Album, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Create ${state.fsConfig.outputFormat.extension.uppercase()}")
+                        }
                     }
                 }
             }
@@ -151,6 +212,7 @@ fun AuthoringScreen(
                 onAddFilesClick = onAddFilesClick,
                 onAddFolderClick = onAddFolderClick,
                 onOpenNewFolderDialog = { showNewFolderDialog = true },
+                onRequestClearWorkspace = { showClearConfirmDialog = true },
                 onSortChange = onSortChange,
                 onSearchChange = onSearchChange,
                 onDropUris = onDropUris,
@@ -186,6 +248,26 @@ fun AuthoringScreen(
                 onNavigateCapacity = { onNavigate(AppDestination.CAPACITY) }
             )
         }
+    }
+
+    if (showClearConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirmDialog = false },
+            title = { Text("Clear Workspace") },
+            text = { Text("Remove all files and folders from this authoring session?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onClearWorkspace()
+                        showClearConfirmDialog = false
+                    },
+                    modifier = Modifier.testTag("confirm_clear_workspace_button")
+                ) { Text("Clear") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirmDialog = false }) { Text("Cancel") }
+            }
+        )
     }
 
     if (showNewFolderDialog) {
@@ -303,6 +385,7 @@ private fun DiscContentTab(
     onAddFilesClick: () -> Unit,
     onAddFolderClick: () -> Unit,
     onOpenNewFolderDialog: () -> Unit,
+    onRequestClearWorkspace: () -> Unit,
     onSortChange: (DiscSortField) -> Unit,
     onSearchChange: (String) -> Unit,
     onDropUris: (List<Uri>) -> Unit,
@@ -468,15 +551,24 @@ private fun DiscContentTab(
                         Spacer(Modifier.width(6.dp))
                         Text("New Folder")
                     }
+                    if (state.rootFolder.children.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = onRequestClearWorkspace,
+                            modifier = Modifier.testTag("clear_workspace_button")
+                        ) {
+                            Icon(Icons.Filled.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Clear All")
+                        }
+                    }
                 }
             }
 
-            // Search & Sort row
+            // Full-width Search input + Sort chips stacked cleanly below (prevents narrow-screen squishing)
             item(key = "search_sort_row") {
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedTextField(
                         value = state.searchQuery,
@@ -492,28 +584,42 @@ private fun DiscContentTab(
                         },
                         singleLine = true,
                         modifier = Modifier
-                            .weight(1f)
+                            .fillMaxWidth()
                             .testTag("disc_search_input")
                     )
                     Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        FilterChip(
-                            selected = state.sortField == DiscSortField.NAME,
-                            onClick = { onSortChange(DiscSortField.NAME) },
-                            label = { Text("Name") }
+                        Text(
+                            text = "Sort:",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        FilterChip(
-                            selected = state.sortField == DiscSortField.SIZE,
-                            onClick = { onSortChange(DiscSortField.SIZE) },
-                            label = { Text("Size") }
-                        )
-                        FilterChip(
-                            selected = state.sortField == DiscSortField.TYPE,
-                            onClick = { onSortChange(DiscSortField.TYPE) },
-                            label = { Text("Type") }
-                        )
+                        listOf(
+                            DiscSortField.NAME to "Name",
+                            DiscSortField.SIZE to "Size",
+                            DiscSortField.TYPE to "Type"
+                        ).forEach { (field, label) ->
+                            val isSelected = state.sortField == field
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = { onSortChange(field) },
+                                label = { Text(label) },
+                                trailingIcon = if (isSelected) {
+                                    {
+                                        Icon(
+                                            imageVector = if (state.sortAscending) Icons.Filled.ArrowUpward else Icons.Filled.ArrowDownward,
+                                            contentDescription = if (state.sortAscending) "Ascending" else "Descending",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                } else null
+                            )
+                        }
                     }
                 }
             }

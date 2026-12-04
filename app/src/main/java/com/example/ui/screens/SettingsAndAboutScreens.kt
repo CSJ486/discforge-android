@@ -5,26 +5,39 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.model.DiscMediaPreset
+import com.example.BuildConfig
 import com.example.model.FileSystemPreset
 import com.example.storage.AppSettings
 import com.example.ui.theme.LaserSuccess
 import com.example.ui.theme.LaserWarning
 import com.example.ui.theme.ThemeMode
 
+private data class SocialLinkItem(
+    val platform: String,
+    val subtitle: String,
+    val url: String,
+    val icon: ImageVector,
+    val testTag: String
+)
+
 @Composable
 fun SettingsScreen(
     settings: AppSettings,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
-    onClearRecentProjects: () -> Unit
+    onClearRecentProjects: () -> Unit,
+    onOpenAbout: () -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -86,6 +99,26 @@ fun SettingsScreen(
             )
         }
 
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Verify ISO Integrity After Creation", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "Automatically inspect volume descriptors and directory records after writing each ISO image.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = settings.verifyAfterWrite,
+                onCheckedChange = { checked -> onUpdateSettings { it.copy(verifyAfterWrite = checked) } },
+                modifier = Modifier.testTag("verify_after_write_switch")
+            )
+        }
+
         HorizontalDivider()
         OutlinedButton(
             onClick = onClearRecentProjects,
@@ -95,11 +128,60 @@ fun SettingsScreen(
             Spacer(Modifier.width(8.dp))
             Text("Clear Recent Projects History")
         }
+
+        FilledTonalButton(
+            onClick = onOpenAbout,
+            modifier = Modifier.fillMaxWidth().testTag("settings_open_about_button")
+        ) {
+            Icon(Icons.Filled.Info, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text("About DiscForge, Creator & Links")
+        }
     }
 }
 
 @Composable
 fun AboutScreen() {
+    val uriHandler = LocalUriHandler.current
+
+    val socialLinks = listOf(
+        SocialLinkItem(
+            platform = "YouTube",
+            subtitle = "m.youtube.com/@csjarchive",
+            url = "https://m.youtube.com/@csjarchive",
+            icon = Icons.Filled.PlayCircle,
+            testTag = "social_youtube"
+        ),
+        SocialLinkItem(
+            platform = "Discord Server",
+            subtitle = "discord.gg/mB2n8tQGCq",
+            url = "https://discord.gg/mB2n8tQGCq",
+            icon = Icons.Filled.Forum,
+            testTag = "social_discord"
+        ),
+        SocialLinkItem(
+            platform = "DeviantArt",
+            subtitle = "deviantart.com/riziqmaulana",
+            url = "https://deviantart.com/riziqmaulana",
+            icon = Icons.Filled.Palette,
+            testTag = "social_deviantart"
+        ),
+        SocialLinkItem(
+            platform = "Internet Archive",
+            subtitle = "archive.org/details/@riziq_maulana",
+            url = "https://archive.org/details/@riziq_maulana",
+            icon = Icons.Filled.Archive,
+            testTag = "social_archive"
+        ),
+        SocialLinkItem(
+            platform = "GitHub",
+            subtitle = "github.com/CSJ486/",
+            url = "https://github.com/CSJ486/",
+            icon = Icons.Filled.Code,
+            testTag = "social_github"
+        )
+    )
+
     val matrix = listOf(
         Triple("ISO 9660 (Levels 1, 2, 3 >4GB)", "Implemented & Tested", true),
         Triple("Joliet Unicode Extension (UCS-2BE)", "Implemented & Tested", true),
@@ -125,6 +207,95 @@ fun AboutScreen() {
             "DiscForge is a native offline Android optical disc authoring engine built with Kotlin, Jetpack Compose, Storage Access Framework, and deterministic streaming sector pipelines.",
             style = MaterialTheme.typography.bodyMedium
         )
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+            Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Application ID: ${BuildConfig.APPLICATION_ID}", style = MaterialTheme.typography.labelMedium)
+                Text("Version: ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+
+        Text("Creator", style = MaterialTheme.typography.titleMedium)
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f))) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primary,
+                    shape = MaterialTheme.shapes.medium
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Person,
+                        contentDescription = "Creator",
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.padding(10.dp).size(24.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "RiziqMaulana",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "AKA CSJArchive, CSJA, and CSJ486",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        Text("Follow Me on Social Media", style = MaterialTheme.typography.titleMedium)
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                socialLinks.forEachIndexed { index, item ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag(item.testTag)
+                            .clickable {
+                                runCatching { uriHandler.openUri(item.url) }
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = item.icon,
+                            contentDescription = item.platform,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.platform,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = item.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = "Open ${item.platform}",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    if (index < socialLinks.lastIndex) {
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 14.dp))
+                    }
+                }
+            }
+        }
 
         Text("Format Compatibility Matrix", style = MaterialTheme.typography.titleMedium)
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {

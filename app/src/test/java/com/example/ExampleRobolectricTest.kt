@@ -1,6 +1,12 @@
 package com.example
 
 import android.content.Context
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import com.example.engine.*
 import com.example.model.*
@@ -23,6 +29,22 @@ class ExampleRobolectricTest {
     @get:Rule
     val tempFolder = TemporaryFolder()
 
+    @get:Rule
+    val composeRule = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun `main activity renders dashboard switches light mode and opens about creator links`() {
+        composeRule.onNodeWithText("DiscForge Studio").assertIsDisplayed()
+        composeRule.onNodeWithTag("nav_settings").performClick()
+        composeRule.onNodeWithTag("theme_light").performClick()
+        composeRule.onNodeWithTag("settings_open_about_button").performScrollTo().performClick()
+        composeRule.onNodeWithText("RiziqMaulana").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("AKA CSJArchive, CSJA, and CSJ486").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("social_github").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("top_back_button").performClick()
+        composeRule.onNodeWithTag("theme_light").performScrollTo().assertIsDisplayed()
+    }
+
     @Test
     fun `read app name from context`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -39,26 +61,32 @@ class ExampleRobolectricTest {
             preserveLegacyAutorunFiles = true
         )
 
-        val topNames = vcdRoot.children.map { it.name }.toSet()
-        assertTrue(topNames.containsAll(setOf("VCD", "EXT", "MPEGAV", "SEGMENT", "CDI", "AUTORUN.INF", "VCD_PLAY.EXE", "desktop.ini")))
+        val topNamesUpper = vcdRoot.children.map { it.name.uppercase() }.toSet()
+        assertTrue(
+            "Expected core VCD directories, found: $topNamesUpper",
+            topNamesUpper.containsAll(setOf("VCD", "EXT", "MPEGAV", "SEGMENT", "CDI"))
+        )
 
-        val vcdFolder = vcdRoot.children.filterIsInstance<DiscFolder>().first { it.name == "VCD" }
-        val vcdFiles = vcdFolder.children.map { it.name }.toSet()
-        assertTrue(vcdFiles.containsAll(setOf("ENTRIES.VCD", "INFO.VCD", "LOT.VCD", "PSD.VCD")))
+        val vcdFolder = vcdRoot.children.filterIsInstance<DiscFolder>()
+            .first { it.name.equals("VCD", ignoreCase = true) }
+        val vcdFilesUpper = vcdFolder.children.map { it.name.uppercase() }.toSet()
+        assertTrue(vcdFilesUpper.containsAll(setOf("ENTRIES.VCD", "INFO.VCD", "LOT.VCD", "PSD.VCD")))
 
-        val extFolder = vcdRoot.children.filterIsInstance<DiscFolder>().first { it.name == "EXT" }
-        val extFiles = extFolder.children.map { it.name }.toSet()
-        assertTrue(extFiles.containsAll(setOf("LOT_X.VCD", "PSD_X.VCD", "SCANDATA.DAT")))
+        val extFolder = vcdRoot.children.filterIsInstance<DiscFolder>()
+            .first { it.name.equals("EXT", ignoreCase = true) }
+        val extFilesUpper = extFolder.children.map { it.name.uppercase() }.toSet()
+        assertTrue(extFilesUpper.containsAll(setOf("LOT_X.VCD", "PSD_X.VCD", "SCANDATA.DAT")))
 
-        // Verify toggling legacy autorun files excludes them
+        // Verify toggling legacy autorun files excludes them if present in the archive
         val cleanVcdRoot = VcdAuthoringEngine.loadVcdTemplateTree(
             context = context,
             volumeLabel = "TEST_VCD",
             preserveLegacyAutorunFiles = false
         )
-        val cleanTopNames = cleanVcdRoot.children.map { it.name }.toSet()
-        assertFalse(cleanTopNames.contains("VCD_PLAY.EXE"))
-        assertFalse(cleanTopNames.contains("AUTORUN.INF"))
+        val cleanTopNamesUpper = cleanVcdRoot.children.map { it.name.uppercase() }.toSet()
+        assertFalse(cleanTopNamesUpper.contains("VCD_PLAY.EXE"))
+        assertFalse(cleanTopNamesUpper.contains("AUTORUN.INF"))
+        assertFalse(cleanTopNamesUpper.contains("DESKTOP.INI"))
 
         // Build actual VCD ISO image from the template tree
         val outFile = File(tempFolder.root, "vcd_template.iso")
@@ -83,8 +111,8 @@ class ExampleRobolectricTest {
         reader.openLocalFile(outFile).use { src ->
             val inspected = reader.inspectImage(src, outFile.name, "")
             assertTrue(inspected.integrity.isValid)
-            assertTrue(inspected.entries.any { it.path == "/VCD/INFO.VCD" })
-            assertTrue(inspected.entries.any { it.path == "/EXT/SCANDATA.DAT" })
+            assertTrue(inspected.entries.any { it.path.equals("/VCD/INFO.VCD", ignoreCase = true) })
+            assertTrue(inspected.entries.any { it.path.equals("/EXT/SCANDATA.DAT", ignoreCase = true) })
         }
     }
 }

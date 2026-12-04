@@ -227,6 +227,21 @@ sealed interface FileContentSource {
         override val sizeBytes: Long
     ) : FileContentSource
 
+    data class IsoExtentSlice(
+        val uriString: String,
+        val extentLba: Long,
+        override val sizeBytes: Long,
+        val displayName: String
+    ) : FileContentSource {
+        val uri: Uri get() = Uri.parse(uriString)
+    }
+
+    data class LocalIsoExtentSlice(
+        val filePath: String,
+        val extentLba: Long,
+        override val sizeBytes: Long
+    ) : FileContentSource
+
     data class InMemoryBytes(
         val bytes: ByteArray
     ) : FileContentSource {
@@ -373,6 +388,13 @@ data class ImageInspectionResult(
     val bootDetails: String?,
     val entries: List<InspectedDiscEntry>,
     val integrity: IntegrityCheckResult
+)
+
+data class ImageChecksumResult(
+    val md5: String,
+    val sha1: String,
+    val sha256: String,
+    val byteCount: Long
 )
 
 @JsonClass(generateAdapter = true)

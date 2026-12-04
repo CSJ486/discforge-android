@@ -46,6 +46,17 @@ class ContentStreamResolver(private val context: Context?) {
                 zis.close()
                 throw IOException("Entry ${source.entryPath} not found in ${source.zipAssetPath}")
             }
+            is FileContentSource.IsoExtentSlice -> {
+                val ctx = context ?: throw IllegalStateException("Android Context required for ISO extent URI")
+                val reader = IsoImageReader()
+                val sectorSource = reader.openSafUri(ctx, source.uri)
+                reader.openExtentStream(sectorSource, source.extentLba, source.sizeBytes)
+            }
+            is FileContentSource.LocalIsoExtentSlice -> {
+                val reader = IsoImageReader()
+                val sectorSource = reader.openLocalFile(File(source.filePath))
+                reader.openExtentStream(sectorSource, source.extentLba, source.sizeBytes)
+            }
         }
     }
 }

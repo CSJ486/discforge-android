@@ -124,10 +124,10 @@ fun TemplatesScreen(
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(tpl.title, style = MaterialTheme.typography.titleMedium)
+                            Text(tpl.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                             if (isActive) {
                                 AssistChip(onClick = {}, label = { Text("Active") })
                             }
