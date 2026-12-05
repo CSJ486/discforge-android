@@ -533,3 +533,21 @@ data class RecentProjectRecord(
     val lastOutputUri: String? = null
 )
 
+enum class FileConflictAction {
+    OVERWRITE,
+    COPY,
+    CANCEL
+}
+
+data class FileConflictPrompt(
+    val id: String,
+    val filename: String,
+    val targetLocation: String,
+    val detailMessage: String,
+    val remainingConflictCount: Int = 0
+)
+
+data class FileConflictDecision(
+    val action: FileConflictAction,
+    val applyToAll: Boolean = false
+)

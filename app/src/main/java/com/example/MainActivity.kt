@@ -108,6 +108,7 @@ fun DiscForgeApp(
     val checksumResult by viewModel.checksumResult.collectAsStateWithLifecycle()
     val isComputingChecksums by viewModel.isComputingChecksums.collectAsStateWithLifecycle()
     val processingMessage by viewModel.processingMessage.collectAsStateWithLifecycle()
+    val fileConflictPrompt by viewModel.fileConflictPrompt.collectAsStateWithLifecycle()
 
     val floppyFiles by viewModel.floppyFiles.collectAsStateWithLifecycle()
     val floppyStatus by viewModel.floppyStatus.collectAsStateWithLifecycle()
@@ -807,22 +808,127 @@ fun DiscForgeApp(
         )
     }
 
-    processingMessage?.let { msg ->
+    val currentConflict = fileConflictPrompt
+    if (currentConflict != null) {
+        var applyToAll by remember(currentConflict.id) { mutableStateOf(false) }
         AlertDialog(
-            onDismissRequest = {},
-            title = { Text("Processing.....") },
+            onDismissRequest = { viewModel.resolveFileConflict(FileConflictAction.CANCEL, applyToAll) },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.FileCopy,
+                    contentDescription = "File already exists",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = { Text("File Already Exists") },
             text = {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
-                ) {
-                    CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
-                    Text(msg, style = MaterialTheme.typography.bodyMedium)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = currentConflict.detailMessage,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        shape = MaterialTheme.shapes.small
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = currentConflict.filename,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Location: ${currentConflict.targetLocation}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (currentConflict.remainingConflictCount > 0) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = applyToAll,
+                                onCheckedChange = { applyToAll = it },
+                                modifier = Modifier.testTag("conflict_apply_all_checkbox")
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Apply to remaining files (${currentConflict.remainingConflictCount} more)",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
                 }
             },
-            confirmButton = {}
+            confirmButton = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = { viewModel.resolveFileConflict(FileConflictAction.COPY, applyToAll) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("conflict_copy_button")
+                        ) {
+                            Text("COPY", maxLines = 1)
+                        }
+                        Button(
+                            onClick = { viewModel.resolveFileConflict(FileConflictAction.OVERWRITE, applyToAll) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("conflict_overwrite_button")
+                        ) {
+                            Text("OVERWRITE", maxLines = 1)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.resolveFileConflict(FileConflictAction.CANCEL, applyToAll) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("conflict_cancel_button")
+                    ) {
+                        Text("CANCEL", maxLines = 1)
+                    }
+                }
+            }
         )
+    } else {
+        processingMessage?.let { msg ->
+            AlertDialog(
+                onDismissRequest = {},
+                title = { Text("Processing.....") },
+                text = {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
+                        Text(msg, style = MaterialTheme.typography.bodyMedium)
+                    }
+                },
+                confirmButton = {}
+            )
+        }
     }
 }
 

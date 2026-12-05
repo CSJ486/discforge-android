@@ -1337,4 +1337,44 @@ class DiscEngineFormatTests {
             assertEquals(1350L, linked.audioTracks[1].sectorCount)
         }
     }
+
+    @Test
+    fun `disc tree manager handles overwrite copy and cancel for existing files`() {
+        val origBytes = "original".toByteArray()
+        val newBytes = "updated-content".toByteArray()
+        val root = DiscFolder(
+            id = "root",
+            name = "ROOT",
+            parentId = null,
+            children = listOf(
+                DiscFile("old_1", "README.TXT", "root", source = FileContentSource.InMemoryBytes(origBytes))
+            )
+        )
+        val incoming = listOf(
+            DiscFile("new_1", "README.TXT", "root", source = FileContentSource.InMemoryBytes(newBytes)),
+            DiscFile("new_2", "EXTRA.BIN", "root", source = FileContentSource.InMemoryBytes(newBytes))
+        )
+
+        val conflicts = DiscTreeManager.findConflictingNames(root, "root", incoming)
+        assertEquals(listOf("README.TXT"), conflicts)
+
+        // 1. OVERWRITE keeps single README.TXT with new id/content + EXTRA.BIN
+        val overwritten = DiscTreeManager.addEntriesToFolder(root, "root", incoming, FileConflictAction.OVERWRITE)
+        assertEquals(2, overwritten.children.size)
+        assertEquals("new_1", overwritten.children.first { it.name == "README.TXT" }.id)
+
+        // 2. COPY keeps old README.TXT and adds README (1).TXT + EXTRA.BIN
+        val copied = DiscTreeManager.addEntriesToFolder(root, "root", incoming, FileConflictAction.COPY)
+        assertEquals(3, copied.children.size)
+        assertTrue(copied.children.any { it.id == "old_1" && it.name == "README.TXT" })
+        assertTrue(copied.children.any { it.id == "new_1" && it.name == "README (1).TXT" })
+        assertTrue(copied.children.any { it.name == "EXTRA.BIN" })
+
+        // 3. CANCEL keeps old README.TXT unchanged and ignores conflicting incoming README.TXT
+        val cancelled = DiscTreeManager.addEntriesToFolder(root, "root", incoming, FileConflictAction.CANCEL)
+        assertEquals(2, cancelled.children.size)
+        assertEquals("old_1", cancelled.children.first { it.name == "README.TXT" }.id)
+        assertTrue(cancelled.children.any { it.name == "EXTRA.BIN" })
+    }
 }
+

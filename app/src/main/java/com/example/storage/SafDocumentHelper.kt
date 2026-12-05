@@ -187,11 +187,12 @@ object SafDocumentHelper {
         }
     }
 
-    private fun findChildDocument(
+    fun findChildDocument(
         context: Context,
         treeUri: Uri,
         parentDocUri: Uri,
-        targetName: String
+        targetName: String,
+        ignoreCase: Boolean = true
     ): Uri? {
         val parentDocId = DocumentsContract.getDocumentId(parentDocUri)
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
@@ -208,12 +209,78 @@ object SafDocumentHelper {
             val idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
             val nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
             while (cursor.moveToNext()) {
-                if (cursor.getString(nameCol) == targetName) {
+                val display = cursor.getString(nameCol) ?: continue
+                if (display.equals(targetName, ignoreCase = ignoreCase)) {
                     return DocumentsContract.buildDocumentUriUsingTree(treeUri, cursor.getString(idCol))
                 }
             }
         }
         return null
+    }
+
+    fun listChildNamesLower(
+        context: Context,
+        treeUri: Uri,
+        parentDocUri: Uri
+    ): Set<String> {
+        val names = mutableSetOf<String>()
+        val parentDocId = DocumentsContract.getDocumentId(parentDocUri)
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        runCatching {
+            context.contentResolver.query(
+                childrenUri,
+                arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                val nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                while (cursor.moveToNext()) {
+                    val display = cursor.getString(nameCol)?.trim()
+                    if (!display.isNullOrBlank()) names.add(display.lowercase())
+                }
+            }
+        }
+        return names
+    }
+
+    fun makeUniqueCopyFilenameInDirectory(
+        context: Context,
+        treeUri: Uri,
+        parentDocUri: Uri,
+        desiredName: String
+    ): String {
+        val existing = listChildNamesLower(context, treeUri, parentDocUri)
+        if (desiredName.lowercase() !in existing) return desiredName
+        val hasExt = desiredName.contains('.') && !desiredName.startsWith('.')
+        val stem = if (hasExt) desiredName.substringBeforeLast('.') else desiredName
+        val dotExt = if (hasExt) "." + desiredName.substringAfterLast('.') else ""
+        var counter = 1
+        while (true) {
+            val candidate = "$stem ($counter)$dotExt"
+            if (candidate.lowercase() !in existing) return candidate
+            counter++
+        }
+    }
+
+    fun openOverwriteOutputStream(
+        context: Context,
+        treeUri: Uri,
+        parentDocUri: Uri,
+        existingUri: Uri,
+        filename: String,
+        mimeType: String = "application/octet-stream"
+    ): java.io.OutputStream {
+        // Prefer truncating existing document; if provider disallows "wt", delete & recreate cleanly
+        runCatching {
+            context.contentResolver.openOutputStream(existingUri, "wt")
+        }.getOrNull()?.let { return it }
+
+        deleteDocumentSilently(context, existingUri)
+        val recreated = createFileInDirectory(context, parentDocUri, filename, mimeType)
+        return context.contentResolver.openOutputStream(recreated, "wt")
+            ?: context.contentResolver.openOutputStream(recreated, "w")
+            ?: throw IOException("Unable to overwrite destination file: $filename")
     }
 
     fun resolveDisplayName(context: Context, uri: Uri): String? = queryDisplayName(context, uri)

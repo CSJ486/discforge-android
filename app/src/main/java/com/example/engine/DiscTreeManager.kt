@@ -47,7 +47,9 @@ object DiscTreeManager {
     fun addEntriesToFolder(
         root: DiscFolder,
         targetFolderId: String,
-        newEntries: List<DiscEntry>
+        newEntries: List<DiscEntry>,
+        conflictAction: FileConflictAction = FileConflictAction.OVERWRITE,
+        perEntryActions: Map<String, FileConflictAction> = emptyMap()
     ): DiscFolder {
         if (root.id == targetFolderId) {
             val updated = newEntries.map { entry ->
@@ -56,13 +58,67 @@ object DiscTreeManager {
                     is DiscFolder -> entry.copy(parentId = targetFolderId)
                 }
             }
-            return root.copy(children = mergeAvoidingDuplicateNames(root.children, updated))
+            return root.copy(
+                children = mergeWithConflictResolution(
+                    existing = root.children,
+                    incoming = updated,
+                    defaultAction = conflictAction,
+                    perEntryActions = perEntryActions
+                )
+            )
         }
         return root.copy(
             children = root.children.map { child ->
-                if (child is DiscFolder) addEntriesToFolder(child, targetFolderId, newEntries) else child
+                if (child is DiscFolder) {
+                    addEntriesToFolder(child, targetFolderId, newEntries, conflictAction, perEntryActions)
+                } else child
             }
         )
+    }
+
+    fun findConflictingNames(
+        root: DiscFolder,
+        targetFolderId: String,
+        incoming: List<DiscEntry>
+    ): List<String> {
+        val folder = findFolder(root, targetFolderId) ?: return emptyList()
+        val seenNames = folder.children.map { it.name.lowercase() }.toMutableSet()
+        val conflicts = mutableListOf<String>()
+        for (item in incoming) {
+            val key = item.name.lowercase()
+            if (!seenNames.add(key)) {
+                conflicts.add(item.name)
+            }
+        }
+        return conflicts
+    }
+
+    fun findEntryInFolderByName(root: DiscFolder, folderId: String, name: String): DiscEntry? {
+        val folder = findFolder(root, folderId) ?: return null
+        return folder.children.firstOrNull { it.name.equals(name, ignoreCase = true) }
+    }
+
+    fun makeUniqueCopyName(
+        existingNamesLower: Set<String>,
+        desiredName: String,
+        isDirectory: Boolean
+    ): String {
+        if (desiredName.lowercase() !in existingNamesLower) return desiredName
+        val stem: String
+        val dotExt: String
+        if (!isDirectory && desiredName.contains('.') && !desiredName.startsWith('.')) {
+            stem = desiredName.substringBeforeLast('.')
+            dotExt = "." + desiredName.substringAfterLast('.')
+        } else {
+            stem = desiredName
+            dotExt = ""
+        }
+        var counter = 1
+        while (true) {
+            val candidate = "$stem ($counter)$dotExt"
+            if (candidate.lowercase() !in existingNamesLower) return candidate
+            counter++
+        }
     }
 
     fun createSubfolder(root: DiscFolder, parentId: String, name: String): DiscFolder {
@@ -197,12 +253,41 @@ object DiscTreeManager {
         return folder.children.filterIsInstance<DiscFolder>().any { isDescendant(it, candidateId) }
     }
 
-    private fun mergeAvoidingDuplicateNames(existing: List<DiscEntry>, incoming: List<DiscEntry>): List<DiscEntry> {
+    private fun mergeWithConflictResolution(
+        existing: List<DiscEntry>,
+        incoming: List<DiscEntry>,
+        defaultAction: FileConflictAction,
+        perEntryActions: Map<String, FileConflictAction>
+    ): List<DiscEntry> {
         val result = existing.toMutableList()
         for (item in incoming) {
-            val idx = result.indexOfFirst { it.name.equals(item.name, ignoreCase = true) && it::class == item::class }
+            val idx = result.indexOfFirst { it.name.equals(item.name, ignoreCase = true) }
             if (idx >= 0) {
-                result[idx] = item
+                val action = perEntryActions[item.name] ?: perEntryActions[item.name.lowercase()] ?: defaultAction
+                when (action) {
+                    FileConflictAction.OVERWRITE -> {
+                        result[idx] = item
+                    }
+                    FileConflictAction.COPY -> {
+                        val existingNames = result.map { it.name.lowercase() }.toSet()
+                        val uniqueName = makeUniqueCopyName(
+                            existingNamesLower = existingNames,
+                            desiredName = item.name,
+                            isDirectory = item is DiscFolder
+                        )
+                        val renamed = when (item) {
+                            is DiscFile -> item.copy(
+                                name = uniqueName,
+                                extension = uniqueName.substringAfterLast('.', "").uppercase()
+                            )
+                            is DiscFolder -> item.copy(name = uniqueName)
+                        }
+                        result.add(renamed)
+                    }
+                    FileConflictAction.CANCEL -> {
+                        // Keep existing entry unchanged
+                    }
+                }
             } else {
                 result.add(item)
             }

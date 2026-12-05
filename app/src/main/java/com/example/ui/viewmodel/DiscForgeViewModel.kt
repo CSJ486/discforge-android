@@ -19,7 +19,10 @@ import java.util.UUID
 import android.content.Intent
 import com.example.service.DiscNotificationHelper
 import com.example.service.DiscProcessingService
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 private const val TAG = "DiscForgeViewModel"
@@ -169,6 +172,42 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _processingMessage = MutableStateFlow<String?>(null)
     val processingMessage: StateFlow<String?> = _processingMessage.asStateFlow()
+
+    private val _fileConflictPrompt = MutableStateFlow<FileConflictPrompt?>(null)
+    val fileConflictPrompt: StateFlow<FileConflictPrompt?> = _fileConflictPrompt.asStateFlow()
+    private val conflictPromptMutex = Mutex()
+    private var activeConflictDeferred: CompletableDeferred<FileConflictDecision>? = null
+
+    private suspend fun requestConflictDecision(
+        filename: String,
+        targetLocation: String,
+        detailMessage: String,
+        remainingConflictCount: Int = 0
+    ): FileConflictDecision = conflictPromptMutex.withLock {
+        val deferred = CompletableDeferred<FileConflictDecision>()
+        activeConflictDeferred = deferred
+        _fileConflictPrompt.value = FileConflictPrompt(
+            id = UUID.randomUUID().toString(),
+            filename = filename,
+            targetLocation = targetLocation,
+            detailMessage = detailMessage,
+            remainingConflictCount = remainingConflictCount
+        )
+        return try {
+            deferred.await()
+        } finally {
+            if (activeConflictDeferred === deferred) {
+                activeConflictDeferred = null
+                _fileConflictPrompt.value = null
+            }
+        }
+    }
+
+    fun resolveFileConflict(action: FileConflictAction, applyToAll: Boolean = false) {
+        activeConflictDeferred?.complete(FileConflictDecision(action, applyToAll))
+        activeConflictDeferred = null
+        _fileConflictPrompt.value = null
+    }
 
     // Explorer CUE / BIN state
     private var pendingCueText: String? = null
@@ -777,12 +816,47 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                         SafDocumentHelper.resolveDocumentFile(appContext, uri, targetId)
                     }
                 }
+                val currentRoot = _projectState.value.rootFolder
+                val conflicts = DiscTreeManager.findConflictingNames(currentRoot, targetId, files)
+                val perEntryActions = mutableMapOf<String, FileConflictAction>()
+                var batchAction: FileConflictAction? = null
+
+                for ((idx, conflictName) in conflicts.withIndex()) {
+                    val chosen = batchAction ?: run {
+                        val decision = requestConflictDecision(
+                            filename = conflictName,
+                            targetLocation = DiscTreeManager.findFolder(currentRoot, targetId)?.name ?: "ROOT",
+                            detailMessage = "\"$conflictName\" already exists in this CD folder. Choose Overwrite, Copy, or Cancel.",
+                            remainingConflictCount = (conflicts.size - idx - 1).coerceAtLeast(0)
+                        )
+                        if (decision.applyToAll) batchAction = decision.action
+                        decision.action
+                    }
+                    perEntryActions[conflictName.lowercase()] = chosen
+                }
+
+                val addedCount = files.count {
+                    val key = it.name.lowercase()
+                    val act = perEntryActions[key]
+                    act == null || act != FileConflictAction.CANCEL
+                }
+
                 _projectState.update { state ->
-                    var newRoot = DiscTreeManager.addEntriesToFolder(state.rootFolder, targetId, files)
+                    var newRoot = DiscTreeManager.addEntriesToFolder(
+                        root = state.rootFolder,
+                        targetFolderId = targetId,
+                        newEntries = files,
+                        perEntryActions = perEntryActions
+                    )
                     if (state.activeTemplate?.id == DiscTemplateId.VCD_2_0) {
                         newRoot = VcdAuthoringEngine.regenerateVcdControlFiles(newRoot, state.metadata.volumeLabel)
                     }
-                    state.withSyncedCue(newRoot, "Added ${files.size} file(s)")
+                    val banner = when {
+                        conflicts.isEmpty() -> "Added ${files.size} file(s)"
+                        addedCount == 0 -> "Cancelled adding conflicting file(s)"
+                        else -> "Processed ${files.size} file(s) ($addedCount applied)"
+                    }
+                    state.withSyncedCue(newRoot, banner)
                 }
             } finally {
                 _processingMessage.value = null
@@ -793,26 +867,82 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
     fun importFolderFromTreeUri(treeUri: Uri) {
         viewModelScope.launch {
             val targetId = _projectState.value.currentFolderId
+            _processingMessage.value = "Processing..... Reading folder contents..."
             try {
                 val imported = SafDocumentHelper.importDocumentTree(appContext, treeUri, targetId)
+                val currentRoot = _projectState.value.rootFolder
+                val existing = DiscTreeManager.findEntryInFolderByName(currentRoot, targetId, imported.name)
+                val action = if (existing != null) {
+                    requestConflictDecision(
+                        filename = imported.name,
+                        targetLocation = DiscTreeManager.findFolder(currentRoot, targetId)?.name ?: "ROOT",
+                        detailMessage = "Folder \"${imported.name}\" already exists in this CD directory. Choose Overwrite, Copy, or Cancel."
+                    ).action
+                } else FileConflictAction.OVERWRITE
+
+                if (action == FileConflictAction.CANCEL) {
+                    _projectState.update { it.copy(statusBanner = "Cancelled importing folder '${imported.name}'") }
+                    return@launch
+                }
+
                 _projectState.update { state ->
-                    var newRoot = DiscTreeManager.addEntriesToFolder(state.rootFolder, targetId, listOf(imported))
+                    var newRoot = DiscTreeManager.addEntriesToFolder(
+                        root = state.rootFolder,
+                        targetFolderId = targetId,
+                        newEntries = listOf(imported),
+                        conflictAction = action
+                    )
                     if (state.activeTemplate?.id == DiscTemplateId.VCD_2_0) {
                         newRoot = VcdAuthoringEngine.regenerateVcdControlFiles(newRoot, state.metadata.volumeLabel)
                     }
-                    state.copy(rootFolder = newRoot, statusBanner = "Imported folder '${imported.name}'")
+                    val msg = if (action == FileConflictAction.COPY && existing != null) {
+                        "Copied folder '${imported.name}'"
+                    } else {
+                        "Imported folder '${imported.name}'"
+                    }
+                    state.copy(rootFolder = newRoot, statusBanner = msg)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Folder import failed", e)
                 _projectState.update { it.copy(statusBanner = "Folder import failed: ${e.localizedMessage}") }
+            } finally {
+                _processingMessage.value = null
             }
         }
     }
 
     fun createNewFolder(name: String) {
-        _projectState.update { state ->
-            val newRoot = DiscTreeManager.createSubfolder(state.rootFolder, state.currentFolderId, name)
-            state.copy(rootFolder = newRoot)
+        val cleanName = name.trim().ifEmpty { "New Folder" }
+        val state = _projectState.value
+        val existing = DiscTreeManager.findEntryInFolderByName(state.rootFolder, state.currentFolderId, cleanName)
+        if (existing == null) {
+            _projectState.update { s ->
+                val newRoot = DiscTreeManager.createSubfolder(s.rootFolder, s.currentFolderId, cleanName)
+                s.copy(rootFolder = newRoot)
+            }
+            return
+        }
+        viewModelScope.launch {
+            val action = requestConflictDecision(
+                filename = cleanName,
+                targetLocation = DiscTreeManager.findFolder(state.rootFolder, state.currentFolderId)?.name ?: "ROOT",
+                detailMessage = "\"$cleanName\" already exists in this folder. Choose Overwrite, Copy, or Cancel."
+            ).action
+            if (action == FileConflictAction.CANCEL) return@launch
+            _projectState.update { s ->
+                val newFolder = DiscFolder(
+                    id = "dir_${UUID.randomUUID()}",
+                    name = cleanName,
+                    parentId = s.currentFolderId
+                )
+                val newRoot = DiscTreeManager.addEntriesToFolder(
+                    root = s.rootFolder,
+                    targetFolderId = s.currentFolderId,
+                    newEntries = listOf(newFolder),
+                    conflictAction = action
+                )
+                s.copy(rootFolder = newRoot)
+            }
         }
     }
 
@@ -827,22 +957,90 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun renameEntry(entryId: String, newName: String) {
-        _projectState.update { state ->
-            var newRoot = DiscTreeManager.renameEntry(state.rootFolder, entryId, newName)
-            if (state.activeTemplate?.id == DiscTemplateId.VCD_2_0) {
-                newRoot = VcdAuthoringEngine.regenerateVcdControlFiles(newRoot, state.metadata.volumeLabel)
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        val state = _projectState.value
+        val conflict = DiscTreeManager.findEntryInFolderByName(state.rootFolder, state.currentFolderId, clean)
+            ?.takeIf { it.id != entryId }
+        if (conflict == null) {
+            _projectState.update { s ->
+                var newRoot = DiscTreeManager.renameEntry(s.rootFolder, entryId, clean)
+                if (s.activeTemplate?.id == DiscTemplateId.VCD_2_0) {
+                    newRoot = VcdAuthoringEngine.regenerateVcdControlFiles(newRoot, s.metadata.volumeLabel)
+                }
+                s.withSyncedCue(newRoot)
             }
-            state.withSyncedCue(newRoot)
+            return
+        }
+        viewModelScope.launch {
+            val action = requestConflictDecision(
+                filename = clean,
+                targetLocation = DiscTreeManager.findFolder(state.rootFolder, state.currentFolderId)?.name ?: "ROOT",
+                detailMessage = "\"$clean\" already exists in this folder. Choose Overwrite, Copy, or Cancel."
+            ).action
+            if (action == FileConflictAction.CANCEL) return@launch
+            _projectState.update { s ->
+                var workingRoot = s.rootFolder
+                val finalName = when (action) {
+                    FileConflictAction.OVERWRITE -> {
+                        workingRoot = DiscTreeManager.removeEntry(workingRoot, conflict.id)
+                        clean
+                    }
+                    FileConflictAction.COPY -> {
+                        val folder = DiscTreeManager.findFolder(workingRoot, s.currentFolderId)
+                        val names = folder?.children?.map { it.name.lowercase() }?.toSet().orEmpty()
+                        val targetEntry = folder?.children?.firstOrNull { it.id == entryId }
+                        DiscTreeManager.makeUniqueCopyName(names, clean, targetEntry is DiscFolder)
+                    }
+                    FileConflictAction.CANCEL -> return@update s
+                }
+                workingRoot = DiscTreeManager.renameEntry(workingRoot, entryId, finalName)
+                if (s.activeTemplate?.id == DiscTemplateId.VCD_2_0) {
+                    workingRoot = VcdAuthoringEngine.regenerateVcdControlFiles(workingRoot, s.metadata.volumeLabel)
+                }
+                s.withSyncedCue(workingRoot)
+            }
         }
     }
 
     fun moveEntry(entryId: String, destinationFolderId: String) {
-        _projectState.update { state ->
-            var newRoot = DiscTreeManager.moveEntry(state.rootFolder, entryId, destinationFolderId)
-            if (state.activeTemplate?.id == DiscTemplateId.VCD_2_0) {
-                newRoot = VcdAuthoringEngine.regenerateVcdControlFiles(newRoot, state.metadata.volumeLabel)
+        val state = _projectState.value
+        val sourceFolder = DiscTreeManager.findFolder(state.rootFolder, state.currentFolderId)
+        val entry = sourceFolder?.children?.firstOrNull { it.id == entryId }
+        val existingInDest = entry?.let {
+            DiscTreeManager.findEntryInFolderByName(state.rootFolder, destinationFolderId, it.name)
+                ?.takeIf { found -> found.id != entryId }
+        }
+        if (existingInDest == null) {
+            _projectState.update { s ->
+                var newRoot = DiscTreeManager.moveEntry(s.rootFolder, entryId, destinationFolderId)
+                if (s.activeTemplate?.id == DiscTemplateId.VCD_2_0) {
+                    newRoot = VcdAuthoringEngine.regenerateVcdControlFiles(newRoot, s.metadata.volumeLabel)
+                }
+                s.withSyncedCue(newRoot)
             }
-            state.withSyncedCue(newRoot)
+            return
+        }
+        viewModelScope.launch {
+            val action = requestConflictDecision(
+                filename = entry.name,
+                targetLocation = DiscTreeManager.findFolder(state.rootFolder, destinationFolderId)?.name ?: "ROOT",
+                detailMessage = "\"${entry.name}\" already exists in destination folder. Choose Overwrite, Copy, or Cancel."
+            ).action
+            if (action == FileConflictAction.CANCEL) return@launch
+            _projectState.update { s ->
+                val withoutEntry = DiscTreeManager.removeEntry(s.rootFolder, entryId)
+                var newRoot = DiscTreeManager.addEntriesToFolder(
+                    root = withoutEntry,
+                    targetFolderId = destinationFolderId,
+                    newEntries = listOf(entry),
+                    conflictAction = action
+                )
+                if (s.activeTemplate?.id == DiscTemplateId.VCD_2_0) {
+                    newRoot = VcdAuthoringEngine.regenerateVcdControlFiles(newRoot, s.metadata.volumeLabel)
+                }
+                s.withSyncedCue(newRoot)
+            }
         }
     }
 
@@ -1494,12 +1692,18 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 val dirs = targetEntries.filter { it.isDirectory }
                 val files = targetEntries.filter { !it.isDirectory }
 
-                for (dir in dirs) {
-                    val rel = if (folderPrefix != null) dir.path.removePrefix(folderPrefix).trim('/') else dir.path.trim('/')
-                    if (rel.isNotEmpty()) {
-                        SafDocumentHelper.ensureSubfolderInTree(appContext, treeUri, rel)
+                withContext(Dispatchers.IO) {
+                    for (dir in dirs) {
+                        val rel = if (folderPrefix != null) dir.path.removePrefix(folderPrefix).trim('/') else dir.path.trim('/')
+                        if (rel.isNotEmpty()) {
+                            SafDocumentHelper.ensureSubfolderInTree(appContext, treeUri, rel)
+                        }
                     }
                 }
+
+                var batchAction: FileConflictAction? = null
+                var extractedCount = 0
+                var cancelledFile: String? = null
 
                 for ((index, file) in files.withIndex()) {
                     val relPath = if (folderPrefix != null) {
@@ -1508,8 +1712,30 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                         file.path.trim('/')
                     }
                     val parentRel = relPath.substringBeforeLast('/', "")
-                    val parentDirUri = SafDocumentHelper.ensureSubfolderInTree(appContext, treeUri, parentRel)
-                    val outUri = SafDocumentHelper.createFileInDirectory(appContext, parentDirUri, file.name)
+                    val parentDirUri = withContext(Dispatchers.IO) {
+                        SafDocumentHelper.ensureSubfolderInTree(appContext, treeUri, parentRel)
+                    }
+                    val existingUri = withContext(Dispatchers.IO) {
+                        SafDocumentHelper.findChildDocument(appContext, treeUri, parentDirUri, file.name)
+                    }
+                    val chosenAction = if (existingUri != null) {
+                        batchAction ?: run {
+                            val decision = requestConflictDecision(
+                                filename = file.name,
+                                targetLocation = parentRel.ifBlank { "Selected Folder" },
+                                detailMessage = "\"${file.name}\" already exists in the destination folder. Choose Overwrite, Copy, or Cancel.",
+                                remainingConflictCount = (files.size - index - 1).coerceAtLeast(0)
+                            )
+                            if (decision.applyToAll) batchAction = decision.action
+                            decision.action
+                        }
+                    } else null
+
+                    if (chosenAction == FileConflictAction.CANCEL) {
+                        cancelledFile = file.name
+                        break
+                    }
+
                     val opMsg = "Extracting (${index + 1}/${files.size}): ${file.name}"
                     _extractionProgress.value = opMsg
                     updateBackgroundTaskProgress(
@@ -1517,18 +1743,61 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                         detail = opMsg,
                         progressFloat = (index.toFloat() / files.size.coerceAtLeast(1))
                     )
-                    appContext.contentResolver.openOutputStream(outUri, "wt")?.use { out ->
+
+                    val outStream = withContext(Dispatchers.IO) {
+                        when {
+                            existingUri != null && chosenAction == FileConflictAction.OVERWRITE -> {
+                                SafDocumentHelper.openOverwriteOutputStream(
+                                    context = appContext,
+                                    treeUri = treeUri,
+                                    parentDocUri = parentDirUri,
+                                    existingUri = existingUri,
+                                    filename = file.name
+                                )
+                            }
+                            existingUri != null && chosenAction == FileConflictAction.COPY -> {
+                                val copyName = SafDocumentHelper.makeUniqueCopyFilenameInDirectory(
+                                    context = appContext,
+                                    treeUri = treeUri,
+                                    parentDocUri = parentDirUri,
+                                    desiredName = file.name
+                                )
+                                val outUri = SafDocumentHelper.createFileInDirectory(appContext, parentDirUri, copyName)
+                                appContext.contentResolver.openOutputStream(outUri, "wt")
+                                    ?: throw IllegalStateException("Cannot open destination URI for $copyName")
+                            }
+                            else -> {
+                                val outUri = SafDocumentHelper.createFileInDirectory(appContext, parentDirUri, file.name)
+                                appContext.contentResolver.openOutputStream(outUri, "wt")
+                                    ?: throw IllegalStateException("Cannot open destination URI for ${file.name}")
+                            }
+                        }
+                    }
+                    outStream.use { out ->
                         imageReader.extractEntryToStream(source, file, out)
                     }
+                    extractedCount++
                 }
-                val doneMsg = "Extracted ${files.size} file(s) successfully"
-                _extractionProgress.value = doneMsg
-                finishBackgroundTask(
-                    taskId = taskId,
-                    title = "Extraction Completed",
-                    message = doneMsg,
-                    isSuccess = true
-                )
+
+                if (cancelledFile != null) {
+                    val cancelMsg = "Extraction cancelled: '$cancelledFile' already exists ($extractedCount/${files.size} written)"
+                    _extractionProgress.value = cancelMsg
+                    finishBackgroundTask(
+                        taskId = taskId,
+                        title = "Extraction Cancelled",
+                        message = cancelMsg,
+                        isSuccess = false
+                    )
+                } else {
+                    val doneMsg = "Extracted $extractedCount file(s) successfully"
+                    _extractionProgress.value = doneMsg
+                    finishBackgroundTask(
+                        taskId = taskId,
+                        title = "Extraction Completed",
+                        message = doneMsg,
+                        isSuccess = true
+                    )
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "Batch extraction failed", e)
                 val err = e.localizedMessage ?: "Extraction error"
@@ -1758,36 +2027,99 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 message = "Output format: ${format.label}"
             )
             try {
-                withContext(Dispatchers.IO) {
-                    val albumTitle = inspected.volumeLabel
-                    val rootDirUri = SafDocumentHelper.ensureSubfolderInTree(appContext, treeUri, "")
-                    imageReader.openSafUri(appContext, Uri.parse(tracks.first().binUriString)).use { binSource ->
-                        tracks.forEachIndexed { idx, track ->
-                            val stepMsg = "Ripping (%d/%d): %s.%s".format(
-                                idx + 1,
-                                tracks.size,
-                                track.title,
-                                format.extension
-                            )
-                            _extractionProgress.value = stepMsg
-                            updateBackgroundTaskProgress(
-                                taskId = taskId,
-                                detail = stepMsg,
-                                progressFloat = idx.toFloat() / tracks.size.coerceAtLeast(1)
-                            )
-                            val cleanTitle = track.title.replace(Regex("[/\\\\:*?\"<>|]"), "_").ifBlank {
-                                "Track_%02d".format(track.trackNumber)
+                val albumTitle = inspected.volumeLabel
+                val rootDirUri = withContext(Dispatchers.IO) {
+                    SafDocumentHelper.ensureSubfolderInTree(appContext, treeUri, "")
+                }
+                var batchAction: FileConflictAction? = null
+                var rippedCount = 0
+                var cancelledTrack: String? = null
+
+                val binSource = withContext(Dispatchers.IO) {
+                    imageReader.openSafUri(appContext, Uri.parse(tracks.first().binUriString))
+                }
+                binSource.use { src ->
+                    for ((idx, track) in tracks.withIndex()) {
+                        val cleanTitle = track.title.replace(Regex("[/\\\\:*?\"<>|]"), "_").ifBlank {
+                            "Track_%02d".format(track.trackNumber)
+                        }
+                        val outName = "%02d - %s.%s".format(track.trackNumber, cleanTitle, format.extension)
+                        val existingUri = withContext(Dispatchers.IO) {
+                            SafDocumentHelper.findChildDocument(appContext, treeUri, rootDirUri, outName)
+                        }
+                        val chosenAction = if (existingUri != null) {
+                            batchAction ?: run {
+                                val decision = requestConflictDecision(
+                                    filename = outName,
+                                    targetLocation = "Selected Folder",
+                                    detailMessage = "\"$outName\" already exists in the destination folder. Choose Overwrite, Copy, or Cancel.",
+                                    remainingConflictCount = (tracks.size - idx - 1).coerceAtLeast(0)
+                                )
+                                if (decision.applyToAll) batchAction = decision.action
+                                decision.action
                             }
-                            val outName = "%02d - %s.%s".format(track.trackNumber, cleanTitle, format.extension)
-                            val fileUri = SafDocumentHelper.createFileInDirectory(
-                                appContext,
-                                rootDirUri,
-                                outName,
-                                format.mimeType
-                            )
-                            appContext.contentResolver.openOutputStream(fileUri, "wt")?.use { out ->
+                        } else null
+
+                        if (chosenAction == FileConflictAction.CANCEL) {
+                            cancelledTrack = outName
+                            break
+                        }
+
+                        val stepMsg = "Ripping (%d/%d): %s.%s".format(
+                            idx + 1,
+                            tracks.size,
+                            track.title,
+                            format.extension
+                        )
+                        _extractionProgress.value = stepMsg
+                        updateBackgroundTaskProgress(
+                            taskId = taskId,
+                            detail = stepMsg,
+                            progressFloat = idx.toFloat() / tracks.size.coerceAtLeast(1)
+                        )
+
+                        withContext(Dispatchers.IO) {
+                            val outStream = when {
+                                existingUri != null && chosenAction == FileConflictAction.OVERWRITE -> {
+                                    SafDocumentHelper.openOverwriteOutputStream(
+                                        context = appContext,
+                                        treeUri = treeUri,
+                                        parentDocUri = rootDirUri,
+                                        existingUri = existingUri,
+                                        filename = outName,
+                                        mimeType = format.mimeType
+                                    )
+                                }
+                                existingUri != null && chosenAction == FileConflictAction.COPY -> {
+                                    val copyName = SafDocumentHelper.makeUniqueCopyFilenameInDirectory(
+                                        context = appContext,
+                                        treeUri = treeUri,
+                                        parentDocUri = rootDirUri,
+                                        desiredName = outName
+                                    )
+                                    val fileUri = SafDocumentHelper.createFileInDirectory(
+                                        appContext,
+                                        rootDirUri,
+                                        copyName,
+                                        format.mimeType
+                                    )
+                                    appContext.contentResolver.openOutputStream(fileUri, "wt")
+                                        ?: throw IllegalStateException("Cannot open output stream for $copyName")
+                                }
+                                else -> {
+                                    val fileUri = SafDocumentHelper.createFileInDirectory(
+                                        appContext,
+                                        rootDirUri,
+                                        outName,
+                                        format.mimeType
+                                    )
+                                    appContext.contentResolver.openOutputStream(fileUri, "wt")
+                                        ?: throw IllegalStateException("Cannot open output stream for $outName")
+                                }
+                            }
+                            outStream.use { out ->
                                 AudioRipperEncoder.ripTrackToStream(
-                                    sectorSource = binSource,
+                                    sectorSource = src,
                                     track = track,
                                     format = format,
                                     albumTitle = albumTitle,
@@ -1795,16 +2127,28 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                                 )
                             }
                         }
+                        rippedCount++
                     }
                 }
-                val doneMsg = "Ripped ${tracks.size} Audio CD track(s) as ${format.extension.uppercase()}"
-                _extractionProgress.value = doneMsg
-                finishBackgroundTask(
-                    taskId = taskId,
-                    title = "Audio CD Rip Completed",
-                    message = doneMsg,
-                    isSuccess = true
-                )
+                if (cancelledTrack != null) {
+                    val cancelMsg = "Audio rip cancelled: '$cancelledTrack' already exists ($rippedCount/${tracks.size} ripped)"
+                    _extractionProgress.value = cancelMsg
+                    finishBackgroundTask(
+                        taskId = taskId,
+                        title = "Audio CD Rip Cancelled",
+                        message = cancelMsg,
+                        isSuccess = false
+                    )
+                } else {
+                    val doneMsg = "Ripped $rippedCount Audio CD track(s) as ${format.extension.uppercase()}"
+                    _extractionProgress.value = doneMsg
+                    finishBackgroundTask(
+                        taskId = taskId,
+                        title = "Audio CD Rip Completed",
+                        message = doneMsg,
+                        isSuccess = true
+                    )
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "Batch rip failed", e)
                 val err = e.localizedMessage ?: "Batch rip error"
@@ -1826,14 +2170,54 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
     fun addFloppyFiles(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
-            val added = withContext(Dispatchers.IO) {
+            val incoming = withContext(Dispatchers.IO) {
                 uris.map { uri ->
                     val doc = SafDocumentHelper.resolveDocumentFile(appContext, uri, "floppy")
                     FloppyInputFile(name = doc.name, source = doc.source)
                 }
             }
-            _floppyFiles.update { it + added }
-            _floppyStatus.value = "Added ${added.size} file(s) to floppy payload"
+            val currentList = _floppyFiles.value.toMutableList()
+            val existingNamesLower = currentList.map { it.name.lowercase() }.toMutableSet()
+            var batchAction: FileConflictAction? = null
+            var applied = 0
+
+            for ((idx, file) in incoming.withIndex()) {
+                val lower = file.name.lowercase()
+                if (lower in existingNamesLower) {
+                    val action = batchAction ?: run {
+                        val decision = requestConflictDecision(
+                            filename = file.name,
+                            targetLocation = "Floppy Image Payload",
+                            detailMessage = "\"${file.name}\" already exists in the floppy payload. Choose Overwrite, Copy, or Cancel.",
+                            remainingConflictCount = (incoming.size - idx - 1).coerceAtLeast(0)
+                        )
+                        if (decision.applyToAll) batchAction = decision.action
+                        decision.action
+                    }
+                    when (action) {
+                        FileConflictAction.OVERWRITE -> {
+                            val replaceIdx = currentList.indexOfFirst { it.name.equals(file.name, ignoreCase = true) }
+                            if (replaceIdx >= 0) currentList[replaceIdx] = file
+                            applied++
+                        }
+                        FileConflictAction.COPY -> {
+                            val unique = DiscTreeManager.makeUniqueCopyName(existingNamesLower, file.name, isDirectory = false)
+                            existingNamesLower.add(unique.lowercase())
+                            currentList.add(file.copy(name = unique))
+                            applied++
+                        }
+                        FileConflictAction.CANCEL -> {
+                            // Keep existing
+                        }
+                    }
+                } else {
+                    existingNamesLower.add(lower)
+                    currentList.add(file)
+                    applied++
+                }
+            }
+            _floppyFiles.value = currentList
+            _floppyStatus.value = "Processed ${incoming.size} file(s) ($applied added/updated)"
         }
     }
 
