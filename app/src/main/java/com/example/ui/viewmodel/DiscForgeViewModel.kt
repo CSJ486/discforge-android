@@ -878,17 +878,19 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             _processingMessage.value = "Processing..... Reading .CUE file..."
             try {
-                val cueContent = withContext(Dispatchers.IO) {
-                    appContext.contentResolver.openInputStream(uri)?.use { ins ->
+                val (cueName, cueContent) = withContext(Dispatchers.IO) {
+                    val name = SafDocumentHelper.resolveDisplayName(appContext, uri) ?: "disc_sheet.cue"
+                    val text = appContext.contentResolver.openInputStream(uri)?.use { ins ->
                         ins.bufferedReader().readText()
                     } ?: throw IllegalStateException("Cannot open .CUE file")
+                    name to text
                 }
                 _projectState.update {
                     it.copy(
                         cueSheetText = cueContent,
                         cueManuallyEdited = true,
                         fsConfig = it.fsConfig.copy(outputFormat = OutputImageFormat.BIN_CUE),
-                        statusBanner = "Loaded .CUE sheet (${cueContent.lines().size} lines)"
+                        statusBanner = "Loaded '$cueName' (${cueContent.lines().size} lines)"
                     )
                 }
             } catch (e: Exception) {
@@ -1147,15 +1149,23 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                         Intent.FLAG_GRANT_READ_URI_PERMISSION
                     )
                 }
-                activeSectorSource?.close()
-                val name = withContext(Dispatchers.IO) {
-                    SafDocumentHelper.resolveDocumentFile(appContext, uri, "root").name
+                val resolvedName = withContext(Dispatchers.IO) {
+                    SafDocumentHelper.resolveDisplayName(appContext, uri)
+                        ?: SafDocumentHelper.resolveDocumentFile(appContext, uri, "root").name
                 }
+                if (resolvedName.endsWith(".cue", ignoreCase = true)) {
+                    openCueSheetInternal(uri, resolvedName)
+                    return@launch
+                }
+
+                pendingCueText = null
+                pendingCueFilename = null
+                activeSectorSource?.close()
                 val source = withContext(Dispatchers.IO) {
                     imageReader.openSafUri(appContext, uri)
                 }
                 activeSectorSource = source
-                val result = imageReader.inspectImage(source, name, uri.toString())
+                val result = imageReader.inspectImage(source, resolvedName, uri.toString())
                 _inspectedImage.value = result
                 _explorerStatus.value = result.integrity.summary
             } catch (e: Exception) {
@@ -1539,6 +1549,8 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             _isInspecting.value = true
             _processingMessage.value = "Processing..... Parsing .CUE sheet..."
+            _explorerStatus.value = null
+            _checksumResult.value = null
             try {
                 runCatching {
                     appContext.contentResolver.takePersistableUriPermission(
@@ -1546,42 +1558,10 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                         Intent.FLAG_GRANT_READ_URI_PERMISSION
                     )
                 }
-                val (cueName, cueText) = withContext(Dispatchers.IO) {
-                    val name = SafDocumentHelper.resolveDisplayName(appContext, uri) ?: "audio_cd.cue"
-                    val text = appContext.contentResolver.openInputStream(uri)?.use { ins ->
-                        ins.bufferedReader().readText()
-                    } ?: throw IllegalStateException("Unable to read .CUE sheet")
-                    name to text
+                val resolvedName = withContext(Dispatchers.IO) {
+                    SafDocumentHelper.resolveDisplayName(appContext, uri) ?: "disc_sheet.cue"
                 }
-                pendingCueText = cueText
-                pendingCueFilename = cueName
-
-                val existingBin = _inspectedImage.value?.takeIf {
-                    it.uriString.isNotBlank() && (it.imageFormat.contains("BIN", true) || it.sectorSize == 2352)
-                }
-                val result = if (existingBin != null && activeSectorSource != null) {
-                    imageReader.inspectCueSheetWithBin(
-                        cueFilename = cueName,
-                        cueText = cueText,
-                        binSource = activeSectorSource,
-                        binFilename = existingBin.filename,
-                        binUriString = existingBin.uriString
-                    )
-                } else {
-                    imageReader.inspectCueSheetWithBin(
-                        cueFilename = cueName,
-                        cueText = cueText,
-                        binSource = null,
-                        binFilename = "",
-                        binUriString = ""
-                    )
-                }
-                _inspectedImage.value = result
-                _explorerStatus.value = if (existingBin != null) {
-                    "Loaded $cueName linked to ${existingBin.filename}"
-                } else {
-                    "Parsed $cueName (${result.audioTracks.size} track(s)). Tap 'Locate .BIN' to link audio sectors for ripping."
-                }
+                openCueSheetInternal(uri, resolvedName)
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to open .CUE in Explorer", e)
                 _explorerStatus.value = "Failed to open .CUE: ${e.localizedMessage}"
@@ -1592,10 +1572,62 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    private suspend fun openCueSheetInternal(uri: Uri, cueName: String) {
+        val cueText = withContext(Dispatchers.IO) {
+            appContext.contentResolver.openInputStream(uri)?.use { ins ->
+                ins.bufferedReader().readText()
+            } ?: throw IllegalStateException("Unable to read .CUE sheet")
+        }
+        val parsedHint = AudioCdEngine.parseCueSheet(cueText, 0L, "")
+        pendingCueText = cueText
+        pendingCueFilename = cueName
+
+        // Only reuse an already-opened raw .BIN if it was not paired with a different CUE and matches this CUE's BIN target
+        val currentInspected = _inspectedImage.value
+        val existingBin = currentInspected?.takeIf { cur ->
+            if (cur.uriString.isBlank()) return@takeIf false
+            val isBin = cur.imageFormat.contains("BIN", true) || cur.sectorSize == 2352
+            if (!isBin || cur.cueSheetSource != null) return@takeIf false
+            val targetBin = parsedHint.binFilename
+            if (targetBin.isNullOrBlank()) {
+                cur.filename.substringBeforeLast('.').equals(cueName.substringBeforeLast('.'), ignoreCase = true)
+            } else {
+                cur.filename.equals(targetBin, ignoreCase = true) ||
+                    cur.filename.substringBeforeLast('.').equals(targetBin.substringBeforeLast('.'), ignoreCase = true)
+            }
+        }
+
+        val result = if (existingBin != null && activeSectorSource != null) {
+            imageReader.inspectCueSheetWithBin(
+                cueFilename = cueName,
+                cueText = cueText,
+                binSource = activeSectorSource,
+                binFilename = existingBin.filename,
+                binUriString = existingBin.uriString
+            )
+        } else {
+            activeSectorSource?.close()
+            activeSectorSource = null
+            imageReader.inspectCueSheetWithBin(
+                cueFilename = cueName,
+                cueText = cueText,
+                binSource = null,
+                binFilename = parsedHint.binFilename.orEmpty(),
+                binUriString = ""
+            )
+        }
+        _inspectedImage.value = result
+        _explorerStatus.value = if (existingBin != null) {
+            "Loaded $cueName linked to ${existingBin.filename}"
+        } else {
+            "Parsed $cueName (${result.audioTracks.size} track(s)). Tap 'Locate .BIN' to link sectors for ripping."
+        }
+    }
+
     fun locateAudioBinForExplorer(binUri: Uri) {
         viewModelScope.launch {
             _isInspecting.value = true
-            _processingMessage.value = "Processing..... Linking Audio CD .BIN sectors..."
+            _processingMessage.value = "Processing..... Linking .BIN sectors..."
             try {
                 runCatching {
                     appContext.contentResolver.takePersistableUriPermission(
@@ -1605,15 +1637,18 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 activeSectorSource?.close()
                 val (binName, source) = withContext(Dispatchers.IO) {
-                    val name = SafDocumentHelper.resolveDisplayName(appContext, binUri) ?: "audio_cd.bin"
+                    val name = SafDocumentHelper.resolveDisplayName(appContext, binUri) ?: "disc_image.bin"
                     val src = imageReader.openSafUri(appContext, binUri)
                     name to src
                 }
                 activeSectorSource = source
                 val cueText = pendingCueText ?: _inspectedImage.value?.cueSheetSource
+                val cueName = pendingCueFilename
+                    ?: _inspectedImage.value?.filename?.takeIf { it.endsWith(".cue", ignoreCase = true) }
+                    ?: binName
                 val result = if (!cueText.isNullOrBlank()) {
                     imageReader.inspectCueSheetWithBin(
-                        cueFilename = pendingCueFilename ?: binName,
+                        cueFilename = cueName,
                         cueText = cueText,
                         binSource = source,
                         binFilename = binName,
@@ -1623,9 +1658,9 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                     imageReader.inspectImage(source, binName, binUri.toString())
                 }
                 _inspectedImage.value = result
-                _explorerStatus.value = "Linked $binName (${result.audioTracks.size} CD-DA track(s) ready to rip)"
+                _explorerStatus.value = "Linked $binName (${result.audioTracks.size} audio track(s) ready to rip)"
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to locate Audio .BIN", e)
+                Log.e(TAG, "Failed to locate .BIN", e)
                 _explorerStatus.value = "Failed to open .BIN: ${e.localizedMessage}"
             } finally {
                 _isInspecting.value = false

@@ -49,7 +49,7 @@ fun IsoExplorerScreen(
     onInspectPropertiesClick: () -> Unit,
     onDismissExtraction: () -> Unit
 ) {
-    var currentPath by remember(inspected?.uriString) { mutableStateOf("") }
+    var currentPath by remember(inspected?.uriString, inspected?.filename) { mutableStateOf("") }
     var searchQuery by remember { mutableStateOf("") }
     var selectedRipFormat by remember { mutableStateOf(AudioRipFormat.WAV) }
 
@@ -67,35 +67,102 @@ fun IsoExplorerScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("ISO / UDF Explorer", style = MaterialTheme.typography.headlineSmall)
-                Text(
-                    inspected?.filename ?: "Open an .iso or .bin disc image to browse & extract",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = onOpenCueSheetClick,
-                    modifier = Modifier.testTag("explorer_open_cue_button")
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val isWide = maxWidth >= 600.dp
+            if (isWide) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Open .CUE")
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "ISO / UDF Explorer",
+                            style = MaterialTheme.typography.headlineSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = inspected?.filename ?: "Open an .iso, .bin, or .cue disc image to browse & extract",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = onOpenCueSheetClick,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("explorer_open_cue_button")
+                        ) {
+                            Icon(Icons.Filled.QueueMusic, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Open .CUE", maxLines = 1)
+                        }
+                        Button(
+                            onClick = onOpenIsoClick,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("explorer_open_iso_button")
+                        ) {
+                            Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Open Image", maxLines = 1)
+                        }
+                    }
                 }
-                Button(
-                    onClick = onOpenIsoClick,
-                    modifier = Modifier.testTag("explorer_open_iso_button")
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Open Image")
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "ISO / UDF Explorer",
+                            style = MaterialTheme.typography.headlineSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = inspected?.filename ?: "Open an .iso, .bin, or .cue disc image to browse & extract",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onOpenCueSheetClick,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("explorer_open_cue_button")
+                        ) {
+                            Icon(Icons.Filled.QueueMusic, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Open .CUE", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Button(
+                            onClick = onOpenIsoClick,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("explorer_open_iso_button")
+                        ) {
+                            Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Open Image", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                 }
             }
         }
@@ -223,12 +290,22 @@ fun IsoExplorerScreen(
                                             Spacer(Modifier.width(6.dp))
                                             Text("Rip All (${selectedRipFormat.extension.uppercase()})")
                                         }
+                                        if (inspected.entries.isNotEmpty()) {
+                                            FilledTonalButton(
+                                                onClick = onExtractAllClick,
+                                                modifier = Modifier.testTag("extract_all_button")
+                                            ) {
+                                                Icon(Icons.Filled.Unarchive, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Extract Data")
+                                            }
+                                        }
                                     }
                                     OutlinedButton(
                                         onClick = onLocateAudioBinClick,
                                         modifier = Modifier.testTag("attach_cue_or_bin_button")
                                     ) {
-                                        Text("Switch .BIN")
+                                        Text(if (inspected.uriString.isBlank()) "Select .BIN" else "Switch .BIN")
                                     }
                                 } else {
                                     Button(
@@ -347,7 +424,8 @@ fun IsoExplorerScreen(
                             }
                         }
                     }
-                } else {
+                }
+                if (!inspected.isAudioCd || inspected.entries.isNotEmpty()) {
                     item(key = "explorer_search_bar") {
                         Row(
                             modifier = Modifier.fillMaxWidth(),

@@ -1286,7 +1286,55 @@ class DiscEngineFormatTests {
         assertTrue(cueOut.toString().contains("TRACK 01 AUDIO"))
         assertFalse(cueOut.toString().contains("MODE1"))
     }
+
+    @Test
+    fun `cue sheet inspection preserves original cue filename and parses mixed-mode data plus audio tracks`() = runBlocking {
+        val quakeCue = """
+            FILE "Quake 1.bin" BINARY
+              TRACK 01 MODE1/2352
+                INDEX 01 00:00:00
+              TRACK 02 AUDIO
+                PREGAP 00:02:00
+                INDEX 01 03:00:00
+              TRACK 03 AUDIO
+                INDEX 00 05:00:00
+                INDEX 01 05:02:00
+        """.trimIndent()
+
+        val reader = IsoImageReader()
+        val cueOnly = reader.inspectCueSheetWithBin(
+            cueFilename = "Quake 1.cue",
+            cueText = quakeCue,
+            binSource = null,
+            binFilename = "",
+            binUriString = ""
+        )
+        assertEquals("Quake 1.cue", cueOnly.filename)
+        assertEquals("Quake 1", cueOnly.volumeLabel)
+        assertTrue(cueOnly.isAudioCd)
+        assertEquals(2, cueOnly.audioTracks.size)
+        assertEquals(2, cueOnly.audioTracks[0].trackNumber)
+        assertEquals(3, cueOnly.audioTracks[1].trackNumber)
+        // Track 02 runs from 03:00:00 (13500) to Track 03 INDEX 00 at 05:00:00 (22500) = 9000 sectors (02:00:00)
+        assertEquals(9000L, cueOnly.audioTracks[0].sectorCount)
+        assertEquals("02:00:00", cueOnly.audioTracks[0].durationMsf)
+
+        // Linking an ISO+Audio BIN must still keep the original selected .cue filename
+        val binFile = File(tempFolder.root, "Quake 1.bin")
+        binFile.writeBytes(ByteArray(24_000 * 2352))
+        reader.openLocalFile(binFile).use { src ->
+            val linked = reader.inspectCueSheetWithBin(
+                cueFilename = "Quake 1.cue",
+                cueText = quakeCue,
+                binSource = src,
+                binFilename = "Quake 1.bin",
+                binUriString = binFile.toURI().toString()
+            )
+            assertEquals("Quake 1.cue", linked.filename)
+            assertEquals(2, linked.audioTracks.size)
+            assertEquals(9000L, linked.audioTracks[0].sectorCount)
+            // Track 03 runs from 05:02:00 (22650) to end (24000) = 1350 sectors
+            assertEquals(1350L, linked.audioTracks[1].sectorCount)
+        }
+    }
 }
-
-
-

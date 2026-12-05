@@ -31,24 +31,27 @@ object SafDocumentHelper {
 
     fun resolveDocumentFile(context: Context, uri: Uri, parentId: String): DiscFile {
         tryTakePersistableReadPermission(context, uri)
-        var displayName = "imported_file"
+        var displayName = queryDisplayName(context, uri) ?: "imported_file"
         var size = -1L
 
-        context.contentResolver.query(
-            uri,
-            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
-            null,
-            null,
-            null
-        )?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
-                    displayName = cursor.getString(nameIdx)
-                }
-                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
-                    size = cursor.getLong(sizeIdx)
+        runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                        val queried = cursor.getString(nameIdx)?.trim()
+                        if (!queried.isNullOrBlank()) displayName = queried
+                    }
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        size = cursor.getLong(sizeIdx)
+                    }
                 }
             }
         }
@@ -216,18 +219,47 @@ object SafDocumentHelper {
     fun resolveDisplayName(context: Context, uri: Uri): String? = queryDisplayName(context, uri)
 
     private fun queryDisplayName(context: Context, uri: Uri): String? {
-        context.contentResolver.query(
-            uri,
-            arrayOf(OpenableColumns.DISPLAY_NAME),
-            null,
-            null,
-            null
-        )?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (idx >= 0 && !cursor.isNull(idx)) return cursor.getString(idx)
+        val queried = runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(
+                    OpenableColumns.DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME
+                ),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val openableIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (openableIdx >= 0 && !cursor.isNull(openableIdx)) {
+                        val v = cursor.getString(openableIdx)?.trim()
+                        if (!v.isNullOrBlank()) return@use v
+                    }
+                    val docIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    if (docIdx >= 0 && !cursor.isNull(docIdx)) {
+                        val v = cursor.getString(docIdx)?.trim()
+                        if (!v.isNullOrBlank()) return@use v
+                    }
+                }
+                null
             }
-        }
-        return null
+        }.getOrNull()
+        if (!queried.isNullOrBlank()) return queried
+
+        val rawCandidate = runCatching {
+            if (DocumentsContract.isDocumentUri(context, uri)) {
+                DocumentsContract.getDocumentId(uri)
+            } else {
+                uri.lastPathSegment
+            }
+        }.getOrNull() ?: uri.lastPathSegment ?: return null
+
+        val cleaned = Uri.decode(rawCandidate)
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .substringAfterLast(':')
+            .trim()
+        return cleaned.takeIf { it.isNotBlank() }
     }
 }

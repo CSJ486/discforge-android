@@ -640,50 +640,101 @@ class IsoImageReader {
         )
         val totalSectors = totalBytes / 2352L
         val durationMsf = AudioCdEngine.formatCdMsf(totalSectors)
-        val hasAudioBin = binSource != null && totalBytes > 0L
-        val checks = buildList {
-            add("CUE sheet parsed (${parsed.tracks.size} audio track(s))")
-            if (hasAudioBin) add("Paired BIN stream attached: $binFilename ($totalSectors sectors, $durationMsf)")
+        val hasBin = binSource != null && totalBytes > 0L
+
+        val dataInspection = if (hasBin && parsed.dataTrackCount > 0 && binSource != null) {
+            runCatching { inspectImage(binSource, cueFilename, binUriString) }.getOrNull()
+        } else null
+
+        if (parsed.tracks.isEmpty() && dataInspection != null && (dataInspection.iso9660Level != null || dataInspection.udfRevision != null)) {
+            return@withContext dataInspection.copy(
+                filename = cueFilename.ifBlank { dataInspection.filename },
+                imageFormat = "Data CD (.BIN + .CUE • ${parsed.firstDataTrackMode ?: "2352 B/sector"})",
+                cueSheetSource = cueText
+            )
         }
-        val warnings = if (!hasAudioBin) {
-            listOf("Audio .BIN file is not attached yet. Tap 'Locate .BIN' to enable WAV / FLAC / 320k MP3 track ripping.")
+
+        val isMixedMode = parsed.dataTrackCount > 0 && parsed.tracks.isNotEmpty()
+        val targetBinHint = parsed.binFilename ?: binFilename.ifBlank { cueFilename.substringBeforeLast('.') + ".bin" }
+
+        val checks = buildList {
+            if (isMixedMode) {
+                add("CUE sheet parsed (${parsed.dataTrackCount} data track + ${parsed.tracks.size} audio track(s))")
+            } else {
+                add("CUE sheet parsed (${parsed.tracks.size} audio track(s))")
+            }
+            if (parsed.fileCount > 1) {
+                add("Multi-file CUE references ${parsed.fileCount} BIN files (primary: $targetBinHint)")
+            }
+            if (hasBin) {
+                add("Paired BIN stream attached: $binFilename ($totalSectors sectors, $durationMsf)")
+            }
+            if (dataInspection != null && dataInspection.fileCount > 0) {
+                add("Data track filesystem indexed (${dataInspection.fileCount} file(s), ${dataInspection.directoryCount} folder(s))")
+            }
+        }
+        val warnings = if (!hasBin) {
+            listOf("Paired .BIN image ('$targetBinHint') is not attached yet. Tap 'Locate .BIN' to enable WAV / FLAC / 320k MP3 track ripping.")
         } else emptyList()
 
+        val displayFilename = cueFilename.ifBlank { binFilename.ifBlank { "disc_sheet.cue" } }
+        val resolvedTitle = parsed.discTitle.ifBlank {
+            dataInspection?.volumeLabel?.takeIf { it.isNotBlank() && it != "UNTITLED" }
+                ?: cueFilename.substringBeforeLast('.').ifBlank { "Audio CD" }
+        }
+        val formatLabel = when {
+            isMixedMode -> "Mixed-Mode CD (.BIN + .CUE • ${parsed.firstDataTrackMode ?: "DATA"} + AUDIO)"
+            parsed.tracks.isEmpty() && parsed.dataTrackCount > 0 -> "Data CD (.BIN + .CUE • ${parsed.firstDataTrackMode ?: "MODE1/2352"})"
+            else -> "Audio CD (.BIN + .CUE • 2352 B/sector)"
+        }
+        val fsLabel = when {
+            isMixedMode && dataInspection?.iso9660Level != null ->
+                "${dataInspection.filesystemSummary} + Red Book Audio (${parsed.tracks.size} tracks)"
+            isMixedMode -> "Mixed-Mode (${parsed.firstDataTrackMode ?: "DATA"} + ${parsed.tracks.size} CD-DA Audio tracks)"
+            parsed.tracks.isEmpty() && parsed.dataTrackCount > 0 ->
+                dataInspection?.filesystemSummary ?: "Data Track (${parsed.firstDataTrackMode ?: "MODE1/2352"})"
+            else -> "Red Book Audio CD (PCM 16-bit 44.1 kHz)"
+        }
+
         ImageInspectionResult(
-            filename = if (hasAudioBin) binFilename else cueFilename,
+            filename = displayFilename,
             uriString = binUriString,
-            imageFormat = "Audio CD (.BIN + .CUE • 2352 B/sector)",
-            filesystemSummary = "Red Book Audio CD (PCM 16-bit 44.1 kHz)",
-            iso9660Level = null,
-            hasJoliet = false,
-            hasRockRidge = false,
-            udfRevision = null,
-            volumeLabel = parsed.discTitle.ifBlank { cueFilename.substringBeforeLast('.') },
-            systemId = "CD-DA",
+            imageFormat = formatLabel,
+            filesystemSummary = fsLabel,
+            iso9660Level = dataInspection?.iso9660Level,
+            hasJoliet = dataInspection?.hasJoliet ?: false,
+            hasRockRidge = dataInspection?.hasRockRidge ?: false,
+            udfRevision = dataInspection?.udfRevision,
+            volumeLabel = resolvedTitle,
+            systemId = if (isMixedMode) "MIXED-MODE CD" else "CD-DA",
             publisherId = parsed.discPerformer,
-            applicationId = parsed.binFilename ?: cueFilename,
+            applicationId = if (hasBin) "$binFilename (CUE: $cueFilename)" else targetBinHint,
             totalImageBytes = totalBytes,
             sectorCount = totalSectors,
             sectorSize = 2352,
-            fileCount = parsed.tracks.size,
-            directoryCount = 0,
-            creationTimestamp = "Unspecified",
-            discCapacityProfile = if (hasAudioBin) "Audio CD ($durationMsf)" else "CUE Sheet (${parsed.tracks.size} tracks)",
-            isBootable = false,
-            bootDetails = null,
-            bootEntries = emptyList(),
-            entries = emptyList(),
+            fileCount = (dataInspection?.fileCount ?: 0).takeIf { it > 0 } ?: parsed.tracks.size,
+            directoryCount = dataInspection?.directoryCount ?: 0,
+            creationTimestamp = dataInspection?.creationTimestamp ?: "Unspecified",
+            discCapacityProfile = if (hasBin) "CD-DA / BIN ($durationMsf)" else "CUE Sheet (${parsed.tracks.size} audio, ${parsed.dataTrackCount} data)",
+            isBootable = dataInspection?.isBootable ?: false,
+            bootDetails = dataInspection?.bootDetails,
+            bootEntries = dataInspection?.bootEntries ?: emptyList(),
+            entries = dataInspection?.entries ?: emptyList(),
             integrity = IntegrityCheckResult(
-                isValid = hasAudioBin && parsed.tracks.isNotEmpty(),
-                summary = if (hasAudioBin) {
-                    "Audio CD ready (${parsed.tracks.size} tracks, $durationMsf)"
+                isValid = hasBin && (parsed.tracks.isNotEmpty() || parsed.dataTrackCount > 0),
+                summary = if (hasBin) {
+                    if (isMixedMode) {
+                        "Mixed-Mode CD ready (${parsed.dataTrackCount} data + ${parsed.tracks.size} audio tracks, $durationMsf)"
+                    } else {
+                        "Audio CD ready (${parsed.tracks.size} track(s), $durationMsf)"
+                    }
                 } else {
-                    "CUE parsed (${parsed.tracks.size} tracks) — Locate .BIN to rip"
+                    "CUE parsed (${parsed.tracks.size} audio, ${parsed.dataTrackCount} data track(s)) — Locate .BIN to rip"
                 },
                 checks = checks,
                 warnings = warnings
             ),
-            isAudioCd = true,
+            isAudioCd = parsed.tracks.isNotEmpty(),
             audioTracks = parsed.tracks,
             cueSheetSource = cueText
         )
