@@ -23,7 +23,10 @@ data class AppSettings(
     val defaultMediaPreset: DiscMediaPreset = DiscMediaPreset.CD_R_700,
     val preserveLegacyVcdFiles: Boolean = true,
     val confirmOverwrite: Boolean = true,
-    val verifyAfterWrite: Boolean = true
+    val verifyAfterWrite: Boolean = true,
+    val notifyWithDefaultSound: Boolean = true,
+    val showBackgroundProgressNotification: Boolean = true,
+    val keepAliveForegroundService: Boolean = true
 )
 
 class ProjectStorageRepository(private val context: Context) {
@@ -39,6 +42,9 @@ class ProjectStorageRepository(private val context: Context) {
         val PRESERVE_LEGACY_VCD = booleanPreferencesKey("preserve_legacy_vcd")
         val CONFIRM_OVERWRITE = booleanPreferencesKey("confirm_overwrite")
         val VERIFY_AFTER_WRITE = booleanPreferencesKey("verify_after_write")
+        val NOTIFY_DEFAULT_SOUND = booleanPreferencesKey("notify_default_sound")
+        val SHOW_BG_PROGRESS_NOTIF = booleanPreferencesKey("show_bg_progress_notif")
+        val KEEP_ALIVE_FGS = booleanPreferencesKey("keep_alive_fgs")
         val RECENT_PROJECTS_JSON = stringPreferencesKey("recent_projects_json")
     }
 
@@ -49,7 +55,10 @@ class ProjectStorageRepository(private val context: Context) {
             defaultMediaPreset = prefs[Keys.DEFAULT_MEDIA]?.let { runCatching { DiscMediaPreset.valueOf(it) }.getOrNull() } ?: DiscMediaPreset.CD_R_700,
             preserveLegacyVcdFiles = prefs[Keys.PRESERVE_LEGACY_VCD] ?: true,
             confirmOverwrite = prefs[Keys.CONFIRM_OVERWRITE] ?: true,
-            verifyAfterWrite = prefs[Keys.VERIFY_AFTER_WRITE] ?: true
+            verifyAfterWrite = prefs[Keys.VERIFY_AFTER_WRITE] ?: true,
+            notifyWithDefaultSound = prefs[Keys.NOTIFY_DEFAULT_SOUND] ?: true,
+            showBackgroundProgressNotification = prefs[Keys.SHOW_BG_PROGRESS_NOTIF] ?: true,
+            keepAliveForegroundService = prefs[Keys.KEEP_ALIVE_FGS] ?: true
         )
     }
 
@@ -66,7 +75,10 @@ class ProjectStorageRepository(private val context: Context) {
                 defaultMediaPreset = prefs[Keys.DEFAULT_MEDIA]?.let { runCatching { DiscMediaPreset.valueOf(it) }.getOrNull() } ?: DiscMediaPreset.CD_R_700,
                 preserveLegacyVcdFiles = prefs[Keys.PRESERVE_LEGACY_VCD] ?: true,
                 confirmOverwrite = prefs[Keys.CONFIRM_OVERWRITE] ?: true,
-                verifyAfterWrite = prefs[Keys.VERIFY_AFTER_WRITE] ?: true
+                verifyAfterWrite = prefs[Keys.VERIFY_AFTER_WRITE] ?: true,
+                notifyWithDefaultSound = prefs[Keys.NOTIFY_DEFAULT_SOUND] ?: true,
+                showBackgroundProgressNotification = prefs[Keys.SHOW_BG_PROGRESS_NOTIF] ?: true,
+                keepAliveForegroundService = prefs[Keys.KEEP_ALIVE_FGS] ?: true
             )
             val updated = transform(current)
             prefs[Keys.THEME_MODE] = updated.themeMode.name
@@ -75,6 +87,9 @@ class ProjectStorageRepository(private val context: Context) {
             prefs[Keys.PRESERVE_LEGACY_VCD] = updated.preserveLegacyVcdFiles
             prefs[Keys.CONFIRM_OVERWRITE] = updated.confirmOverwrite
             prefs[Keys.VERIFY_AFTER_WRITE] = updated.verifyAfterWrite
+            prefs[Keys.NOTIFY_DEFAULT_SOUND] = updated.notifyWithDefaultSound
+            prefs[Keys.SHOW_BG_PROGRESS_NOTIF] = updated.showBackgroundProgressNotification
+            prefs[Keys.KEEP_ALIVE_FGS] = updated.keepAliveForegroundService
         }
     }
 

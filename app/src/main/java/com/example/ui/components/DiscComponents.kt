@@ -134,7 +134,8 @@ private fun MetricMiniLabel(title: String, value: String) {
 fun ImageBuildProgressDialog(
     progress: ImageCreationProgress,
     onCancel: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onMinimize: (() -> Unit)? = null
 ) {
     val isFinished = progress.isCompleted || progress.isCancelled || progress.errorMessage != null
 
@@ -220,13 +221,28 @@ fun ImageBuildProgressDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    if (!isFinished) {
+                        Text(
+                            text = "Runs in background — you can hide this dialog or open other apps and receive a default sound notification when completed.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
                 ) {
                     if (!isFinished) {
+                        if (onMinimize != null) {
+                            TextButton(
+                                onClick = onMinimize,
+                                modifier = Modifier.testTag("minimize_build_dialog_button")
+                            ) {
+                                Text("Run in Background")
+                            }
+                        }
                         OutlinedButton(
                             onClick = onCancel,
                             modifier = Modifier.testTag("cancel_build_button")

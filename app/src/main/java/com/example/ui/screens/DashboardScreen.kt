@@ -62,8 +62,17 @@ fun DashboardScreen(
         DashboardAction("Browse Disc Contents", "Manage active disc tree", Icons.Filled.AccountTree, "dash_browse_contents") {
             onNavigate(AppDestination.AUTHOR)
         },
-        DashboardAction("Disc Templates", "CD, DVD, VCD 2.0, Boot", Icons.Filled.ViewCarousel, "dash_templates") {
+        DashboardAction("Disc Templates", "CD, DVD, Audio, Boot", Icons.Filled.ViewCarousel, "dash_templates") {
             onNavigate(AppDestination.TEMPLATES)
+        },
+        DashboardAction("Floppy Creator", "Blank / FAT12 .img/.ima", Icons.Filled.Save, "dash_floppy_creator") {
+            onNavigate(AppDestination.FLOPPY_CREATOR)
+        },
+        DashboardAction("CDs Converter", "ISO / BIN+CUE / MDF+MDS", Icons.Filled.SwapHoriz, "dash_converter") {
+            onNavigate(AppDestination.CONVERTER)
+        },
+        DashboardAction("DiscUtils Toolkit", "Hex, MBR/ISO/UDF & VHD", Icons.Filled.BuildCircle, "dash_discutils") {
+            onNavigate(AppDestination.DISCUTILS)
         },
         DashboardAction("Custom Capacity", "CD/DVD size & sectors", Icons.Filled.Tune, "dash_custom_capacity") {
             onNavigate(AppDestination.CAPACITY)
@@ -74,7 +83,7 @@ fun DashboardScreen(
         DashboardAction("Settings", "Theme, defaults & VCD", Icons.Filled.Settings, "dash_settings") {
             onNavigate(AppDestination.SETTINGS)
         },
-        DashboardAction("About", "Engine specs & matrix", Icons.Filled.Info, "dash_about") {
+        DashboardAction("About", "Creator, links & legal", Icons.Filled.Info, "dash_about") {
             onNavigate(AppDestination.ABOUT)
         }
     )

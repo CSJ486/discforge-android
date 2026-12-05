@@ -5,10 +5,14 @@ import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import com.example.model.AudioCdDiscMetadata
+import com.example.model.AudioTrackMetadata
+import com.example.model.CueSubcodeFlag
 import com.example.model.DiscFolder
 import com.example.model.DiscFile
 import com.example.model.DiscTemplateId
 import com.example.model.FileContentSource
+import com.example.model.InspectedAudioTrack
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.ByteArrayOutputStream
@@ -133,28 +137,190 @@ object AudioCdEngine {
         title: String,
         performer: String,
         trackTitles: List<String>,
-        trackSectorCounts: List<Long>
+        trackSectorCounts: List<Long>,
+        discMeta: AudioCdDiscMetadata = AudioCdDiscMetadata(),
+        trackMetaList: List<AudioTrackMetadata> = emptyList()
     ): String {
         val sb = StringBuilder()
-        val cleanTitle = title.replace("\"", "'").ifBlank { "Audio CD" }
-        val cleanPerformer = performer.replace("\"", "'").ifBlank { "DiscForge" }
-        sb.appendLine("REM GENRE \"Audio CD\"")
-        sb.appendLine("REM COMMENT \"Authored with DiscForge Audio CD Engine (16-bit 44.1 kHz PCM)\"")
+        val cleanTitle = (discMeta.albumTitle.ifBlank { title }).replace("\"", "'").ifBlank { "Audio CD" }
+        val cleanPerformer = (discMeta.albumPerformer.ifBlank { performer }).replace("\"", "'").ifBlank { "Various Artists" }
+        val genre = discMeta.genre.replace("\"", "'").ifBlank { "Audio CD" }
+        val comment = discMeta.comment.replace("\"", "'").ifBlank { "Authored with DiscForge Audio CD Engine (16-bit 44.1 kHz PCM)" }
+
+        if (discMeta.catalogMcn.filter { it.isDigit() }.length == 13) {
+            sb.appendLine("CATALOG ${discMeta.catalogMcn.filter { it.isDigit() }}")
+        }
+        sb.appendLine("REM GENRE \"$genre\"")
+        if (discMeta.date.isNotBlank()) {
+            sb.appendLine("REM DATE ${discMeta.date.trim()}")
+        }
+        if (discMeta.discId.isNotBlank()) {
+            sb.appendLine("REM DISCID ${discMeta.discId.trim().uppercase()}")
+        }
+        sb.appendLine("REM COMMENT \"$comment\"")
         sb.appendLine("TITLE \"$cleanTitle\"")
         sb.appendLine("PERFORMER \"$cleanPerformer\"")
+        if (discMeta.songwriter.isNotBlank()) {
+            sb.appendLine("SONGWRITER \"${discMeta.songwriter.replace("\"", "'")}\"")
+        }
         sb.appendLine("FILE \"$binFilename\" BINARY")
 
         var cursorSector = 0L
         trackTitles.forEachIndexed { idx, rawTrackName ->
             val trackNum = idx + 1
-            val cleanTrack = rawTrackName.substringBeforeLast('.').replace("\"", "'").ifBlank { "Track %02d".format(trackNum) }
+            val meta = trackMetaList.getOrNull(idx)
+            val fallbackTitle = rawTrackName.substringBeforeLast('.').replace("\"", "'").ifBlank { "Track %02d".format(trackNum) }
+            val cleanTrackTitle = (meta?.title?.takeIf { it.isNotBlank() } ?: fallbackTitle).replace("\"", "'")
+            val trackPerformer = meta?.performer?.takeIf { it.isNotBlank() }?.replace("\"", "'")
+            val trackSongwriter = meta?.songwriter?.takeIf { it.isNotBlank() }?.replace("\"", "'")
+            val isrc = meta?.isrc?.trim()?.uppercase()?.replace(Regex("[^A-Z0-9]"), "")
+            val flags = meta?.flags.orEmpty()
             val sectors = trackSectorCounts.getOrElse(idx) { 150L }.coerceAtLeast(1L)
+
             sb.appendLine("  TRACK %02d AUDIO".format(trackNum))
-            sb.appendLine("    TITLE \"$cleanTrack\"")
-            sb.appendLine("    INDEX 01 ${formatCdMsf(cursorSector)}")
+            sb.appendLine("    TITLE \"$cleanTrackTitle\"")
+            if (!trackPerformer.isNullOrBlank()) {
+                sb.appendLine("    PERFORMER \"$trackPerformer\"")
+            }
+            if (!trackSongwriter.isNullOrBlank()) {
+                sb.appendLine("    SONGWRITER \"$trackSongwriter\"")
+            }
+            if (!isrc.isNullOrBlank() && isrc.length == 12) {
+                sb.appendLine("    ISRC $isrc")
+            }
+            if (flags.isNotEmpty()) {
+                sb.appendLine("    FLAGS ${flags.joinToString(" ") { it.code }}")
+            }
+            val pregap = meta?.pregapMsf?.trim().orEmpty()
+            if (pregap.matches(Regex("""\d{1,3}:\d{2}:\d{2}"""))) {
+                sb.appendLine("    PREGAP $pregap")
+            }
+            val pauseFrames = meta?.index00PauseFrames?.coerceAtLeast(0L) ?: 0L
+            if (pauseFrames > 0L && cursorSector + pauseFrames < cursorSector + sectors) {
+                sb.appendLine("    INDEX 00 ${formatCdMsf(cursorSector)}")
+                sb.appendLine("    INDEX 01 ${formatCdMsf(cursorSector + pauseFrames)}")
+            } else {
+                sb.appendLine("    INDEX 01 ${formatCdMsf(cursorSector)}")
+            }
+            val postgap = meta?.postgapMsf?.trim().orEmpty()
+            if (postgap.matches(Regex("""\d{1,3}:\d{2}:\d{2}"""))) {
+                sb.appendLine("    POSTGAP $postgap")
+            }
             cursorSector += sectors
         }
         return sb.toString()
+    }
+
+    data class ParsedCueSheet(
+        val discTitle: String,
+        val discPerformer: String,
+        val binFilename: String?,
+        val tracks: List<InspectedAudioTrack>
+    )
+
+    fun parseCueSheet(
+        cueText: String,
+        totalBinBytes: Long,
+        binUriString: String
+    ): ParsedCueSheet {
+        val totalBinSectors = (totalBinBytes / CD_SECTOR_SIZE.toLong()).coerceAtLeast(0L)
+        val quotedRegex = Regex("\"([^\"]*)\"")
+        val msfRegex = Regex("""(\d{1,3}):(\d{2}):(\d{2})""")
+
+        fun parseMsfToSectors(line: String): Long? {
+            val m = msfRegex.find(line) ?: return null
+            val min = m.groupValues[1].toLongOrNull() ?: return null
+            val sec = m.groupValues[2].toLongOrNull() ?: return null
+            val frm = m.groupValues[3].toLongOrNull() ?: return null
+            return min * 60L * 75L + sec * 75L + frm
+        }
+
+        var discTitle = ""
+        var discPerformer = ""
+        var binFilename: String? = null
+
+        data class RawTrackBuilder(
+            val number: Int,
+            var title: String = "",
+            var performer: String = "",
+            var isrc: String = "",
+            val flags: MutableSet<CueSubcodeFlag> = linkedSetOf(),
+            var index01Sector: Long? = null,
+            var index00Sector: Long? = null
+        )
+
+        val rawTracks = mutableListOf<RawTrackBuilder>()
+        var currentTrack: RawTrackBuilder? = null
+
+        for (rawLine in cueText.lines()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("REM ", ignoreCase = true)) continue
+            when {
+                line.startsWith("FILE ", ignoreCase = true) -> {
+                    binFilename = quotedRegex.find(line)?.groupValues?.get(1)
+                        ?: line.removePrefix("FILE").trim().substringBefore(' ')
+                }
+                line.startsWith("TRACK ", ignoreCase = true) -> {
+                    val parts = line.split(Regex("\\s+"))
+                    val num = parts.getOrNull(1)?.toIntOrNull() ?: (rawTracks.size + 1)
+                    val mode = parts.getOrNull(2)?.uppercase() ?: "AUDIO"
+                    currentTrack = if (mode == "AUDIO") {
+                        RawTrackBuilder(number = num).also { rawTracks.add(it) }
+                    } else null
+                }
+                line.startsWith("TITLE ", ignoreCase = true) -> {
+                    val value = quotedRegex.find(line)?.groupValues?.get(1) ?: line.substringAfter(' ').trim()
+                    if (currentTrack == null) discTitle = value else currentTrack.title = value
+                }
+                line.startsWith("PERFORMER ", ignoreCase = true) -> {
+                    val value = quotedRegex.find(line)?.groupValues?.get(1) ?: line.substringAfter(' ').trim()
+                    if (currentTrack == null) discPerformer = value else currentTrack.performer = value
+                }
+                line.startsWith("ISRC ", ignoreCase = true) -> {
+                    currentTrack?.isrc = line.substringAfter(' ').trim()
+                }
+                line.startsWith("FLAGS ", ignoreCase = true) -> {
+                    val tokens = line.substringAfter(' ').trim().split(Regex("\\s+"))
+                    for (t in tokens) {
+                        CueSubcodeFlag.entries.firstOrNull { it.code.equals(t, ignoreCase = true) }
+                            ?.let { currentTrack?.flags?.add(it) }
+                    }
+                }
+                line.startsWith("INDEX ", ignoreCase = true) -> {
+                    val parts = line.split(Regex("\\s+"))
+                    val idxNum = parts.getOrNull(1)?.toIntOrNull()
+                    val secVal = parseMsfToSectors(line)
+                    if (secVal != null && currentTrack != null) {
+                        when (idxNum) {
+                            0 -> if (currentTrack.index00Sector == null) currentTrack.index00Sector = secVal
+                            1 -> currentTrack.index01Sector = secVal
+                        }
+                    }
+                }
+            }
+        }
+
+        val resolved = mutableListOf<InspectedAudioTrack>()
+        for (i in rawTracks.indices) {
+            val cur = rawTracks[i]
+            val startSector = (cur.index01Sector ?: cur.index00Sector ?: 0L).coerceAtMost(totalBinSectors)
+            val nextStart = rawTracks.getOrNull(i + 1)?.let { it.index00Sector ?: it.index01Sector } ?: totalBinSectors
+            val sectorCount = (nextStart - startSector).coerceAtLeast(0L)
+            resolved.add(
+                InspectedAudioTrack(
+                    trackNumber = cur.number,
+                    title = cur.title.ifBlank { "Track %02d".format(cur.number) },
+                    performer = cur.performer.ifBlank { discPerformer },
+                    isrc = cur.isrc,
+                    flags = cur.flags.toSet(),
+                    startSector = startSector,
+                    sectorCount = sectorCount,
+                    durationMsf = formatCdMsf(sectorCount),
+                    binUriString = binUriString
+                )
+            )
+        }
+        return ParsedCueSheet(discTitle, discPerformer, binFilename, resolved)
     }
 
     fun validateCueSheet(cueText: String): List<String> {

@@ -91,14 +91,20 @@ fun AuthoringScreen(
     onAutoFixIssue: (FilenameValidationIssue) -> Unit,
     onClearWorkspace: () -> Unit,
     onNavigate: (AppDestination) -> Unit,
-    onCreateImageClick: () -> Unit
+    onCreateImageClick: () -> Unit,
+    onUpdateAudioCdMetadata: ((AudioCdDiscMetadata) -> AudioCdDiscMetadata) -> Unit = {},
+    onUpdateAudioTrackMetadata: (String, AudioTrackMetadata) -> Unit = { _, _ -> },
+    onNavigateFloppyCreator: () -> Unit = { onNavigate(AppDestination.FLOPPY_CREATOR) },
+    onAttachWorkspaceFileAsBoot: (DiscFile) -> Unit = {}
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var showClearConfirmDialog by remember { mutableStateOf(false) }
+    var showAudioDiscMetaDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<DiscEntry?>(null) }
     var moveTarget by remember { mutableStateOf<DiscEntry?>(null) }
     var infoTarget by remember { mutableStateOf<DiscEntry?>(null) }
+    var trackMetaTarget by remember { mutableStateOf<DiscFile?>(null) }
 
     BackHandler(enabled = state.searchQuery.isNotBlank() || state.currentFolderId != "root") {
         when {
@@ -244,6 +250,9 @@ fun AuthoringScreen(
                 onOpenNewFolderDialog = { showNewFolderDialog = true },
                 onRequestClearWorkspace = { showClearConfirmDialog = true },
                 onOpenCueEditor = { selectedTab = 2 },
+                onOpenBootTab = { selectedTab = 2 },
+                onOpenAudioDiscMetadata = { showAudioDiscMetaDialog = true },
+                onEditTrackMeta = { trackMetaTarget = it },
                 onSortChange = onSortChange,
                 onSearchChange = onSearchChange,
                 onDropUris = onDropUris,
@@ -269,6 +278,7 @@ fun AuthoringScreen(
                 onToggleUdf = onToggleUdf,
                 onSelectUdfRevision = onSelectUdfRevision,
                 onToggleLegacyVcdFiles = onToggleLegacyVcdFiles,
+                onOpenAudioDiscMetadata = { showAudioDiscMetaDialog = true },
                 onNavigateTemplates = { onNavigate(AppDestination.TEMPLATES) }
             )
             2 -> BootAndOutputTab(
@@ -288,6 +298,8 @@ fun AuthoringScreen(
                 onPickBootImage = onPickBootImage,
                 onPickSecondaryEfiImage = onPickSecondaryEfiImage,
                 onClearSecondaryEfiImage = onClearSecondaryEfiImage,
+                onNavigateFloppyCreator = onNavigateFloppyCreator,
+                onAttachWorkspaceFileAsBoot = onAttachWorkspaceFileAsBoot,
                 onNavigateCapacity = { onNavigate(AppDestination.CAPACITY) }
             )
         }
@@ -417,6 +429,29 @@ fun AuthoringScreen(
             }
         )
     }
+
+    if (showAudioDiscMetaDialog) {
+        AudioCdDiscMetadataDialog(
+            initial = state.audioCdMetadata,
+            onDismiss = { showAudioDiscMetaDialog = false },
+            onSave = { updated ->
+                onUpdateAudioCdMetadata { updated }
+                showAudioDiscMetaDialog = false
+            }
+        )
+    }
+
+    trackMetaTarget?.let { file ->
+        AudioTrackMetadataDialog(
+            trackFilename = file.name,
+            initial = state.trackMetadataMap[file.id] ?: AudioTrackMetadata(),
+            onDismiss = { trackMetaTarget = null },
+            onSave = { updated ->
+                onUpdateAudioTrackMetadata(file.id, updated)
+                trackMetaTarget = null
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -430,6 +465,9 @@ private fun DiscContentTab(
     onOpenNewFolderDialog: () -> Unit,
     onRequestClearWorkspace: () -> Unit,
     onOpenCueEditor: () -> Unit,
+    onOpenBootTab: () -> Unit,
+    onOpenAudioDiscMetadata: () -> Unit,
+    onEditTrackMeta: (DiscFile) -> Unit,
     onSortChange: (DiscSortField) -> Unit,
     onSearchChange: (String) -> Unit,
     onDropUris: (List<Uri>) -> Unit,
@@ -474,10 +512,11 @@ private fun DiscContentTab(
     }
 
     val allFolders = remember(state.rootFolder) { DiscTreeManager.getAllFolders(state.rootFolder) }
+    val isAudioCd = state.capacityConfig.sectorMode == SectorMode.AUDIO_2352
 
     Row(modifier = Modifier.fillMaxSize()) {
-        // Folder Tree sidebar on Tablet / Wide Screens
-        if (isWideScreen) {
+        // Folder Tree sidebar on Tablet / Wide Screens (hidden for folder-less Audio CDs)
+        if (isWideScreen && !isAudioCd) {
             Surface(
                 modifier = Modifier
                     .width(240.dp)
@@ -601,7 +640,35 @@ private fun DiscContentTab(
                 }
             }
 
-            // Toolbar: Add Files, Add Folder, New Folder, Edit .CUE
+            if (state.bootConfig.enabled && state.bootConfig.bootImageSource == null) {
+                item(key = "missing_boot_banner") {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = LaserWarning.copy(alpha = 0.16f))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Filled.Warning, contentDescription = null, tint = LaserWarning, modifier = Modifier.size(18.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("El Torito Boot Image Missing", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "Select a .img/.ima/.imz/.bin/.efi boot image (or build a DOS floppy in Floppy Creator) so VMs can boot this disc.",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                            TextButton(onClick = onOpenBootTab) {
+                                Text("Boot Setup")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Toolbar: Add Files/Tracks, Folder tools (data discs only), Metadata & Subcodes, Edit .CUE
             item(key = "content_toolbar") {
                 Row(
                     modifier = Modifier
@@ -615,15 +682,27 @@ private fun DiscContentTab(
                     ) {
                         Icon(Icons.AutoMirrored.Filled.NoteAdd, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(if (state.capacityConfig.sectorMode == SectorMode.AUDIO_2352) "Add Audio Tracks" else "Add Files")
+                        Text(if (isAudioCd) "Add Audio Tracks" else "Add Files")
                     }
-                    FilledTonalButton(
-                        onClick = onAddFolderClick,
-                        modifier = Modifier.testTag("add_folder_button")
-                    ) {
-                        Icon(Icons.Filled.DriveFolderUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Add Folder")
+                    if (!isAudioCd) {
+                        FilledTonalButton(
+                            onClick = onAddFolderClick,
+                            modifier = Modifier.testTag("add_folder_button")
+                        ) {
+                            Icon(Icons.Filled.DriveFolderUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Add Folder")
+                        }
+                    }
+                    if (isAudioCd) {
+                        FilledTonalButton(
+                            onClick = onOpenAudioDiscMetadata,
+                            modifier = Modifier.testTag("audio_disc_metadata_button")
+                        ) {
+                            Icon(Icons.Filled.Album, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Album & Subcodes")
+                        }
                     }
                     if (state.fsConfig.outputFormat == OutputImageFormat.BIN_CUE) {
                         FilledTonalButton(
@@ -635,13 +714,15 @@ private fun DiscContentTab(
                             Text("Edit .CUE")
                         }
                     }
-                    OutlinedButton(
-                        onClick = onOpenNewFolderDialog,
-                        modifier = Modifier.testTag("new_folder_button")
-                    ) {
-                        Icon(Icons.Filled.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("New Folder")
+                    if (!isAudioCd) {
+                        OutlinedButton(
+                            onClick = onOpenNewFolderDialog,
+                            modifier = Modifier.testTag("new_folder_button")
+                        ) {
+                            Icon(Icons.Filled.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("New Folder")
+                        }
                     }
                     if (state.rootFolder.children.isNotEmpty()) {
                         OutlinedButton(
@@ -810,11 +891,19 @@ private fun DiscContentTab(
                             )
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                text = if (isDragHover) "Drop files here to add to disc" else "Folder is empty",
+                                text = when {
+                                    isDragHover -> if (isAudioCd) "Drop audio tracks here" else "Drop files here to add to disc"
+                                    isAudioCd -> "No audio tracks yet"
+                                    else -> "Folder is empty"
+                                },
                                 style = MaterialTheme.typography.titleMedium
                             )
                             Text(
-                                text = "Tap Add Files, Add Folder, or drag and drop files directly into this workspace.",
+                                text = if (isAudioCd) {
+                                    "Tap Add Audio Tracks or drag & drop .wav (16-bit), .mp3, .aiff/.aif, .m4a, .wma, .flac, or .ogg tracks. Audio CDs use sequential tracks without folders."
+                                } else {
+                                    "Tap Add Files, Add Folder, or drag and drop files directly into this workspace."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -822,18 +911,23 @@ private fun DiscContentTab(
                     }
                 }
             } else {
-                val isAudioCd = state.capacityConfig.sectorMode == SectorMode.AUDIO_2352
                 items(entriesToShow.size, key = { idx -> entriesToShow[idx].id }) { idx ->
                     val entry = entriesToShow[idx]
+                    val trackMeta = if (isAudioCd && entry is DiscFile) state.trackMetadataMap[entry.id] else null
                     DiscEntryRow(
                         entry = entry,
                         trackNumber = if (isAudioCd && entry is DiscFile) idx + 1 else null,
+                        trackMeta = trackMeta,
+                        isAudioCd = isAudioCd,
                         canReorder = isAudioCd && state.searchQuery.isBlank(),
                         canMoveUp = idx > 0,
                         canMoveDown = idx < entriesToShow.lastIndex,
                         onMoveUp = { onMoveOrder(entry, -1) },
                         onMoveDown = { onMoveOrder(entry, 1) },
                         onOpenFolder = { if (entry is DiscFolder) onNavigateFolder(entry.id) },
+                        onEditTrackMeta = if (isAudioCd && entry is DiscFile) {
+                            { onEditTrackMeta(entry) }
+                        } else null,
                         onExportWav = if (entry is DiscFile && DiscFormatRules.isAudioTrackExtension(entry.extension)) {
                             { onExportWav(entry) }
                         } else null,
@@ -852,12 +946,15 @@ private fun DiscContentTab(
 private fun DiscEntryRow(
     entry: DiscEntry,
     trackNumber: Int?,
+    trackMeta: AudioTrackMetadata?,
+    isAudioCd: Boolean,
     canReorder: Boolean,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onOpenFolder: () -> Unit,
+    onEditTrackMeta: (() -> Unit)?,
     onExportWav: (() -> Unit)?,
     onRename: () -> Unit,
     onMove: () -> Unit,
@@ -889,8 +986,9 @@ private fun DiscEntryRow(
                 tint = if (entry is DiscFolder) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
             )
             Column(modifier = Modifier.weight(1f)) {
+                val displayTitle = trackMeta?.title?.takeIf { it.isNotBlank() } ?: entry.name
                 Text(
-                    text = if (trackNumber != null) "Track %02d • %s".format(trackNumber, entry.name) else entry.name,
+                    text = if (trackNumber != null) "Track %02d • %s".format(trackNumber, displayTitle) else entry.name,
                     style = MaterialTheme.typography.titleSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -904,7 +1002,16 @@ private fun DiscEntryRow(
                             trackNumber != null && DiscFormatRules.isAudioTrackExtension(entry.extension) -> " • Auto-converts to 16-bit WAV PCM"
                             else -> ""
                         }
-                        "$extLabel • ${CapacityCalculator.formatBytes(entry.source.sizeBytes)}$audioTag"
+                        val metaFlags = buildList {
+                            trackMeta?.performer?.takeIf { it.isNotBlank() }?.let { add(it) }
+                            trackMeta?.isrc?.takeIf { it.isNotBlank() }?.let { add("ISRC:$it") }
+                            if (trackMeta != null && trackMeta.flags.isNotEmpty()) {
+                                add("FLAGS:${trackMeta.flags.joinToString(",") { it.code }}")
+                            }
+                            trackMeta?.pregapMsf?.takeIf { it.isNotBlank() }?.let { add("PREGAP $it") }
+                        }.joinToString(" • ")
+                        val extra = if (metaFlags.isNotBlank()) " • $metaFlags" else ""
+                        "$extLabel • ${CapacityCalculator.formatBytes(entry.source.sizeBytes)}$audioTag$extra"
                     }
                 }
                 Text(
@@ -926,6 +1033,13 @@ private fun DiscEntryRow(
                     Icon(Icons.Filled.MoreVert, contentDescription = "Item actions")
                 }
                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                    onEditTrackMeta?.let { editMeta ->
+                        DropdownMenuItem(
+                            text = { Text("Metadata & Subcodes") },
+                            leadingIcon = { Icon(Icons.Filled.EditNote, contentDescription = null) },
+                            onClick = { menuExpanded = false; editMeta() }
+                        )
+                    }
                     onExportWav?.let { exportAction ->
                         DropdownMenuItem(
                             text = { Text("Convert & Export 16-bit WAV") },
@@ -938,11 +1052,13 @@ private fun DiscEntryRow(
                         leadingIcon = { Icon(Icons.Filled.DriveFileRenameOutline, contentDescription = null) },
                         onClick = { menuExpanded = false; onRename() }
                     )
-                    DropdownMenuItem(
-                        text = { Text("Move to Folder") },
-                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = null) },
-                        onClick = { menuExpanded = false; onMove() }
-                    )
+                    if (!isAudioCd) {
+                        DropdownMenuItem(
+                            text = { Text("Move to Folder") },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = null) },
+                            onClick = { menuExpanded = false; onMove() }
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("File Info") },
                         leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null) },
@@ -974,6 +1090,7 @@ private fun FilesystemMetadataTab(
     onToggleUdf: (Boolean) -> Unit,
     onSelectUdfRevision: (UdfRevision) -> Unit,
     onToggleLegacyVcdFiles: (Boolean) -> Unit,
+    onOpenAudioDiscMetadata: () -> Unit,
     onNavigateTemplates: () -> Unit
 ) {
     Column(
@@ -983,6 +1100,40 @@ private fun FilesystemMetadataTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        if (state.capacityConfig.sectorMode == SectorMode.AUDIO_2352) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Audio CD Disc Metadata & Subcodes", style = MaterialTheme.typography.titleMedium)
+                        FilledTonalButton(
+                            onClick = onOpenAudioDiscMetadata,
+                            modifier = Modifier.testTag("edit_audio_disc_metadata_button")
+                        ) {
+                            Text("Edit Metadata")
+                        }
+                    }
+                    Text(
+                        "Album: ${state.audioCdMetadata.albumTitle.ifBlank { state.projectName }} • Performer: ${state.audioCdMetadata.albumPerformer.ifBlank { "Various Artists" }}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        "Genre: ${state.audioCdMetadata.genre.ifBlank { "Audio CD" }} • Catalog: ${state.audioCdMetadata.catalogMcn.ifBlank { "None" }} • DiscID: ${state.audioCdMetadata.discId.ifBlank { "None" }}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                }
+            }
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1160,6 +1311,8 @@ private fun BootAndOutputTab(
     onPickBootImage: () -> Unit,
     onPickSecondaryEfiImage: () -> Unit,
     onClearSecondaryEfiImage: () -> Unit,
+    onNavigateFloppyCreator: () -> Unit,
+    onAttachWorkspaceFileAsBoot: (DiscFile) -> Unit,
     onNavigateCapacity: () -> Unit
 ) {
     Column(
@@ -1290,43 +1443,119 @@ private fun BootAndOutputTab(
             }
         }
 
-        HorizontalDivider()
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("El Torito Bootable Disc", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Generates a Boot Record Volume Descriptor and Validation Boot Catalog (requires ISO 9660).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Switch(
-                checked = state.bootConfig.enabled,
-                onCheckedChange = onToggleBootable,
-                enabled = state.fsConfig.usesIso9660
-            )
-        }
+        val isAudioCdMode = state.capacityConfig.sectorMode == SectorMode.AUDIO_2352 ||
+            state.activeTemplate?.id == DiscTemplateId.AUDIO_CD
 
-        AnimatedVisibility(visible = state.bootConfig.enabled && state.fsConfig.usesIso9660) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(
-                    onClick = onPickBootImage,
-                    modifier = Modifier.fillMaxWidth().testTag("pick_boot_image_button")
+        if (isAudioCdMode) {
+            HorizontalDivider()
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                modifier = Modifier.testTag("audio_cd_no_boot_notice")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Filled.UploadFile, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
+                    Icon(
+                        imageVector = Icons.Filled.MusicNote,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
                     Text(
-                        if (state.bootConfig.bootImageSource != null) {
-                            "Boot Image: ${state.bootConfig.bootImageName} (${CapacityCalculator.formatBytes(state.bootConfig.bootImageSize)})"
-                        } else {
-                            "Select Boot Image (.img / .bin / .efi)"
-                        }
+                        "Audio CD (Red Book CD-DA) outputs 16-bit 44.1 kHz PCM tracks as .BIN + .CUE. El Torito bootable disc options are disabled for Audio CDs.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+            }
+        } else {
+            HorizontalDivider()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("El Torito Bootable Disc", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Generates a Boot Record Volume Descriptor and Validation Boot Catalog (requires ISO 9660).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = state.bootConfig.enabled,
+                    onCheckedChange = onToggleBootable,
+                    enabled = state.fsConfig.usesIso9660
+                )
+            }
+
+            AnimatedVisibility(visible = state.bootConfig.enabled && state.fsConfig.usesIso9660) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = onPickBootImage,
+                        modifier = Modifier.fillMaxWidth().testTag("pick_boot_image_button")
+                    ) {
+                        Icon(Icons.Filled.UploadFile, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (state.bootConfig.bootImageSource != null) {
+                                "Boot Image: ${state.bootConfig.bootImageName} (${CapacityCalculator.formatBytes(state.bootConfig.bootImageSize)})"
+                            } else {
+                                "Select Boot Image (.img / .ima / .imz / .bin / .bif / .efi)"
+                            }
+                        )
+                    }
+
+                    if (state.bootConfig.bootImageSource == null) {
+                        val candidateBootFiles = remember(state.rootFolder) {
+                            val candidates = mutableListOf<DiscFile>()
+                            fun walk(f: DiscFolder) {
+                                f.children.forEach { entry ->
+                                    when (entry) {
+                                        is DiscFile -> if (entry.extension.uppercase() in setOf("IMG", "IMA", "IMZ", "BIF", "BIN", "EFI")) {
+                                            candidates.add(entry)
+                                        }
+                                        is DiscFolder -> walk(entry)
+                                    }
+                                }
+                            }
+                            walk(state.rootFolder)
+                            candidates.take(3)
+                        }
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = LaserWarning.copy(alpha = 0.14f))
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    "No boot image attached yet. VMs (MS-DOS, Windows 9x/ME, Linux) require an El Torito floppy (.img/.ima/.imz) or bootloader (.bin/.bif) to boot.",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    FilledTonalButton(
+                                        onClick = onNavigateFloppyCreator,
+                                        modifier = Modifier.testTag("boot_open_floppy_creator_button")
+                                    ) {
+                                        Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Open Floppy Creator")
+                                    }
+                                    candidateBootFiles.forEach { cand ->
+                                        OutlinedButton(onClick = { onAttachWorkspaceFileAsBoot(cand) }) {
+                                            Text("Use ${cand.name}")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                 Text("Boot Platform", style = MaterialTheme.typography.titleSmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1462,6 +1691,7 @@ private fun BootAndOutputTab(
                 }
             }
         }
+    }
 
         HorizontalDivider()
         OutlinedButton(onClick = onNavigateCapacity, modifier = Modifier.fillMaxWidth()) {
@@ -1470,4 +1700,237 @@ private fun BootAndOutputTab(
             Text("Configure Disc Capacity & Padding (${state.capacityConfig.mediaPreset.displayName})")
         }
     }
+}
+
+@Composable
+private fun AudioCdDiscMetadataDialog(
+    initial: AudioCdDiscMetadata,
+    onDismiss: () -> Unit,
+    onSave: (AudioCdDiscMetadata) -> Unit
+) {
+    var albumTitle by remember(initial) { mutableStateOf(initial.albumTitle) }
+    var albumPerformer by remember(initial) { mutableStateOf(initial.albumPerformer) }
+    var songwriter by remember(initial) { mutableStateOf(initial.songwriter) }
+    var genre by remember(initial) { mutableStateOf(initial.genre) }
+    var date by remember(initial) { mutableStateOf(initial.date) }
+    var catalogMcn by remember(initial) { mutableStateOf(initial.catalogMcn) }
+    var discId by remember(initial) { mutableStateOf(initial.discId) }
+    var comment by remember(initial) { mutableStateOf(initial.comment) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Audio CD Metadata & Subcodes") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = albumTitle,
+                    onValueChange = { albumTitle = it },
+                    label = { Text("Album Title (TITLE)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("audio_meta_album_title")
+                )
+                OutlinedTextField(
+                    value = albumPerformer,
+                    onValueChange = { albumPerformer = it },
+                    label = { Text("Album Performer / Artist (PERFORMER)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("audio_meta_album_performer")
+                )
+                OutlinedTextField(
+                    value = songwriter,
+                    onValueChange = { songwriter = it },
+                    label = { Text("Songwriter (SONGWRITER)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = genre,
+                        onValueChange = { genre = it },
+                        label = { Text("Genre") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = date,
+                        onValueChange = { date = it },
+                        label = { Text("Year / Date") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                OutlinedTextField(
+                    value = catalogMcn,
+                    onValueChange = { catalogMcn = it.filter { c -> c.isDigit() }.take(13) },
+                    label = { Text("Media Catalog Number / UPC (13 digits)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = discId,
+                    onValueChange = { discId = it.uppercase().take(8) },
+                    label = { Text("CDDB Disc ID (REM DISCID)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = comment,
+                    onValueChange = { comment = it },
+                    label = { Text("REM COMMENT") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(
+                        AudioCdDiscMetadata(
+                            albumTitle = albumTitle,
+                            albumPerformer = albumPerformer,
+                            songwriter = songwriter,
+                            genre = genre,
+                            date = date,
+                            catalogMcn = catalogMcn,
+                            discId = discId,
+                            comment = comment
+                        )
+                    )
+                },
+                modifier = Modifier.testTag("save_audio_disc_metadata_button")
+            ) { Text("Save") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+private fun AudioTrackMetadataDialog(
+    trackFilename: String,
+    initial: AudioTrackMetadata,
+    onDismiss: () -> Unit,
+    onSave: (AudioTrackMetadata) -> Unit
+) {
+    var title by remember(initial) { mutableStateOf(initial.title) }
+    var performer by remember(initial) { mutableStateOf(initial.performer) }
+    var songwriter by remember(initial) { mutableStateOf(initial.songwriter) }
+    var isrc by remember(initial) { mutableStateOf(initial.isrc) }
+    var flags by remember(initial) { mutableStateOf(initial.flags) }
+    var pregap by remember(initial) { mutableStateOf(initial.pregapMsf) }
+    var postgap by remember(initial) { mutableStateOf(initial.postgapMsf) }
+    var index00Frames by remember(initial) { mutableStateOf(initial.index00PauseFrames.toString()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Track Subcodes & Metadata") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    trackFilename,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Track Title (CD-Text TITLE)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("track_meta_title_input")
+                )
+                OutlinedTextField(
+                    value = performer,
+                    onValueChange = { performer = it },
+                    label = { Text("Track Performer (PERFORMER)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = songwriter,
+                    onValueChange = { songwriter = it },
+                    label = { Text("Track Songwriter (SONGWRITER)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = isrc,
+                    onValueChange = { isrc = it.uppercase().filter { c -> c.isLetterOrDigit() }.take(12) },
+                    label = { Text("ISRC (12 chars, e.g. USRC17607839)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("track_meta_isrc_input")
+                )
+                Text("Subcode FLAGS (Q-Channel)", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    CueSubcodeFlag.entries.forEach { flag ->
+                        val selected = flag in flags
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                flags = if (selected) flags - flag else flags + flag
+                            },
+                            label = { Text(flag.code) }
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = pregap,
+                        onValueChange = { pregap = it },
+                        label = { Text("PREGAP (MM:SS:FF)") },
+                        placeholder = { Text("00:02:00") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = postgap,
+                        onValueChange = { postgap = it },
+                        label = { Text("POSTGAP (MM:SS:FF)") },
+                        placeholder = { Text("00:02:00") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                OutlinedTextField(
+                    value = index00Frames,
+                    onValueChange = { index00Frames = it.filter { c -> c.isDigit() }.take(4) },
+                    label = { Text("INDEX 00 Pre-gap Pause (CD Frames, 75 = 1s)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(
+                        AudioTrackMetadata(
+                            title = title,
+                            performer = performer,
+                            songwriter = songwriter,
+                            isrc = isrc,
+                            flags = flags,
+                            pregapMsf = pregap,
+                            postgapMsf = postgap,
+                            index00PauseFrames = index00Frames.toLongOrNull() ?: 0L
+                        )
+                    )
+                },
+                modifier = Modifier.testTag("save_track_metadata_button")
+            ) { Text("Apply") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }

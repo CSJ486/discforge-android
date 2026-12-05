@@ -37,7 +37,10 @@ fun SettingsScreen(
     settings: AppSettings,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onClearRecentProjects: () -> Unit,
-    onOpenAbout: () -> Unit = {}
+    onOpenAbout: () -> Unit = {},
+    onOpenLicense: () -> Unit = {},
+    onOpenOpenSourceLicenses: () -> Unit = {},
+    onOpenPrivacyPolicy: () -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -137,11 +140,42 @@ fun SettingsScreen(
             Spacer(Modifier.width(8.dp))
             Text("About DiscForge, Creator & Links")
         }
+
+        HorizontalDivider()
+        Text("Legal & Privacy (DiscForge App)", style = MaterialTheme.typography.titleMedium)
+        OutlinedButton(
+            onClick = onOpenLicense,
+            modifier = Modifier.fillMaxWidth().testTag("settings_license_button")
+        ) {
+            Icon(Icons.Filled.Gavel, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text("App License")
+        }
+        OutlinedButton(
+            onClick = onOpenOpenSourceLicenses,
+            modifier = Modifier.fillMaxWidth().testTag("settings_oss_licenses_button")
+        ) {
+            Icon(Icons.Filled.Code, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text("Open Source Licenses (incl. DiscUtils)")
+        }
+        OutlinedButton(
+            onClick = onOpenPrivacyPolicy,
+            modifier = Modifier.fillMaxWidth().testTag("settings_privacy_policy_button")
+        ) {
+            Icon(Icons.Filled.PrivacyTip, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text("Privacy Policy")
+        }
     }
 }
 
 @Composable
-fun AboutScreen() {
+fun AboutScreen(
+    onOpenLicense: () -> Unit = {},
+    onOpenOpenSourceLicenses: () -> Unit = {},
+    onOpenPrivacyPolicy: () -> Unit = {}
+) {
     val uriHandler = LocalUriHandler.current
 
     val socialLinks = listOf(
@@ -316,6 +350,31 @@ fun AboutScreen() {
                         )
                     }
                 }
+            }
+        }
+
+        Text("App Legal & Privacy", style = MaterialTheme.typography.titleMedium)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = onOpenLicense,
+                modifier = Modifier.weight(1f).testTag("about_license_button")
+            ) {
+                Text("License", maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = onOpenOpenSourceLicenses,
+                modifier = Modifier.weight(1f).testTag("about_oss_button")
+            ) {
+                Text("OSS Notices", maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = onOpenPrivacyPolicy,
+                modifier = Modifier.weight(1f).testTag("about_privacy_button")
+            ) {
+                Text("Privacy", maxLines = 1)
             }
         }
     }

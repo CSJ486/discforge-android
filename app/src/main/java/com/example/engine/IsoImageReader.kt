@@ -13,6 +13,7 @@ import com.example.model.BootEmulationType
 import com.example.model.BootPlatform
 import com.example.model.ImageChecksumResult
 import com.example.model.ImageInspectionResult
+import com.example.model.InspectedAudioTrack
 import com.example.model.InspectedBootEntry
 import com.example.model.InspectedDiscEntry
 import com.example.model.IntegrityCheckResult
@@ -37,6 +38,7 @@ interface RandomAccessSectorSource : Closeable {
     val isRaw2352: Boolean
     fun readSector(lba: Long): ByteArray
     fun readBytesAtLba(lba: Long, offsetInExtent: Long, buffer: ByteArray, length: Int): Int
+    fun readRawBytesAt(fileOffset: Long, dest: ByteArray, destOff: Int, length: Int): Int
 }
 
 class ChannelSectorSource(
@@ -141,6 +143,9 @@ class ChannelSectorSource(
             copyLen
         }
     }
+
+    override fun readRawBytesAt(fileOffset: Long, dest: ByteArray, destOff: Int, length: Int): Int =
+        readRawAt(fileOffset, dest, destOff, length)
 
     @Synchronized
     override fun close() {
@@ -499,6 +504,60 @@ class IsoImageReader {
             checks.add("All ${entries.size} filesystem entries reside within image sector bounds")
         }
 
+        val isRawAudioBin = !hasIso && !hasUdf && !source.isRaw2352 &&
+            filename.lowercase().endsWith(".bin") &&
+            totalBytes >= 2352L && totalBytes % 2352L == 0L
+
+        if (isRawAudioBin) {
+            val cdDaSectors = totalBytes / 2352L
+            val durationMsf = AudioCdEngine.formatCdMsf(cdDaSectors)
+            val audioTrack = InspectedAudioTrack(
+                trackNumber = 1,
+                title = filename.substringBeforeLast('.').ifBlank { "Track 01" },
+                performer = "Audio CD BIN",
+                startSector = 0L,
+                sectorCount = cdDaSectors,
+                durationMsf = durationMsf,
+                binUriString = uriString
+            )
+            return@withContext ImageInspectionResult(
+                filename = filename,
+                uriString = uriString,
+                imageFormat = "CD-DA Audio BIN (2352 B/sector)",
+                filesystemSummary = "Red Book Audio CD (PCM 16-bit 44.1 kHz)",
+                iso9660Level = null,
+                hasJoliet = false,
+                hasRockRidge = false,
+                udfRevision = null,
+                volumeLabel = filename.substringBeforeLast('.').ifBlank { "AUDIO_CD" },
+                systemId = "CD-DA",
+                publisherId = "",
+                applicationId = "DiscForge Audio CD Inspector",
+                totalImageBytes = totalBytes,
+                sectorCount = cdDaSectors,
+                sectorSize = 2352,
+                fileCount = 1,
+                directoryCount = 0,
+                creationTimestamp = "Unspecified",
+                discCapacityProfile = "Audio CD ($durationMsf)",
+                isBootable = false,
+                bootDetails = null,
+                bootEntries = emptyList(),
+                entries = emptyList(),
+                integrity = IntegrityCheckResult(
+                    isValid = true,
+                    summary = "Audio CD BIN detected ($cdDaSectors sectors, $durationMsf). Attach a .CUE sheet for multi-track ripping.",
+                    checks = listOf(
+                        "2352-byte aligned CD-DA PCM sector stream ($cdDaSectors sectors)",
+                        "Ready for lossless WAV / FLAC / 320 kbps MP3 ripping"
+                    ),
+                    warnings = emptyList()
+                ),
+                isAudioCd = true,
+                audioTracks = listOf(audioTrack)
+            )
+        }
+
         if (!hasIso && !hasUdf) {
             warnings.add("Unrecognized optical disc volume signature (no ISO 9660 CD001 or UDF AVDP found)")
         }
@@ -566,6 +625,70 @@ class IsoImageReader {
         )
     }
 
+    suspend fun inspectCueSheetWithBin(
+        cueFilename: String,
+        cueText: String,
+        binSource: RandomAccessSectorSource?,
+        binFilename: String,
+        binUriString: String
+    ): ImageInspectionResult = withContext(Dispatchers.IO) {
+        val totalBytes = binSource?.totalRawBytes ?: 0L
+        val parsed = AudioCdEngine.parseCueSheet(
+            cueText = cueText,
+            totalBinBytes = totalBytes,
+            binUriString = binUriString
+        )
+        val totalSectors = totalBytes / 2352L
+        val durationMsf = AudioCdEngine.formatCdMsf(totalSectors)
+        val hasAudioBin = binSource != null && totalBytes > 0L
+        val checks = buildList {
+            add("CUE sheet parsed (${parsed.tracks.size} audio track(s))")
+            if (hasAudioBin) add("Paired BIN stream attached: $binFilename ($totalSectors sectors, $durationMsf)")
+        }
+        val warnings = if (!hasAudioBin) {
+            listOf("Audio .BIN file is not attached yet. Tap 'Locate .BIN' to enable WAV / FLAC / 320k MP3 track ripping.")
+        } else emptyList()
+
+        ImageInspectionResult(
+            filename = if (hasAudioBin) binFilename else cueFilename,
+            uriString = binUriString,
+            imageFormat = "Audio CD (.BIN + .CUE • 2352 B/sector)",
+            filesystemSummary = "Red Book Audio CD (PCM 16-bit 44.1 kHz)",
+            iso9660Level = null,
+            hasJoliet = false,
+            hasRockRidge = false,
+            udfRevision = null,
+            volumeLabel = parsed.discTitle.ifBlank { cueFilename.substringBeforeLast('.') },
+            systemId = "CD-DA",
+            publisherId = parsed.discPerformer,
+            applicationId = parsed.binFilename ?: cueFilename,
+            totalImageBytes = totalBytes,
+            sectorCount = totalSectors,
+            sectorSize = 2352,
+            fileCount = parsed.tracks.size,
+            directoryCount = 0,
+            creationTimestamp = "Unspecified",
+            discCapacityProfile = if (hasAudioBin) "Audio CD ($durationMsf)" else "CUE Sheet (${parsed.tracks.size} tracks)",
+            isBootable = false,
+            bootDetails = null,
+            bootEntries = emptyList(),
+            entries = emptyList(),
+            integrity = IntegrityCheckResult(
+                isValid = hasAudioBin && parsed.tracks.isNotEmpty(),
+                summary = if (hasAudioBin) {
+                    "Audio CD ready (${parsed.tracks.size} tracks, $durationMsf)"
+                } else {
+                    "CUE parsed (${parsed.tracks.size} tracks) — Locate .BIN to rip"
+                },
+                checks = checks,
+                warnings = warnings
+            ),
+            isAudioCd = true,
+            audioTracks = parsed.tracks,
+            cueSheetSource = cueText
+        )
+    }
+
     private fun parseCatalogEntry(
         cat: ByteArray,
         offset: Int,
@@ -575,7 +698,7 @@ class IsoImageReader {
     ): InspectedBootEntry? {
         val bootFlag = cat[offset].toInt() and 0xFF
         if (bootFlag != 0x88) return null
-        val mediaType = cat[offset + 1].toInt() and 0xFF
+        val mediaType = cat[offset + 1].toInt() and 0x0F
         val loadSegment = getU16LE(cat, offset + 2)
         val systemType = cat[offset + 4].toInt() and 0xFF
         val sectorCount = getU16LE(cat, offset + 6)

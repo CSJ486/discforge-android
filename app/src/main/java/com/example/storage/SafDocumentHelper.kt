@@ -213,6 +213,8 @@ object SafDocumentHelper {
         return null
     }
 
+    fun resolveDisplayName(context: Context, uri: Uri): String? = queryDisplayName(context, uri)
+
     private fun queryDisplayName(context: Context, uri: Uri): String? {
         context.contentResolver.query(
             uri,

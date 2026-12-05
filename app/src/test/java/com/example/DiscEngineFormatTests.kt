@@ -963,6 +963,329 @@ class DiscEngineFormatTests {
             assertEquals(32, efi.sectorCount)
         }
     }
+
+    @Test
+    fun `bootable udf plus iso dvd writes avdp at lba 256 and valid 1_44m el torito boot`() = runBlocking {
+        val (root, _) = buildSampleTree()
+        val writer = DiscImageWriterEngine(ContentStreamResolver(null))
+        val reader = IsoImageReader()
+
+        val floppyBytes = FloppyDiskEngine.buildFloppyImageBytes(
+            streamResolver = ContentStreamResolver(null),
+            geometry = FloppyDiskEngine.geometryFromPreset(FloppyPreset.FLOPPY_1_44M),
+            volumeLabel = "WIN98BOOT"
+        )
+
+        val bootDvd = File(tempFolder.root, "boot_dvd_udf.iso")
+        FileOutputStream(bootDvd).use { os ->
+            writer.writeImage(
+                root = root,
+                fsConfig = FileSystemConfig(preset = FileSystemPreset.ISO_9660_UDF),
+                capacityConfig = DiscCapacityConfig(mediaPreset = DiscMediaPreset.DVD_5),
+                metadata = DiscMetadata(volumeLabel = "WIN98_DVD"),
+                bootConfig = BootConfig(
+                    enabled = true,
+                    bootImageName = "win98.img",
+                    bootImageSource = FileContentSource.InMemoryBytes(floppyBytes),
+                    bootImageSize = floppyBytes.size.toLong(),
+                    emulationType = BootEmulationType.FLOPPY_1_44,
+                    platform = BootPlatform.X86_BIOS
+                ),
+                outputStream = os
+            ).toList()
+        }
+
+        reader.openLocalFile(bootDvd).use { src ->
+            val avdp = src.readSector(256L)
+            assertEquals(2, BinaryPrimitives.getU16LE(avdp, 0))
+            assertEquals(256L, BinaryPrimitives.getU32LE(avdp, 12))
+
+            val info = reader.inspectImage(src, bootDvd.name, "")
+            assertTrue(info.integrity.isValid)
+            assertTrue(info.isBootable)
+            assertNotNull(info.udfRevision)
+            assertEquals(1, info.bootEntries.size)
+            val entry = info.bootEntries.first()
+            assertEquals(BootEmulationType.FLOPPY_1_44, entry.emulationType)
+            assertEquals(1, entry.sectorCount)
+            assertEquals(1_474_560L, entry.estimatedSizeBytes)
+        }
+    }
+
+    @Test
+    fun `audio cd subcode metadata cue sheet parses cleanly and ripper encodes wav flac and mp3_320`() = runBlocking {
+        val discMeta = AudioCdDiscMetadata(
+            albumTitle = "Midnight Sessions",
+            albumPerformer = "CSJArchive",
+            genre = "Synthwave",
+            catalogMcn = "0123456789012",
+            discId = "A1092B02",
+            date = "2026"
+        )
+        val trackMetas = listOf(
+            AudioTrackMetadata(
+                title = "Neon Drive",
+                performer = "Riziq",
+                isrc = "USRC12600001",
+                flags = setOf(CueSubcodeFlag.DCP, CueSubcodeFlag.PRE),
+                pregapMsf = "00:02:00",
+                index00PauseFrames = 75L,
+                postgapMsf = "00:01:00"
+            ),
+            AudioTrackMetadata(
+                title = "Horizon",
+                performer = "Riziq",
+                flags = setOf(CueSubcodeFlag.FOUR_CH)
+            )
+        )
+        val cueText = AudioCdEngine.buildAudioCdCueSheet(
+            binFilename = "Midnight_Sessions.bin",
+            title = "Midnight Sessions",
+            performer = "CSJArchive",
+            trackTitles = listOf("01.wav", "02.wav"),
+            trackSectorCounts = listOf(150L, 150L),
+            discMeta = discMeta,
+            trackMetaList = trackMetas
+        )
+        assertTrue(cueText.contains("CATALOG 0123456789012"))
+        assertTrue(cueText.contains("REM GENRE \"Synthwave\""))
+        assertTrue(cueText.contains("REM DISCID A1092B02"))
+        assertTrue(cueText.contains("ISRC USRC12600001"))
+        assertTrue(cueText.contains("FLAGS DCP PRE"))
+        assertTrue(cueText.contains("PREGAP 00:02:00"))
+        assertTrue(cueText.contains("INDEX 00 00:00:00"))
+        assertTrue(cueText.contains("INDEX 01 00:01:00"))
+        assertTrue(cueText.contains("POSTGAP 00:01:00"))
+        assertTrue(AudioCdEngine.validateCueSheet(cueText).isEmpty())
+
+        // Create 300 sectors (705,600 bytes) of 16-bit 44.1kHz stereo CD-DA audio
+        val binFile = File(tempFolder.root, "Midnight_Sessions.bin")
+        val pcmBytes = ByteArray(300 * 2352) { i -> ((i * 17) and 0xFF).toByte() }
+        binFile.writeBytes(pcmBytes)
+
+        val parsed = AudioCdEngine.parseCueSheet(cueText, binFile.length(), binFile.absolutePath)
+        assertEquals("Midnight Sessions", parsed.discTitle)
+        assertEquals(2, parsed.tracks.size)
+        val t1 = parsed.tracks[0]
+        assertEquals("Neon Drive", t1.title)
+        assertEquals("USRC12600001", t1.isrc)
+        assertEquals(75L, t1.startSector) // INDEX 01 is at 00:01:00 = 75 sectors
+
+        val reader = IsoImageReader()
+        reader.openLocalFile(binFile).use { src ->
+            // WAV rip check
+            val wavOut = ByteArrayOutputStream()
+            AudioRipperEncoder.ripTrackToStream(src, t1, AudioRipFormat.WAV, "Midnight Sessions", wavOut)
+            val wav = wavOut.toByteArray()
+            assertEquals("RIFF", String(wav, 0, 4))
+            assertEquals("WAVE", String(wav, 8, 4))
+            assertEquals(44 + t1.sectorCount.toInt() * 2352, wav.size)
+
+            // FLAC rip check
+            val flacOut = ByteArrayOutputStream()
+            AudioRipperEncoder.ripTrackToStream(src, t1, AudioRipFormat.FLAC, "Midnight Sessions", flacOut)
+            val flac = flacOut.toByteArray()
+            assertEquals("fLaC", String(flac, 0, 4))
+            assertTrue(flac.size > 128)
+
+            // MP3 320 kbps rip check
+            val mp3Out = ByteArrayOutputStream()
+            AudioRipperEncoder.ripTrackToStream(src, t1, AudioRipFormat.MP3_320, "Midnight Sessions", mp3Out)
+            val mp3 = mp3Out.toByteArray()
+            assertEquals("ID3", String(mp3, 0, 3))
+            val hasMp3Sync = (0 until mp3.size - 1).any { idx ->
+                (mp3[idx].toInt() and 0xFF) == 0xFF && (mp3[idx + 1].toInt() and 0xFF) == 0xFB
+            }
+            assertTrue(hasMp3Sync)
+        }
+    }
+
+    @Test
+    fun `floppy disk engine builds valid 1_44m fat12 image with custom label and injected file`() = runBlocking {
+        val geom = FloppyDiskEngine.geometryFromPreset(FloppyPreset.FLOPPY_1_44M)
+        val payload = "ECHO HELLO FROM DISCFORGE\r\n".toByteArray()
+        val floppyBytes = FloppyDiskEngine.buildFloppyImageBytes(
+            streamResolver = ContentStreamResolver(null),
+            geometry = geom,
+            volumeLabel = "MSDOS622",
+            files = listOf(FloppyInputFile("AUTOEXEC.BAT", FileContentSource.InMemoryBytes(payload)))
+        )
+
+        assertEquals(1_474_560, floppyBytes.size)
+        assertEquals(0x55, floppyBytes[510].toInt() and 0xFF)
+        assertEquals(0xAA, floppyBytes[511].toInt() and 0xFF)
+        assertEquals(512, BinaryPrimitives.getU16LE(floppyBytes, 11))
+        assertEquals(2880, BinaryPrimitives.getU16LE(floppyBytes, 19))
+
+        // Root directory starts at sector 1 + 2*9 = 19 (offset 19 * 512 = 9728)
+        val rootDirStart = 19 * 512
+        val volLabel = String(floppyBytes, rootDirStart, 8).trim()
+        assertEquals("MSDOS622", volLabel)
+        // Next 32-byte slot holds AUTOEXEC.BAT -> "AUTOEXECBAT"
+        val fileEntry = String(floppyBytes, rootDirStart + 32, 11)
+        assertEquals("AUTOEXECBAT", fileEntry)
+        assertEquals(payload.size.toLong(), BinaryPrimitives.getU32LE(floppyBytes, rootDirStart + 32 + 28))
+    }
+
+    @Test
+    fun `disc converter engine roundtrips iso to bin cue to iso and builds mdf mds`() = runBlocking {
+        val (root, _) = buildSampleTree()
+        val writer = DiscImageWriterEngine(ContentStreamResolver(null))
+        val isoFile = File(tempFolder.root, "source.iso")
+        FileOutputStream(isoFile).use { os ->
+            writer.writeImage(
+                root = root,
+                fsConfig = FileSystemConfig(preset = FileSystemPreset.ISO_9660_JOLIET),
+                capacityConfig = DiscCapacityConfig(),
+                metadata = DiscMetadata(volumeLabel = "CONV_TEST"),
+                bootConfig = BootConfig(),
+                outputStream = os
+            ).toList()
+        }
+
+        val reader = IsoImageReader()
+        val binFile = File(tempFolder.root, "converted.bin")
+        val cueOut = ByteArrayOutputStream()
+        reader.openLocalFile(isoFile).use { src ->
+            FileOutputStream(binFile).use { os ->
+                DiscConverterEngine.convertImage(
+                    source = src,
+                    sourceFilename = isoFile.name,
+                    targetFormat = DiscConvertFormat.BIN_CUE,
+                    primaryOut = os,
+                    sidecarOut = cueOut,
+                    primaryOutputFilename = binFile.name
+                )
+            }
+        }
+        assertEquals(0L, binFile.length() % 2352L)
+        assertTrue(cueOut.toString().contains("MODE1/2352"))
+
+        val roundtripIso = File(tempFolder.root, "roundtrip.iso")
+        reader.openLocalFile(binFile).use { src ->
+            FileOutputStream(roundtripIso).use { os ->
+                DiscConverterEngine.convertImage(
+                    source = src,
+                    sourceFilename = binFile.name,
+                    targetFormat = DiscConvertFormat.ISO,
+                    primaryOut = os,
+                    sidecarOut = null,
+                    primaryOutputFilename = roundtripIso.name
+                )
+            }
+        }
+        assertEquals(isoFile.length(), roundtripIso.length())
+        assertArrayEquals(isoFile.readBytes(), roundtripIso.readBytes())
+
+        val mdfFile = File(tempFolder.root, "converted.mdf")
+        val mdsOut = ByteArrayOutputStream()
+        reader.openLocalFile(isoFile).use { src ->
+            FileOutputStream(mdfFile).use { os ->
+                DiscConverterEngine.convertImage(
+                    source = src,
+                    sourceFilename = isoFile.name,
+                    targetFormat = DiscConvertFormat.MDF_MDS,
+                    primaryOut = os,
+                    sidecarOut = mdsOut,
+                    primaryOutputFilename = mdfFile.name
+                )
+            }
+        }
+        val mdsBytes = mdsOut.toByteArray()
+        assertEquals("MEDIA DESCRIPTOR", String(mdsBytes, 0, 16))
+        assertEquals(binFile.length(), mdfFile.length())
+    }
+
+    @Test
+    fun `disc utils engine inspects fat12 and roundtrips fixed vhd cleanly`() = runBlocking {
+        val rawFloppy = FloppyDiskEngine.buildFloppyImageBytes(
+            streamResolver = ContentStreamResolver(null),
+            geometry = FloppyDiskEngine.geometryFromPreset(FloppyPreset.FLOPPY_720K),
+            volumeLabel = "UTILS720"
+        )
+        val rawFile = File(tempFolder.root, "disk720.img").apply { writeBytes(rawFloppy) }
+        val vhdFile = File(tempFolder.root, "disk720.vhd")
+        val unpackedFile = File(tempFolder.root, "disk720_unpacked.img")
+
+        val reader = IsoImageReader()
+        reader.openLocalFile(rawFile).use { src ->
+            val rawInfo = DiscUtilsEngine.inspectContainerAndFilesystems(src, rawFile.name)
+            assertTrue(rawInfo.detectedContainer.contains("FAT12"))
+            assertFalse(rawInfo.isVhdFixed)
+
+            FileOutputStream(vhdFile).use { os ->
+                DiscUtilsEngine.convertRawImgToFixedVhd(src, os)
+            }
+        }
+
+        assertEquals(rawFloppy.size.toLong() + 512L, vhdFile.length())
+        reader.openLocalFile(vhdFile).use { src ->
+            val vhdInfo = DiscUtilsEngine.inspectContainerAndFilesystems(src, vhdFile.name)
+            assertTrue(vhdInfo.isVhdFixed)
+            assertTrue(vhdInfo.detectedContainer.contains("Fixed Hard Disk"))
+
+            FileOutputStream(unpackedFile).use { os ->
+                DiscUtilsEngine.convertFixedVhdToRawImg(src, os)
+            }
+        }
+        assertArrayEquals(rawFloppy, unpackedFile.readBytes())
+    }
+
+    @Test
+    fun `audio cd template disallows bootable sectors even if stale bootConfig is passed`() = runBlocking {
+        val audioTpl = TemplateRepository.allTemplates.first { it.id == DiscTemplateId.AUDIO_CD }
+        assertEquals(SectorMode.AUDIO_2352, audioTpl.defaultCapacity.sectorMode)
+        assertEquals(OutputImageFormat.BIN_CUE, audioTpl.defaultFileSystem.outputFormat)
+
+        val pcm588Frames = ByteArray(44 + 588 * 4).apply {
+            "RIFF".toByteArray().copyInto(this, 0)
+            BinaryPrimitives.putU32LE(this, 4, (36 + 588 * 4).toLong())
+            "WAVE".toByteArray().copyInto(this, 8)
+            "fmt ".toByteArray().copyInto(this, 12)
+            BinaryPrimitives.putU32LE(this, 16, 16L)
+            BinaryPrimitives.putU16LE(this, 20, 1)
+            BinaryPrimitives.putU16LE(this, 22, 2)
+            BinaryPrimitives.putU32LE(this, 24, 44100L)
+            BinaryPrimitives.putU32LE(this, 28, 176400L)
+            BinaryPrimitives.putU16LE(this, 32, 4)
+            BinaryPrimitives.putU16LE(this, 34, 16)
+            "data".toByteArray().copyInto(this, 36)
+            BinaryPrimitives.putU32LE(this, 40, (588 * 4).toLong())
+        }
+        val audioRoot = DiscFolder(
+            id = "root",
+            name = "ROOT",
+            parentId = null,
+            children = listOf(
+                DiscFile("t1", "01.wav", "root", source = FileContentSource.InMemoryBytes(pcm588Frames))
+            )
+        )
+        val staleBoot = BootConfig(
+            enabled = true,
+            bootImageName = "dos.img",
+            bootImageSource = FileContentSource.InMemoryBytes(ByteArray(1_474_560)),
+            bootImageSize = 1_474_560L,
+            emulationType = BootEmulationType.FLOPPY_1_44
+        )
+        val binFile = File(tempFolder.root, "audio_only.bin")
+        val cueOut = ByteArrayOutputStream()
+        FileOutputStream(binFile).use { os ->
+            DiscImageWriterEngine(ContentStreamResolver(null)).writeImage(
+                root = audioRoot,
+                fsConfig = audioTpl.defaultFileSystem,
+                capacityConfig = audioTpl.defaultCapacity,
+                metadata = DiscMetadata(volumeLabel = "PURE_AUDIO"),
+                bootConfig = staleBoot,
+                outputStream = os,
+                cueOutputStream = cueOut,
+                binFilenameForCue = "audio_only.bin"
+            ).toList()
+        }
+        // Raw CD-DA sectors must match pure audio track size with no ISO/El Torito boot volume descriptor
+        assertEquals(2352L, binFile.length())
+        assertTrue(cueOut.toString().contains("TRACK 01 AUDIO"))
+        assertFalse(cueOut.toString().contains("MODE1"))
+    }
 }
 
 

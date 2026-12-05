@@ -429,7 +429,10 @@ data class ImageInspectionResult(
     val bootDetails: String?,
     val bootEntries: List<InspectedBootEntry> = emptyList(),
     val entries: List<InspectedDiscEntry>,
-    val integrity: IntegrityCheckResult
+    val integrity: IntegrityCheckResult,
+    val isAudioCd: Boolean = false,
+    val audioTracks: List<InspectedAudioTrack> = emptyList(),
+    val cueSheetSource: String? = null
 )
 
 data class ImageChecksumResult(
@@ -438,6 +441,83 @@ data class ImageChecksumResult(
     val sha256: String,
     val byteCount: Long
 )
+
+enum class CueSubcodeFlag(val code: String, val label: String) {
+    DCP("DCP", "DCP (Digital Copy Permitted)"),
+    FOUR_CH("4CH", "4CH (Quad / 4-Channel Audio)"),
+    PRE("PRE", "PRE (50/15µs Pre-Emphasis)"),
+    SCMS("SCMS", "SCMS (Serial Copy Management)")
+}
+
+data class AudioCdDiscMetadata(
+    val albumTitle: String = "",
+    val albumPerformer: String = "",
+    val songwriter: String = "",
+    val genre: String = "Audio CD",
+    val date: String = "",
+    val catalogMcn: String = "",
+    val discId: String = "",
+    val comment: String = "Authored with DiscForge Audio CD Engine (16-bit 44.1 kHz PCM)"
+)
+
+data class AudioTrackMetadata(
+    val title: String = "",
+    val performer: String = "",
+    val songwriter: String = "",
+    val isrc: String = "",
+    val flags: Set<CueSubcodeFlag> = emptySet(),
+    val pregapMsf: String = "",
+    val postgapMsf: String = "",
+    val index00PauseFrames: Long = 0L
+)
+
+enum class AudioRipFormat(val extension: String, val mimeType: String, val label: String) {
+    WAV("wav", "audio/wav", "WAV (16-bit 44.1 kHz PCM)"),
+    FLAC("flac", "audio/flac", "FLAC (Lossless 16-bit)"),
+    MP3_320("mp3", "audio/mpeg", "MP3 (320 kbps CBR)")
+}
+
+data class InspectedAudioTrack(
+    val trackNumber: Int,
+    val title: String,
+    val performer: String = "",
+    val isrc: String = "",
+    val flags: Set<CueSubcodeFlag> = emptySet(),
+    val startSector: Long,
+    val sectorCount: Long,
+    val durationMsf: String,
+    val binUriString: String
+)
+
+enum class FloppyPreset(
+    val label: String,
+    val tracks: Int,
+    val heads: Int,
+    val sectorsPerTrack: Int,
+    val mediaByte: Int,
+    val sectorsPerCluster: Int,
+    val rootDirEntries: Int,
+    val sectorsPerFat: Int,
+    val bootEmulation: BootEmulationType?
+) {
+    FLOPPY_360K("360 KB (5.25\" DS/DD)", 40, 2, 9, 0xFD, 2, 112, 2, null),
+    FLOPPY_720K("720 KB (3.5\" DS/DD)", 80, 2, 9, 0xF9, 2, 112, 3, null),
+    FLOPPY_1_20M("1.2 MB (5.25\" DS/HD)", 80, 2, 15, 0xF9, 1, 224, 7, BootEmulationType.FLOPPY_1_20),
+    FLOPPY_1_44M("1.44 MB (3.5\" DS/HD)", 80, 2, 18, 0xF0, 1, 224, 9, BootEmulationType.FLOPPY_1_44),
+    FLOPPY_1_68M_DMF("1.68 MB DMF (3.5\" MS)", 80, 2, 21, 0xF0, 2, 224, 5, null),
+    FLOPPY_2_88M("2.88 MB (3.5\" DS/ED)", 80, 2, 36, 0xF0, 2, 240, 9, BootEmulationType.FLOPPY_2_88),
+    CUSTOM("Custom CHS Floppy", 80, 2, 18, 0xF0, 1, 224, 9, BootEmulationType.FLOPPY_1_44);
+
+    val totalSectors: Int get() = tracks * heads * sectorsPerTrack
+    val totalBytes: Long get() = totalSectors.toLong() * 512L
+}
+
+enum class DiscConvertFormat(val extension: String, val label: String, val description: String) {
+    ISO("iso", "ISO (.iso)", "Standard 2048 B/sector optical disc image"),
+    BIN_CUE("bin", "BIN / CUE (.bin + .cue)", "Raw 2352 B/sector image with CUE track sheet"),
+    MDF_MDS("mdf", "MDF / MDS (.mdf + .mds)", "Alcohol 120% raw 2352 B image + Media Descriptor sidecar"),
+    IMG_RAW("img", "Raw Optical IMG (.img)", "Unpacked 2048 B/sector raw optical image")
+}
 
 @JsonClass(generateAdapter = true)
 data class RecentProjectRecord(
@@ -452,3 +532,4 @@ data class RecentProjectRecord(
     val updatedAtMillis: Long,
     val lastOutputUri: String? = null
 )
+

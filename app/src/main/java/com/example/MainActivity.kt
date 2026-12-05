@@ -1,7 +1,9 @@
 package com.example
 
+import android.Manifest
 import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -19,6 +21,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -30,8 +33,9 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import com.example.model.InspectedDiscEntry
-import com.example.model.OutputImageFormat
+import com.example.model.*
+import com.example.service.DiscNotificationHelper
+import com.example.storage.SafDocumentHelper
 import com.example.ui.components.ImageBuildProgressDialog
 import com.example.ui.screens.*
 import com.example.ui.theme.DiscForgeTheme
@@ -42,6 +46,7 @@ import com.example.ui.viewmodel.DiscForgeViewModel
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        DiscNotificationHelper.ensureChannels(this)
 
         enableEdgeToEdge()
         setContent {
@@ -71,7 +76,10 @@ class MainActivity : ComponentActivity() {
             }
 
             DiscForgeTheme(themeMode = settings.themeMode) {
-                DiscForgeApp(viewModel = viewModel, incomingUri = intent?.data)
+                DiscForgeApp(
+                    viewModel = viewModel,
+                    incomingUri = intent?.data
+                )
             }
         }
     }
@@ -83,6 +91,7 @@ fun DiscForgeApp(
     viewModel: DiscForgeViewModel,
     incomingUri: Uri?
 ) {
+    val context = LocalContext.current
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: AppDestination.DASHBOARD.route
@@ -91,6 +100,7 @@ fun DiscForgeApp(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val recentProjects by viewModel.recentProjects.collectAsStateWithLifecycle()
     val buildProgress by viewModel.buildProgress.collectAsStateWithLifecycle()
+    val isBuildDialogMinimized by viewModel.isBuildDialogMinimized.collectAsStateWithLifecycle()
     val inspectedImage by viewModel.inspectedImage.collectAsStateWithLifecycle()
     val isInspecting by viewModel.isInspecting.collectAsStateWithLifecycle()
     val explorerStatus by viewModel.explorerStatus.collectAsStateWithLifecycle()
@@ -99,10 +109,44 @@ fun DiscForgeApp(
     val isComputingChecksums by viewModel.isComputingChecksums.collectAsStateWithLifecycle()
     val processingMessage by viewModel.processingMessage.collectAsStateWithLifecycle()
 
+    val floppyFiles by viewModel.floppyFiles.collectAsStateWithLifecycle()
+    val floppyStatus by viewModel.floppyStatus.collectAsStateWithLifecycle()
+    val converterSourceFilename by viewModel.converterSourceFilename.collectAsStateWithLifecycle()
+    val converterSourceBytes by viewModel.converterSourceBytes.collectAsStateWithLifecycle()
+    val converterDetectedLayout by viewModel.converterDetectedLayout.collectAsStateWithLifecycle()
+    val converterProgress by viewModel.converterProgress.collectAsStateWithLifecycle()
+    val converterIsConverting by viewModel.converterIsConverting.collectAsStateWithLifecycle()
+    val converterStatus by viewModel.converterStatus.collectAsStateWithLifecycle()
+    val discUtilsAnalysis by viewModel.discUtilsAnalysis.collectAsStateWithLifecycle()
+    val discUtilsSectorLba by viewModel.discUtilsSectorLba.collectAsStateWithLifecycle()
+    val discUtilsSectorHex by viewModel.discUtilsSectorHex.collectAsStateWithLifecycle()
+    val discUtilsStatus by viewModel.discUtilsStatus.collectAsStateWithLifecycle()
+
+    val requestNotificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !DiscNotificationHelper.hasNotificationPermission(context)) {
+            requestNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
     var pendingBinUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingBinDisplayName by remember { mutableStateOf("disc_image.bin") }
     var pendingExtractEntry by remember { mutableStateOf<InspectedDiscEntry?>(null) }
     var pendingExtractFolderPrefix by remember { mutableStateOf<String?>(null) }
-    var pendingWavSourceFile by remember { mutableStateOf<com.example.model.DiscFile?>(null) }
+    var pendingWavSourceFile by remember { mutableStateOf<DiscFile?>(null) }
+    var pendingRipTrack by remember { mutableStateOf<InspectedAudioTrack?>(null) }
+    var pendingRipFormat by remember { mutableStateOf(AudioRipFormat.WAV) }
+    var pendingRipAllFormat by remember { mutableStateOf(AudioRipFormat.WAV) }
+
+    var pendingFloppyParams by remember {
+        mutableStateOf<FloppyExportRequest?>(null)
+    }
+    var pendingConvertFormat by remember { mutableStateOf(DiscConvertFormat.ISO) }
+    var pendingConvertPrimaryUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingConvertPrimaryName by remember { mutableStateOf("converted.bin") }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -182,10 +226,10 @@ fun DiscForgeApp(
         ActivityResultContracts.CreateDocument("text/plain")
     ) { cueUri ->
         val binUri = pendingBinUri
+        val actualBinName = pendingBinDisplayName
         pendingBinUri = null
         if (binUri != null) {
-            val baseName = (projectState.metadata.volumeLabel.ifBlank { "disc_image" }) + ".bin"
-            viewModel.startImageCreation(outputUri = binUri, cueUri = cueUri, binDisplayName = baseName)
+            viewModel.startImageCreation(outputUri = binUri, cueUri = cueUri, binDisplayName = actualBinName)
         }
     }
 
@@ -193,8 +237,12 @@ fun DiscForgeApp(
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { binUri ->
         if (binUri != null) {
+            val resolvedName = SafDocumentHelper.resolveDisplayName(context, binUri)
+                ?.takeIf { it.isNotBlank() }
+                ?: (projectState.suggestedOutputBaseName() + ".bin")
             pendingBinUri = binUri
-            val cueName = (projectState.metadata.volumeLabel.ifBlank { "disc_image" }) + ".cue"
+            pendingBinDisplayName = resolvedName
+            val cueName = resolvedName.substringBeforeLast('.') + ".cue"
             createCueLauncher.launch(cueName)
         }
     }
@@ -245,6 +293,129 @@ fun DiscForgeApp(
         }
     }
 
+    // Explorer CUE / BIN & Audio CD Ripper Launchers
+    val openCueForExplorerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.openCueSheetForExplorer(uri)
+    }
+
+    val locateBinForCueLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.locateAudioBinForExplorer(uri)
+    }
+
+    val ripSingleTrackLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("audio/*")
+    ) { destUri ->
+        val track = pendingRipTrack
+        val format = pendingRipFormat
+        pendingRipTrack = null
+        if (destUri != null && track != null) {
+            viewModel.ripSingleAudioTrack(track, format, destUri)
+        }
+    }
+
+    val ripAllTreeLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        val format = pendingRipAllFormat
+        if (treeUri != null) {
+            viewModel.ripAllAudioTracksToTree(format, treeUri)
+        }
+    }
+
+    // Floppy Creator Launchers
+    val floppyAddFilesLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) viewModel.addFloppyFiles(uris)
+    }
+
+    val exportFloppyImgLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { destUri ->
+        val req = pendingFloppyParams
+        pendingFloppyParams = null
+        if (destUri != null && req != null) {
+            viewModel.exportFloppyImg(
+                preset = req.preset,
+                tracks = req.tracks,
+                heads = req.heads,
+                spt = req.spt,
+                volumeLabel = req.volumeLabel,
+                oemName = req.oemName,
+                writeBootStub = req.writeBootStub,
+                destUri = destUri
+            )
+        }
+    }
+
+    // CDs Converter Launchers
+    val pickConverterSourceLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.pickConverterSourceUri(uri)
+    }
+
+    val convertSidecarOutputLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { sidecarUri ->
+        val primaryUri = pendingConvertPrimaryUri
+        val fmt = pendingConvertFormat
+        val primaryName = pendingConvertPrimaryName
+        pendingConvertPrimaryUri = null
+        if (primaryUri != null) {
+            viewModel.convertOpticalImage(fmt, primaryUri, sidecarUri, primaryName)
+        }
+    }
+
+    val convertPrimaryOutputLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { primaryUri ->
+        if (primaryUri != null) {
+            val fmt = pendingConvertFormat
+            val resolvedPrimary = SafDocumentHelper.resolveDisplayName(context, primaryUri)
+                ?.takeIf { it.isNotBlank() }
+                ?: ("converted." + fmt.extension)
+            if (fmt == DiscConvertFormat.BIN_CUE || fmt == DiscConvertFormat.MDF_MDS) {
+                pendingConvertPrimaryUri = primaryUri
+                pendingConvertPrimaryName = resolvedPrimary
+                val sidecarExt = if (fmt == DiscConvertFormat.BIN_CUE) "cue" else "mds"
+                val sidecarName = resolvedPrimary.substringBeforeLast('.') + ".$sidecarExt"
+                convertSidecarOutputLauncher.launch(sidecarName)
+            } else {
+                viewModel.convertOpticalImage(fmt, primaryUri, null, resolvedPrimary)
+            }
+        }
+    }
+
+    // DiscUtils Launchers
+    val discUtilsOpenLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.openDiscUtilsUri(uri)
+    }
+
+    val discUtilsSector0Launcher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        if (uri != null) viewModel.extractDiscUtilsSector0(uri)
+    }
+
+    val discUtilsVhdOutputLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        if (uri != null) viewModel.convertDiscUtilsImgToVhd(uri)
+    }
+
+    val discUtilsImgOutputLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        if (uri != null) viewModel.convertDiscUtilsVhdToImg(uri)
+    }
+
     val primaryNavItems = listOf(
         Triple(AppDestination.DASHBOARD, Icons.Filled.Dashboard, "Home"),
         Triple(AppDestination.AUTHOR, Icons.Filled.CreateNewFolder, "Author"),
@@ -273,6 +444,20 @@ fun DiscForgeApp(
                                 modifier = Modifier.testTag("top_back_button")
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                            }
+                        }
+                    },
+                    actions = {
+                        val activeBuild = buildProgress
+                        if (activeBuild != null && isBuildDialogMinimized &&
+                            !activeBuild.isCompleted && !activeBuild.isCancelled && activeBuild.errorMessage == null
+                        ) {
+                            FilledTonalButton(
+                                onClick = viewModel::reopenBuildDialog,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.testTag("top_resume_build_chip")
+                            ) {
+                                Text("Building ${(activeBuild.percentage * 100f).toInt()}%", style = MaterialTheme.typography.labelMedium)
                             }
                         }
                     }
@@ -411,10 +596,7 @@ fun DiscForgeApp(
                             onRegenerateCue = viewModel::regenerateCueSheetFromTracks,
                             onLoadCueFile = { loadCueLauncher.launch(arrayOf("*/*")) },
                             onSaveCueFile = {
-                                val cueName = (projectState.metadata.volumeLabel
-                                    .lowercase()
-                                    .replace(Regex("[^a-z0-9_-]"), "_")
-                                    .ifBlank { "disc_image" }) + ".cue"
+                                val cueName = projectState.suggestedOutputBaseName() + ".cue"
                                 saveCueLauncher.launch(cueName)
                             },
                             onDropUris = viewModel::addFilesFromUris,
@@ -426,16 +608,17 @@ fun DiscForgeApp(
                                 if (dest.route in primaryRoutes) switchPrimaryTab(dest) else openScreen(dest)
                             },
                             onCreateImageClick = {
-                                val baseName = projectState.metadata.volumeLabel
-                                    .lowercase()
-                                    .replace(Regex("[^a-z0-9_-]"), "_")
-                                    .ifBlank { "disc_image" }
+                                val baseName = projectState.suggestedOutputBaseName()
                                 if (projectState.fsConfig.outputFormat == OutputImageFormat.BIN_CUE) {
                                     createBinLauncher.launch("$baseName.bin")
                                 } else {
                                     createIsoLauncher.launch("$baseName.iso")
                                 }
-                            }
+                            },
+                            onUpdateAudioCdMetadata = viewModel::updateAudioCdMetadata,
+                            onUpdateAudioTrackMetadata = viewModel::updateAudioTrackMetadata,
+                            onNavigateFloppyCreator = { openScreen(AppDestination.FLOPPY_CREATOR) },
+                            onAttachWorkspaceFileAsBoot = viewModel::attachWorkspaceFileAsBoot
                         )
                     }
 
@@ -446,6 +629,20 @@ fun DiscForgeApp(
                             statusMessage = explorerStatus,
                             extractionMessage = extractionProgress,
                             onOpenIsoClick = { openIsoLauncher.launch(arrayOf("*/*")) },
+                            onOpenCueSheetClick = { openCueForExplorerLauncher.launch(arrayOf("*/*")) },
+                            onLocateAudioBinClick = { locateBinForCueLauncher.launch(arrayOf("*/*")) },
+                            onRipAudioTrackClick = { track, format ->
+                                pendingRipTrack = track
+                                pendingRipFormat = format
+                                val cleanTitle = track.title.replace(Regex("[/\\\\:*?\"<>|]"), "_").ifBlank {
+                                    "Track_%02d".format(track.trackNumber)
+                                }
+                                ripSingleTrackLauncher.launch("%02d - %s.%s".format(track.trackNumber, cleanTitle, format.extension))
+                            },
+                            onRipAllAudioTracksClick = { format ->
+                                pendingRipAllFormat = format
+                                ripAllTreeLauncher.launch(null)
+                            },
                             onExtractAllClick = {
                                 pendingExtractFolderPrefix = null
                                 extractTreeLauncher.launch(null)
@@ -501,28 +698,112 @@ fun DiscForgeApp(
                         )
                     }
 
+                    composable(AppDestination.FLOPPY_CREATOR.route) {
+                        FloppyCreatorScreen(
+                            attachedFiles = floppyFiles,
+                            statusMessage = floppyStatus,
+                            onPickFilesToInject = { floppyAddFilesLauncher.launch(arrayOf("*/*")) },
+                            onRemoveFileAt = viewModel::removeFloppyFile,
+                            onClearFiles = viewModel::clearFloppyFiles,
+                            onExportFloppyImg = { preset, tracks, heads, spt, vol, oem, stub ->
+                                pendingFloppyParams = FloppyExportRequest(preset, tracks, heads, spt, vol, oem, stub)
+                                val stem = vol.lowercase().replace(Regex("[^a-z0-9_-]"), "_").ifBlank { "floppy" }
+                                exportFloppyImgLauncher.launch("${stem}_${preset.totalSectors / 2}k.img")
+                            },
+                            onAttachAsElToritoBoot = { preset, tracks, heads, spt, vol, oem, stub ->
+                                viewModel.buildAndAttachFloppyToElTorito(preset, tracks, heads, spt, vol, oem, stub) {
+                                    switchPrimaryTab(AppDestination.AUTHOR)
+                                }
+                            }
+                        )
+                    }
+
+                    composable(AppDestination.CONVERTER.route) {
+                        DiscConverterScreen(
+                            sourceFilename = converterSourceFilename,
+                            sourceBytes = converterSourceBytes,
+                            detectedLayout = converterDetectedLayout,
+                            isConverting = converterIsConverting,
+                            conversionProgress = converterProgress,
+                            statusMessage = converterStatus,
+                            onPickSourceImage = { pickConverterSourceLauncher.launch(arrayOf("*/*")) },
+                            onConvertClick = { targetFmt ->
+                                pendingConvertFormat = targetFmt
+                                val stem = (converterSourceFilename?.substringBeforeLast('.') ?: "converted")
+                                    .lowercase()
+                                    .replace(Regex("[^a-z0-9_-]"), "_")
+                                    .ifBlank { "converted_disc" }
+                                convertPrimaryOutputLauncher.launch("$stem.${targetFmt.extension}")
+                            }
+                        )
+                    }
+
+                    composable(AppDestination.DISCUTILS.route) {
+                        DiscUtilsScreen(
+                            analysis = discUtilsAnalysis,
+                            activeSectorLba = discUtilsSectorLba,
+                            activeSectorHex = discUtilsSectorHex,
+                            statusMessage = discUtilsStatus,
+                            onOpenImageForDiscUtils = { discUtilsOpenLauncher.launch(arrayOf("*/*")) },
+                            onReadSectorLba = viewModel::readDiscUtilsSector,
+                            onExtractBootSector512 = {
+                                val stem = discUtilsAnalysis?.filename?.substringBeforeLast('.') ?: "disk"
+                                discUtilsSector0Launcher.launch("${stem}_mbr_bootsec.bin")
+                            },
+                            onConvertImgToFixedVhd = {
+                                val stem = discUtilsAnalysis?.filename?.substringBeforeLast('.') ?: "disk"
+                                discUtilsVhdOutputLauncher.launch("$stem.vhd")
+                            },
+                            onConvertVhdToRawImg = {
+                                val stem = discUtilsAnalysis?.filename?.substringBeforeLast('.') ?: "disk"
+                                discUtilsImgOutputLauncher.launch("$stem.img")
+                            }
+                        )
+                    }
+
                     composable(AppDestination.SETTINGS.route) {
                         SettingsScreen(
                             settings = settings,
                             onUpdateSettings = viewModel::updateSettings,
                             onClearRecentProjects = viewModel::clearRecentProjects,
-                            onOpenAbout = { openScreen(AppDestination.ABOUT) }
+                            onOpenAbout = { openScreen(AppDestination.ABOUT) },
+                            onOpenLicense = { openScreen(AppDestination.LICENSE) },
+                            onOpenOpenSourceLicenses = { openScreen(AppDestination.OPEN_SOURCE_LICENSES) },
+                            onOpenPrivacyPolicy = { openScreen(AppDestination.PRIVACY_POLICY) }
                         )
                     }
 
                     composable(AppDestination.ABOUT.route) {
-                        AboutScreen()
+                        AboutScreen(
+                            onOpenLicense = { openScreen(AppDestination.LICENSE) },
+                            onOpenOpenSourceLicenses = { openScreen(AppDestination.OPEN_SOURCE_LICENSES) },
+                            onOpenPrivacyPolicy = { openScreen(AppDestination.PRIVACY_POLICY) }
+                        )
+                    }
+
+                    composable(AppDestination.LICENSE.route) {
+                        LicenseScreen()
+                    }
+
+                    composable(AppDestination.OPEN_SOURCE_LICENSES.route) {
+                        OpenSourceLicensesScreen()
+                    }
+
+                    composable(AppDestination.PRIVACY_POLICY.route) {
+                        PrivacyPolicyScreen()
                     }
                 }
             }
         }
     }
 
-    buildProgress?.let { progress ->
+    val currentProgress = buildProgress
+    if (currentProgress != null && !isBuildDialogMinimized) {
         ImageBuildProgressDialog(
-            progress = progress,
+            progress = currentProgress,
             onCancel = viewModel::cancelImageBuild,
-            onDismiss = viewModel::dismissBuildProgress
+            onDismiss = viewModel::dismissBuildProgress,
+            onMinimize = viewModel::minimizeBuildDialog
         )
     }
 
@@ -544,3 +825,13 @@ fun DiscForgeApp(
         )
     }
 }
+
+private data class FloppyExportRequest(
+    val preset: FloppyPreset,
+    val tracks: Int,
+    val heads: Int,
+    val spt: Int,
+    val volumeLabel: String,
+    val oemName: String,
+    val writeBootStub: Boolean
+)

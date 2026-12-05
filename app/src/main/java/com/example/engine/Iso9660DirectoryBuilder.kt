@@ -41,7 +41,11 @@ internal data class PlannedDir(
     var udfFidRelLba: Long = 0L,
     var udfFidBytes: Long = 0L,
     var udfUniqueId: Long = 0L
-)
+) {
+    override fun equals(other: Any?): Boolean = this === other
+    override fun hashCode(): Int = System.identityHashCode(this)
+    override fun toString(): String = "PlannedDir(dirNumber=$dirNumber, isoName=$isoName, jolietName=$jolietName)"
+}
 
 internal object Iso9660DirectoryBuilder {
 
@@ -57,7 +61,26 @@ internal object Iso9660DirectoryBuilder {
         val little = ByteArrayOutputStream()
         val big = ByteArrayOutputStream()
 
-        for (dir in allDirsBfs) {
+        val orderedDirs = if (!isJoliet) {
+            allDirsBfs
+        } else {
+            val result = mutableListOf<PlannedDir>()
+            val q = ArrayDeque<PlannedDir>()
+            if (allDirsBfs.isNotEmpty()) {
+                q.add(allDirsBfs.first())
+                while (q.isNotEmpty()) {
+                    val cur = q.removeFirst()
+                    result.add(cur)
+                    cur.subDirs.sortedBy { it.jolietName }.forEach { q.add(it) }
+                }
+            }
+            result
+        }
+
+        val dirNumMap = java.util.IdentityHashMap<PlannedDir, Int>(orderedDirs.size)
+        orderedDirs.forEachIndexed { index, d -> dirNumMap[d] = index + 1 }
+
+        for (dir in orderedDirs) {
             val idBytes = if (dir.parent == null) {
                 byteArrayOf(0x00)
             } else if (isJoliet) {
@@ -67,7 +90,7 @@ internal object Iso9660DirectoryBuilder {
             }
             val len = idBytes.size.coerceAtMost(255)
             val lba = if (isJoliet) dir.jolietDirLba else dir.isoDirLba
-            val parentNum = dir.parent?.dirNumber ?: 1
+            val parentNum = if (dir.parent == null) 1 else (dirNumMap[dir.parent] ?: 1)
 
             // L-Path record
             little.write(len)
@@ -432,11 +455,15 @@ internal object Iso9660DirectoryBuilder {
             putJolietPadded(sec, 318, 128, metadata.publisherId)
             putJolietPadded(sec, 446, 128, metadata.publisherId)
             putJolietPadded(sec, 574, 128, metadata.applicationId.ifBlank { "DISCFORGE" })
+            putJolietPadded(sec, 702, 36, "")
+            putJolietPadded(sec, 739, 36, "")
+            putJolietPadded(sec, 776, 36, "")
         } else {
             putAsciiPadded(sec, 190, 128, metadata.volumeLabel.uppercase().ifBlank { "DISCFORGE" })
             putAsciiPadded(sec, 318, 128, metadata.publisherId.uppercase())
             putAsciiPadded(sec, 446, 128, metadata.publisherId.uppercase())
             putAsciiPadded(sec, 574, 128, metadata.applicationId.uppercase().ifBlank { "DISCFORGE" })
+            sec.fill(0x20, 702, 813) // Copyright / Abstract / Bibliographic File IDs
         }
 
         putIso17DateTime(sec, 813, metadata.creationTimestampMillis)

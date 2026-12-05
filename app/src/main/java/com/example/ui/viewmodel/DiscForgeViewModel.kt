@@ -17,6 +17,8 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 
 import android.content.Intent
+import com.example.service.DiscNotificationHelper
+import com.example.service.DiscProcessingService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -29,8 +31,14 @@ enum class AppDestination(val route: String, val label: String) {
     TEMPLATES("templates", "Templates"),
     CAPACITY("capacity", "Capacity"),
     PROPERTIES("properties", "Properties"),
+    FLOPPY_CREATOR("floppy_creator", "Floppy Creator"),
+    CONVERTER("converter", "CDs Converter"),
+    DISCUTILS("discutils", "DiscUtils"),
     SETTINGS("settings", "Settings"),
-    ABOUT("about", "About")
+    ABOUT("about", "About"),
+    LICENSE("license", "App License"),
+    OPEN_SOURCE_LICENSES("oss_licenses", "Open Source Licenses"),
+    PRIVACY_POLICY("privacy_policy", "Privacy Policy")
 }
 
 data class DiscProjectUiState(
@@ -42,6 +50,8 @@ data class DiscProjectUiState(
     val fsConfig: FileSystemConfig = FileSystemConfig(),
     val capacityConfig: DiscCapacityConfig = DiscCapacityConfig(),
     val metadata: DiscMetadata = DiscMetadata(),
+    val audioCdMetadata: AudioCdDiscMetadata = AudioCdDiscMetadata(),
+    val trackMetadataMap: Map<String, AudioTrackMetadata> = emptyMap(),
     val bootConfig: BootConfig = BootConfig(),
     val sortField: DiscSortField = DiscSortField.NAME,
     val sortAscending: Boolean = true,
@@ -89,6 +99,27 @@ data class DiscProjectUiState(
     val supportedFormatSpec: DiscSupportedFormatSpec? by lazy {
         DiscFormatRules.formatSpecForTemplate(activeTemplate?.id)
     }
+
+    fun suggestedOutputBaseName(): String {
+        val rawCandidate = if (capacityConfig.sectorMode == SectorMode.AUDIO_2352) {
+            audioCdMetadata.albumTitle.ifBlank {
+                projectName.takeUnless {
+                    it.isBlank() || it.startsWith("Untitled", true) || it == "New Disc Project" || it == "Audio CD (CD-DA)"
+                } ?: ""
+            }.ifBlank { metadata.volumeLabel }
+        } else {
+            projectName.takeUnless {
+                it.isBlank() || it.startsWith("Untitled", true) || it == "New Disc Project"
+            } ?: metadata.volumeLabel
+        }
+        return rawCandidate
+            .trim()
+            .replace(Regex("[^a-zA-Z0-9_-]"), "_")
+            .replace(Regex("_+"), "_")
+            .trim('_')
+            .lowercase()
+            .ifBlank { "disc_image" }
+    }
 }
 
 class DiscForgeViewModel(application: Application) : AndroidViewModel(application) {
@@ -110,7 +141,13 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _buildProgress = MutableStateFlow<ImageCreationProgress?>(null)
     val buildProgress: StateFlow<ImageCreationProgress?> = _buildProgress.asStateFlow()
+    private val _isBuildDialogMinimized = MutableStateFlow(false)
+    val isBuildDialogMinimized: StateFlow<Boolean> = _isBuildDialogMinimized.asStateFlow()
     private var activeBuildJob: Job? = null
+
+    private val activeBackgroundTaskTitles = LinkedHashMap<String, String>()
+    private var lastOsProgressUpdateMs: Long = 0L
+    private var lastOsProgressPercent: Int = -1
 
     private val _inspectedImage = MutableStateFlow<ImageInspectionResult?>(null)
     val inspectedImage: StateFlow<ImageInspectionResult?> = _inspectedImage.asStateFlow()
@@ -132,6 +169,42 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _processingMessage = MutableStateFlow<String?>(null)
     val processingMessage: StateFlow<String?> = _processingMessage.asStateFlow()
+
+    // Explorer CUE / BIN state
+    private var pendingCueText: String? = null
+    private var pendingCueFilename: String? = null
+
+    // Floppy Disk Creator state
+    private val _floppyFiles = MutableStateFlow<List<FloppyInputFile>>(emptyList())
+    val floppyFiles: StateFlow<List<FloppyInputFile>> = _floppyFiles.asStateFlow()
+    private val _floppyStatus = MutableStateFlow<String?>(null)
+    val floppyStatus: StateFlow<String?> = _floppyStatus.asStateFlow()
+
+    // CDs Converter state
+    private var converterSourceUri: Uri? = null
+    private val _converterSourceFilename = MutableStateFlow<String?>(null)
+    val converterSourceFilename: StateFlow<String?> = _converterSourceFilename.asStateFlow()
+    private val _converterSourceBytes = MutableStateFlow(0L)
+    val converterSourceBytes: StateFlow<Long> = _converterSourceBytes.asStateFlow()
+    private val _converterDetectedLayout = MutableStateFlow<DetectedOpticalImageLayout?>(null)
+    val converterDetectedLayout: StateFlow<DetectedOpticalImageLayout?> = _converterDetectedLayout.asStateFlow()
+    private val _converterProgress = MutableStateFlow(0f)
+    val converterProgress: StateFlow<Float> = _converterProgress.asStateFlow()
+    private val _converterIsConverting = MutableStateFlow(false)
+    val converterIsConverting: StateFlow<Boolean> = _converterIsConverting.asStateFlow()
+    private val _converterStatus = MutableStateFlow<String?>(null)
+    val converterStatus: StateFlow<String?> = _converterStatus.asStateFlow()
+
+    // DiscUtils state
+    private var discUtilsSourceUri: Uri? = null
+    private val _discUtilsAnalysis = MutableStateFlow<DiscUtilsAnalysis?>(null)
+    val discUtilsAnalysis: StateFlow<DiscUtilsAnalysis?> = _discUtilsAnalysis.asStateFlow()
+    private val _discUtilsSectorLba = MutableStateFlow(0L)
+    val discUtilsSectorLba: StateFlow<Long> = _discUtilsSectorLba.asStateFlow()
+    private val _discUtilsSectorHex = MutableStateFlow("")
+    val discUtilsSectorHex: StateFlow<String> = _discUtilsSectorHex.asStateFlow()
+    private val _discUtilsStatus = MutableStateFlow<String?>(null)
+    val discUtilsStatus: StateFlow<String?> = _discUtilsStatus.asStateFlow()
 
     private var activeSectorSource: RandomAccessSectorSource? = null
 
@@ -165,23 +238,38 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
             volumeLabel = template.defaultVolumeLabel,
             preserveLegacyAutorun = preserveLegacy
         )
+        val defaultAudioMeta = if (template.id == DiscTemplateId.AUDIO_CD) {
+            AudioCdDiscMetadata(albumTitle = "My Audio Album", albumPerformer = "Artist")
+        } else {
+            AudioCdDiscMetadata()
+        }
+        val effectiveProjectName = if (template.id == DiscTemplateId.AUDIO_CD) {
+            "My Audio Album"
+        } else {
+            template.title
+        }
         val initialCue = buildDefaultCueForState(
             root = root,
             fsConfig = template.defaultFileSystem,
             capacityConfig = template.defaultCapacity,
             volumeLabel = template.defaultVolumeLabel,
-            publisherId = _projectState.value.metadata.publisherId
+            publisherId = _projectState.value.metadata.publisherId,
+            audioCdMeta = defaultAudioMeta,
+            trackMetaMap = emptyMap(),
+            projectName = effectiveProjectName
         )
         _projectState.update {
             it.copy(
                 projectId = UUID.randomUUID().toString(),
-                projectName = template.title,
+                projectName = effectiveProjectName,
                 activeTemplate = template,
                 rootFolder = root,
                 currentFolderId = "root",
                 fsConfig = template.defaultFileSystem,
                 capacityConfig = template.defaultCapacity,
                 metadata = it.metadata.copy(volumeLabel = template.defaultVolumeLabel),
+                audioCdMetadata = defaultAudioMeta,
+                trackMetadataMap = emptyMap(),
                 bootConfig = if (template.id in setOf(
                         DiscTemplateId.BOOTABLE_DVD,
                         DiscTemplateId.BOOTABLE_DATA_CD,
@@ -205,7 +293,10 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun updateProjectName(name: String) {
-        _projectState.update { it.copy(projectName = name) }
+        _projectState.update { state ->
+            val next = state.copy(projectName = name)
+            next.withSyncedCue(next.rootFolder)
+        }
     }
 
     fun updateMetadata(transform: (DiscMetadata) -> DiscMetadata) {
@@ -218,19 +309,48 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun updateAudioCdMetadata(transform: (AudioCdDiscMetadata) -> AudioCdDiscMetadata) {
+        _projectState.update { state ->
+            val updated = transform(state.audioCdMetadata)
+            val updatedProjectName = if (updated.albumTitle.isNotBlank() && state.capacityConfig.sectorMode == SectorMode.AUDIO_2352) {
+                updated.albumTitle
+            } else state.projectName
+            state.copy(
+                audioCdMetadata = updated,
+                projectName = updatedProjectName,
+                cueManuallyEdited = false
+            ).withSyncedCue(state.rootFolder, "Updated Audio CD metadata & subcodes")
+        }
+    }
+
+    fun updateAudioTrackMetadata(fileId: String, meta: AudioTrackMetadata) {
+        _projectState.update { state ->
+            val nextMap = state.trackMetadataMap.toMutableMap()
+            nextMap[fileId] = meta
+            state.copy(
+                trackMetadataMap = nextMap,
+                cueManuallyEdited = false
+            ).withSyncedCue(state.rootFolder, "Updated track subcode & metadata")
+        }
+    }
+
     fun updateFileSystemConfig(transform: (FileSystemConfig) -> FileSystemConfig) {
         _projectState.update { state ->
             val updatedFs = transform(state.fsConfig)
             val updatedCap = state.capacityConfig.copy(sectorMode = updatedFs.sectorMode)
-            val next = state.copy(fsConfig = updatedFs, capacityConfig = updatedCap)
+            val updatedBoot = if (updatedFs.sectorMode == SectorMode.AUDIO_2352) BootConfig() else state.bootConfig
+            val next = state.copy(fsConfig = updatedFs, capacityConfig = updatedCap, bootConfig = updatedBoot)
             if (updatedFs.outputFormat == OutputImageFormat.BIN_CUE && (!state.cueManuallyEdited || state.cueSheetText.isBlank())) {
                 next.copy(
                     cueSheetText = buildDefaultCueForState(
-                        next.rootFolder,
-                        updatedFs,
-                        updatedCap,
-                        next.metadata.volumeLabel,
-                        next.metadata.publisherId
+                        root = next.rootFolder,
+                        fsConfig = updatedFs,
+                        capacityConfig = updatedCap,
+                        volumeLabel = next.metadata.volumeLabel,
+                        publisherId = next.metadata.publisherId,
+                        audioCdMeta = next.audioCdMetadata,
+                        trackMetaMap = next.trackMetadataMap,
+                        projectName = next.projectName
                     )
                 )
             } else next
@@ -241,15 +361,19 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         _projectState.update { state ->
             val updatedCap = transform(state.capacityConfig)
             val updatedFs = state.fsConfig.copy(sectorMode = updatedCap.sectorMode)
-            val next = state.copy(capacityConfig = updatedCap, fsConfig = updatedFs)
+            val updatedBoot = if (updatedCap.sectorMode == SectorMode.AUDIO_2352) BootConfig() else state.bootConfig
+            val next = state.copy(capacityConfig = updatedCap, fsConfig = updatedFs, bootConfig = updatedBoot)
             if (updatedFs.outputFormat == OutputImageFormat.BIN_CUE && (!state.cueManuallyEdited || state.cueSheetText.isBlank())) {
                 next.copy(
                     cueSheetText = buildDefaultCueForState(
-                        next.rootFolder,
-                        updatedFs,
-                        updatedCap,
-                        next.metadata.volumeLabel,
-                        next.metadata.publisherId
+                        root = next.rootFolder,
+                        fsConfig = updatedFs,
+                        capacityConfig = updatedCap,
+                        volumeLabel = next.metadata.volumeLabel,
+                        publisherId = next.metadata.publisherId,
+                        audioCdMeta = next.audioCdMetadata,
+                        trackMetaMap = next.trackMetadataMap,
+                        projectName = next.projectName
                     )
                 )
             } else next
@@ -262,25 +386,42 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
             val updatedRoot = if (state.activeTemplate?.id == DiscTemplateId.VCD_2_0) {
                 VcdAuthoringEngine.regenerateVcdControlFiles(state.rootFolder, updatedMeta.volumeLabel)
             } else state.rootFolder
+            val updatedBoot = if (newConfig.sectorMode == SectorMode.AUDIO_2352) BootConfig() else state.bootConfig
             state.copy(
                 metadata = updatedMeta,
                 rootFolder = updatedRoot,
                 capacityConfig = newConfig,
                 fsConfig = state.fsConfig.copy(sectorMode = newConfig.sectorMode),
+                bootConfig = updatedBoot,
                 statusBanner = "Applied ${newConfig.mediaPreset.displayName}: ${CapacityCalculator.formatBytes(newConfig.totalUserCapacityBytes)} (${newConfig.totalSectors} sectors)"
             )
         }
     }
 
     fun updateBootConfig(transform: (BootConfig) -> BootConfig) {
-        _projectState.update { it.copy(bootConfig = transform(it.bootConfig)) }
+        _projectState.update { state ->
+            if (state.capacityConfig.sectorMode == SectorMode.AUDIO_2352) {
+                state.copy(bootConfig = BootConfig())
+            } else {
+                state.copy(bootConfig = transform(state.bootConfig))
+            }
+        }
     }
 
     fun setBootImageUri(uri: Uri) {
+        if (_projectState.value.capacityConfig.sectorMode == SectorMode.AUDIO_2352) {
+            _projectState.update {
+                it.copy(
+                    bootConfig = BootConfig(),
+                    statusBanner = "Bootable Disc is not supported on Audio CD templates."
+                )
+            }
+            return
+        }
         viewModelScope.launch {
             _processingMessage.value = "Processing..... Inspecting boot image..."
             try {
-                val (docFile, inferred) = withContext(Dispatchers.IO) {
+                val (resolvedName, resolvedSource, inferred, note) = withContext(Dispatchers.IO) {
                     runCatching {
                         appContext.contentResolver.takePersistableUriPermission(
                             uri,
@@ -288,34 +429,187 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                         )
                     }
                     val doc = SafDocumentHelper.resolveDocumentFile(appContext, uri, "boot")
-                    val header = ByteArray(512)
-                    var readBytes = 0
+                    val rawSize = doc.source.sizeBytes
+
+                    // Read up to 16 MB into memory when size is unknown/zero or compact, or first 512 bytes otherwise
+                    val readLimit = if (rawSize <= 0L || rawSize <= 16L * 1024L * 1024L) 16 * 1024 * 1024 else 512
+                    val probeBuf = java.io.ByteArrayOutputStream()
+                    var fullyRead = false
                     runCatching {
                         appContext.contentResolver.openInputStream(uri)?.use { ins ->
-                            while (readBytes < 512) {
-                                val n = ins.read(header, readBytes, 512 - readBytes)
-                                if (n <= 0) break
-                                readBytes += n
+                            val tmp = ByteArray(16 * 1024)
+                            var total = 0
+                            while (total < readLimit) {
+                                val want = minOf(tmp.size, readLimit - total)
+                                val n = ins.read(tmp, 0, want)
+                                if (n < 0) {
+                                    fullyRead = true
+                                    break
+                                }
+                                if (n > 0) {
+                                    probeBuf.write(tmp, 0, n)
+                                    total += n
+                                }
                             }
+                            if (!fullyRead && ins.read() < 0) fullyRead = true
                         }
                     }
-                    doc to inferBootDefaults(doc.name, doc.source.sizeBytes, header, readBytes)
+                    val bytes = probeBuf.toByteArray()
+
+                    // 1. Check for .IMZ / .ZIP compressed floppy image (PK\x03\x04)
+                    if (bytes.size >= 4 &&
+                        bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte() &&
+                        bytes[2] == 0x03.toByte() && bytes[3] == 0x04.toByte() &&
+                        fullyRead
+                    ) {
+                        var extractedEntryName: String? = null
+                        var extractedBytes: ByteArray? = null
+                        runCatching {
+                            java.util.zip.ZipInputStream(bytes.inputStream()).use { zis ->
+                                var entry = zis.nextEntry
+                                while (entry != null) {
+                                    if (!entry.isDirectory) {
+                                        val en = entry.name.lowercase()
+                                        if (extractedBytes == null || en.endsWith(".ima") || en.endsWith(".img") || en.endsWith(".bin") || en.endsWith(".bif")) {
+                                            extractedEntryName = entry.name.substringAfterLast('/')
+                                            extractedBytes = zis.readBytes()
+                                            if (en.endsWith(".ima") || en.endsWith(".img") || en.endsWith(".bin") || en.endsWith(".bif")) break
+                                        }
+                                    }
+                                    entry = zis.nextEntry
+                                }
+                            }
+                        }
+                        val validExtracted = extractedBytes
+                        if (validExtracted != null && validExtracted.isNotEmpty()) {
+                            val inf = inferBootDefaults(extractedEntryName ?: doc.name, validExtracted.size.toLong(), validExtracted, minOf(512, validExtracted.size))
+                            return@withContext BootAttachmentResolution(
+                                name = extractedEntryName ?: doc.name,
+                                source = FileContentSource.InMemoryBytes(validExtracted),
+                                inferred = inf,
+                                note = "Unzipped from .IMZ/.ZIP archive"
+                            )
+                        }
+                    }
+
+                    // 2. Check if user picked a full .ISO that already contains an El Torito boot image
+                    val hasCd001AtPvd = (bytes.size >= 32768 + 6 &&
+                        String(bytes, 32769, 5, java.nio.charset.StandardCharsets.US_ASCII) == "CD001")
+                    if (doc.name.endsWith(".iso", ignoreCase = true) || hasCd001AtPvd) {
+                        val extractedIsoBoot = runCatching {
+                            imageReader.openSafUri(appContext, uri).use { secSrc ->
+                                val info = imageReader.inspectImage(secSrc, doc.name, uri.toString())
+                                val primaryBoot = info.bootEntries.firstOrNull()
+                                if (info.isBootable && primaryBoot != null) {
+                                    val bootSize = primaryBoot.estimatedSizeBytes.coerceIn(512L, 32L * 1024L * 1024L)
+                                    val secCount = ((bootSize + 2047L) / 2048L).toInt()
+                                    val outBaos = java.io.ByteArrayOutputStream()
+                                    for (s in 0 until secCount) {
+                                        outBaos.write(secSrc.readSector(primaryBoot.bootImageLba + s))
+                                    }
+                                    val rawExtracted = outBaos.toByteArray()
+                                    val trimmed = if (rawExtracted.size > bootSize.toInt()) rawExtracted.copyOf(bootSize.toInt()) else rawExtracted
+                                    val inf = InferredBootSettings(
+                                        platform = primaryBoot.platform,
+                                        emulationType = primaryBoot.emulationType,
+                                        loadSegment = primaryBoot.loadSegment,
+                                        sectorsToLoad = primaryBoot.sectorCount.coerceAtLeast(1),
+                                        patchBootInfoTable = primaryBoot.hasBootInfoTable
+                                    )
+                                    BootAttachmentResolution(
+                                        name = "${doc.name.substringBeforeLast('.')}_eltorito.img",
+                                        source = FileContentSource.InMemoryBytes(trimmed),
+                                        inferred = inf,
+                                        note = "Extracted El Torito boot image from ${doc.name}"
+                                    )
+                                } else null
+                            }
+                        }.getOrNull()
+                        if (extractedIsoBoot != null) {
+                            return@withContext extractedIsoBoot
+                        }
+                    }
+
+                    // 3. Regular boot image (.img / .ima / .bin / .bif / .efi)
+                    val finalSource = if (fullyRead && bytes.isNotEmpty()) {
+                        FileContentSource.InMemoryBytes(bytes)
+                    } else {
+                        doc.source
+                    }
+                    val actualSize = finalSource.sizeBytes
+                    val inf = inferBootDefaults(doc.name, actualSize, bytes, minOf(512, bytes.size))
+                    BootAttachmentResolution(doc.name, finalSource, inf, null)
                 }
 
                 _projectState.update {
+                    val bannerExtra = if (note != null) " ($note)" else ""
                     it.copy(
                         bootConfig = it.bootConfig.copy(
                             enabled = true,
-                            bootImageName = docFile.name,
-                            bootImageSource = docFile.source,
-                            bootImageSize = docFile.source.sizeBytes,
+                            bootImageName = resolvedName,
+                            bootImageSource = resolvedSource,
+                            bootImageSize = resolvedSource.sizeBytes,
                             emulationType = inferred.emulationType,
                             platform = inferred.platform,
                             loadSegment = inferred.loadSegment,
                             sectorsToLoad = inferred.sectorsToLoad,
                             patchBootInfoTable = inferred.patchBootInfoTable
                         ),
-                        statusBanner = "Attached boot image: ${docFile.name} (${inferred.emulationType.label})"
+                        statusBanner = "Attached boot image: $resolvedName (${inferred.emulationType.label})$bannerExtra"
+                    )
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to attach boot image", e)
+                _projectState.update {
+                    it.copy(statusBanner = "Failed to inspect boot image: ${e.localizedMessage}")
+                }
+            } finally {
+                _processingMessage.value = null
+            }
+        }
+    }
+
+    fun attachWorkspaceFileAsBoot(file: DiscFile) {
+        if (_projectState.value.capacityConfig.sectorMode == SectorMode.AUDIO_2352) {
+            _projectState.update {
+                it.copy(
+                    bootConfig = BootConfig(),
+                    statusBanner = "Bootable Disc is not supported on Audio CD templates."
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            _processingMessage.value = "Processing..... Reading ${file.name}..."
+            try {
+                val (resolvedSource, inferred) = withContext(Dispatchers.IO) {
+                    val bytes = ByteArray(minOf(512, file.source.sizeBytes.toInt().coerceAtLeast(512)))
+                    var readLen = 0
+                    runCatching {
+                        streamResolver.openStream(file.source).use { ins ->
+                            while (readLen < bytes.size) {
+                                val n = ins.read(bytes, readLen, bytes.size - readLen)
+                                if (n <= 0) break
+                                readLen += n
+                            }
+                        }
+                    }
+                    file.source to inferBootDefaults(file.name, file.source.sizeBytes, bytes, readLen)
+                }
+                _projectState.update {
+                    it.copy(
+                        bootConfig = it.bootConfig.copy(
+                            enabled = true,
+                            bootImageName = file.name,
+                            bootImageSource = resolvedSource,
+                            bootImageSize = resolvedSource.sizeBytes,
+                            emulationType = inferred.emulationType,
+                            platform = inferred.platform,
+                            loadSegment = inferred.loadSegment,
+                            sectorsToLoad = inferred.sectorsToLoad,
+                            patchBootInfoTable = inferred.patchBootInfoTable
+                        ),
+                        statusBanner = "Attached '${file.name}' as El Torito boot image (${inferred.emulationType.label})"
                     )
                 }
             } finally {
@@ -323,6 +617,13 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
     }
+
+    private data class BootAttachmentResolution(
+        val name: String,
+        val source: FileContentSource,
+        val inferred: InferredBootSettings,
+        val note: String?
+    )
 
     fun setSecondaryEfiBootImageUri(uri: Uri) {
         viewModelScope.launch {
@@ -394,17 +695,23 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
             )
         }
 
-        if (hasBootSig && bytesPerSec == 512) {
-            when {
-                fatSectors == 2400L || sizeBytes == 1_228_800L -> return InferredBootSettings(
-                    BootPlatform.X86_BIOS, BootEmulationType.FLOPPY_1_20, 0x07C0, 1, false
-                )
-                fatSectors == 2880L || sizeBytes == 1_474_560L -> return InferredBootSettings(
-                    BootPlatform.X86_BIOS, BootEmulationType.FLOPPY_1_44, 0x07C0, 1, false
-                )
-                fatSectors == 5760L || sizeBytes == 2_949_120L -> return InferredBootSettings(
-                    BootPlatform.X86_BIOS, BootEmulationType.FLOPPY_2_88, 0x07C0, 1, false
-                )
+        // Exact floppy sizes or FAT BPB geometry (MS-DOS, Windows 95/98/ME boot disks)
+        if (sizeBytes == 1_228_800L || (hasBootSig && bytesPerSec == 512 && fatSectors in 2380L..2420L)) {
+            return InferredBootSettings(BootPlatform.X86_BIOS, BootEmulationType.FLOPPY_1_20, 0x07C0, 1, false)
+        }
+        if (sizeBytes == 1_474_560L || (hasBootSig && bytesPerSec == 512 && fatSectors in 2860L..2900L)) {
+            return InferredBootSettings(BootPlatform.X86_BIOS, BootEmulationType.FLOPPY_1_44, 0x07C0, 1, false)
+        }
+        if (sizeBytes == 2_949_120L || (hasBootSig && bytesPerSec == 512 && fatSectors in 5740L..5780L)) {
+            return InferredBootSettings(BootPlatform.X86_BIOS, BootEmulationType.FLOPPY_2_88, 0x07C0, 1, false)
+        }
+
+        // MBR Partitioned Hard Disk Image (> 3 MB with 0x55AA and a valid partition entry)
+        if (hasBootSig && sizeBytes > 3_000_000L) {
+            val partType0 = header[450].toInt() and 0xFF
+            val partType1 = header[466].toInt() and 0xFF
+            if (partType0 != 0 || partType1 != 0) {
+                return InferredBootSettings(BootPlatform.X86_BIOS, BootEmulationType.HARD_DISK, 0x07C0, 1, false)
             }
         }
 
@@ -422,12 +729,18 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
             )
         }
 
-        val allSectors = ((sizeBytes + 511L) / 512L).coerceIn(1L, 65535L).toInt()
+        // Safe NO_EMULATION fallback: NEVER attempt to load > 64KB (e.g. 2880 sectors) at 0x07C0 in BIOS real mode,
+        // as overwriting VGA/EBDA memory causes ultra-slow ATAPI reads followed by VM freeze/crash.
+        val safeSectors = if (sizeBytes > 65_536L || sizeBytes <= 0L) {
+            4
+        } else {
+            ((sizeBytes + 511L) / 512L).coerceIn(1L, 128L).toInt()
+        }
         return InferredBootSettings(
             platform = BootPlatform.X86_BIOS,
             emulationType = BootEmulationType.NO_EMULATION,
             loadSegment = 0x07C0,
-            sectorsToLoad = allSectors,
+            sectorsToLoad = safeSectors,
             patchBootInfoTable = false
         )
     }
@@ -611,7 +924,13 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun convertAudioFileToWav(entry: DiscFile, outputUri: Uri) {
         viewModelScope.launch {
+            val taskId = "wav_${System.currentTimeMillis()}"
             _processingMessage.value = "Processing..... Converting '${entry.name}' to 16-bit 44.1 kHz WAV..."
+            beginBackgroundTask(
+                taskId = taskId,
+                title = "Converting ${entry.name} to WAV",
+                message = "Decoding 16-bit 44.1 kHz PCM audio..."
+            )
             try {
                 val wavBytes = withContext(Dispatchers.IO) {
                     appContext.contentResolver.openOutputStream(outputUri, "wt")?.use { out ->
@@ -623,17 +942,31 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                         )
                     } ?: throw IllegalStateException("Cannot open output WAV destination")
                 }
+                val summary = CapacityCalculator.formatBytes(wavBytes)
                 _projectState.update {
                     it.copy(
-                        statusBanner = "Converted '${entry.name}' to 16-bit WAV (${CapacityCalculator.formatBytes(wavBytes)})"
+                        statusBanner = "Converted '${entry.name}' to 16-bit WAV ($summary)"
                     )
                 }
+                finishBackgroundTask(
+                    taskId = taskId,
+                    title = "Audio Converted to WAV",
+                    message = "${entry.name} converted to 16-bit WAV ($summary).",
+                    isSuccess = true
+                )
             } catch (e: Exception) {
                 Log.e(TAG, "Audio conversion to WAV failed", e)
                 SafDocumentHelper.deleteDocumentSilently(appContext, outputUri)
+                val msg = e.localizedMessage ?: "Audio conversion error"
                 _projectState.update {
-                    it.copy(statusBanner = "WAV conversion failed: ${e.localizedMessage}")
+                    it.copy(statusBanner = "WAV conversion failed: $msg")
                 }
+                finishBackgroundTask(
+                    taskId = taskId,
+                    title = "WAV Conversion Failed",
+                    message = "${entry.name}: $msg",
+                    isSuccess = false
+                )
             } finally {
                 _processingMessage.value = null
             }
@@ -646,9 +979,23 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun startImageCreation(outputUri: Uri, cueUri: Uri? = null, binDisplayName: String = "disc_image.bin") {
         val state = _projectState.value
+        val isAudioCd = state.capacityConfig.sectorMode == SectorMode.AUDIO_2352
+        val taskId = "build_${System.currentTimeMillis()}"
+        val jobTitle = if (isAudioCd) {
+            "Building Audio CD ($binDisplayName)"
+        } else {
+            "Mastering ${state.projectName}"
+        }
+
+        _isBuildDialogMinimized.value = false
         activeBuildJob?.cancel()
         activeBuildJob = viewModelScope.launch {
             var succeeded = false
+            beginBackgroundTask(
+                taskId = taskId,
+                title = jobTitle,
+                message = "Writing optical sectors in background..."
+            )
             try {
                 val outStream = appContext.contentResolver.openOutputStream(outputUri, "wt")
                     ?: throw IllegalStateException("Cannot open destination URI for writing")
@@ -665,9 +1012,16 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                             outputStream = os,
                             cueOutputStream = cs,
                             binFilenameForCue = binDisplayName,
-                            customCueSheetText = state.cueSheetText.takeIf { it.isNotBlank() && state.cueManuallyEdited }
+                            customCueSheetText = state.cueSheetText.takeIf { it.isNotBlank() && state.cueManuallyEdited },
+                            audioCdMetadata = state.audioCdMetadata,
+                            trackMetadataMap = state.trackMetadataMap
                         ).collect { progress ->
                             _buildProgress.value = progress
+                            updateBackgroundTaskProgress(
+                                taskId = taskId,
+                                detail = progress.currentOperation,
+                                progressFloat = progress.percentage
+                            )
                             if (progress.isCompleted) {
                                 succeeded = true
                             }
@@ -676,21 +1030,22 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 }
 
                 if (succeeded) {
+                    var completionDetail = "Created $binDisplayName (${CapacityCalculator.formatBytes(_buildProgress.value?.totalBytes ?: 0L)})"
                     if (settings.value.verifyAfterWrite && cueUri == null) {
                         _buildProgress.value = _buildProgress.value?.copy(
                             currentOperation = "Verifying written ISO structure..."
                         )
+                        updateBackgroundTaskProgress(taskId, "Verifying written ISO structure...", 0.99f)
                         try {
                             val verified = imageReader.openSafUri(appContext, outputUri).use { src ->
                                 imageReader.inspectImage(src, binDisplayName, outputUri.toString())
                             }
-                            _buildProgress.value = _buildProgress.value?.copy(
-                                currentOperation = if (verified.integrity.isValid) {
-                                    "Completed & Verified: ${verified.fileCount} file(s), ${verified.sectorCount} sectors (${verified.filesystemSummary})"
-                                } else {
-                                    "Image written with verification notice: ${verified.integrity.summary}"
-                                }
-                            )
+                            completionDetail = if (verified.integrity.isValid) {
+                                "Completed & Verified: ${verified.fileCount} file(s), ${verified.sectorCount} sectors (${verified.filesystemSummary})"
+                            } else {
+                                "Image written with verification notice: ${verified.integrity.summary}"
+                            }
+                            _buildProgress.value = _buildProgress.value?.copy(currentOperation = completionDetail)
                         } catch (verifyEx: Exception) {
                             Log.w(TAG, "Post-write verification skipped", verifyEx)
                         }
@@ -711,6 +1066,12 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                             lastOutputUri = outputUri.toString()
                         )
                     )
+                    finishBackgroundTask(
+                        taskId = taskId,
+                        title = if (isAudioCd) "Audio CD Completed" else "Disc Image Completed",
+                        message = completionDetail,
+                        isSuccess = true
+                    )
                 }
             } catch (e: CancellationException) {
                 SafDocumentHelper.deleteDocumentSilently(appContext, outputUri)
@@ -724,10 +1085,17 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                     totalSectors = 0L,
                     isCancelled = true
                 )
+                finishBackgroundTask(
+                    taskId = taskId,
+                    title = "Disc Build Cancelled",
+                    message = "$jobTitle was cancelled and incomplete files were removed.",
+                    isSuccess = false
+                )
             } catch (e: Exception) {
                 Log.e(TAG, "Image generation failed", e)
                 SafDocumentHelper.deleteDocumentSilently(appContext, outputUri)
                 if (cueUri != null) SafDocumentHelper.deleteDocumentSilently(appContext, cueUri)
+                val errMsg = e.localizedMessage ?: "Write error or insufficient storage."
                 _buildProgress.value = ImageCreationProgress(
                     currentOperation = "Image generation failed",
                     bytesWritten = 0L,
@@ -735,7 +1103,13 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                     currentFilename = "",
                     sectorsWritten = 0L,
                     totalSectors = 0L,
-                    errorMessage = e.localizedMessage ?: "Write error or insufficient storage."
+                    errorMessage = errMsg
+                )
+                finishBackgroundTask(
+                    taskId = taskId,
+                    title = "Disc Build Failed",
+                    message = errMsg,
+                    isSuccess = false
                 )
             }
         }
@@ -745,9 +1119,18 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         activeBuildJob?.cancel()
     }
 
+    fun minimizeBuildDialog() {
+        _isBuildDialogMinimized.value = true
+    }
+
+    fun reopenBuildDialog() {
+        _isBuildDialogMinimized.value = false
+    }
+
     fun dismissBuildProgress() {
         if (activeBuildJob?.isActive != true) {
             _buildProgress.value = null
+            _isBuildDialogMinimized.value = false
         }
     }
 
@@ -990,7 +1373,16 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun DiscProjectUiState.withSyncedCue(newRoot: DiscFolder, banner: String? = null): DiscProjectUiState {
         val updatedCue = if (!cueManuallyEdited && fsConfig.outputFormat == OutputImageFormat.BIN_CUE) {
-            buildDefaultCueForState(newRoot, fsConfig, capacityConfig, metadata.volumeLabel, metadata.publisherId)
+            buildDefaultCueForState(
+                root = newRoot,
+                fsConfig = fsConfig,
+                capacityConfig = capacityConfig,
+                volumeLabel = metadata.volumeLabel,
+                publisherId = metadata.publisherId,
+                audioCdMeta = audioCdMetadata,
+                trackMetaMap = trackMetadataMap,
+                projectName = projectName
+            )
         } else cueSheetText
         return copy(
             rootFolder = newRoot,
@@ -1004,18 +1396,31 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         fsConfig: FileSystemConfig,
         capacityConfig: DiscCapacityConfig,
         volumeLabel: String,
-        publisherId: String
+        publisherId: String,
+        audioCdMeta: AudioCdDiscMetadata = AudioCdDiscMetadata(),
+        trackMetaMap: Map<String, AudioTrackMetadata> = emptyMap(),
+        projectName: String = ""
     ): String {
         if (fsConfig.outputFormat != OutputImageFormat.BIN_CUE) return ""
-        val binName = volumeLabel.lowercase().replace(Regex("[^a-z0-9_-]"), "_").ifBlank { "disc_image" } + ".bin"
+        val baseTitle = audioCdMeta.albumTitle.ifBlank {
+            projectName.takeUnless { it.isBlank() || it.startsWith("Untitled", true) || it == "New Disc Project" } ?: ""
+        }.ifBlank { volumeLabel }
+        val binName = baseTitle.trim()
+            .replace(Regex("[^a-zA-Z0-9_-]"), "_")
+            .replace(Regex("_+"), "_")
+            .trim('_')
+            .lowercase()
+            .ifBlank { "disc_image" } + ".bin"
         if (capacityConfig.sectorMode == SectorMode.AUDIO_2352) {
             val tracks = AudioCdEngine.collectOrderedAudioTracks(root)
             return AudioCdEngine.buildAudioCdCueSheet(
                 binFilename = binName,
-                title = volumeLabel.ifBlank { "Audio CD" },
-                performer = publisherId.ifBlank { "DiscForge" },
+                title = baseTitle.ifBlank { "My Audio Album" },
+                performer = audioCdMeta.albumPerformer.ifBlank { publisherId.ifBlank { "Artist" } },
                 trackTitles = tracks.map { it.name },
-                trackSectorCounts = tracks.map { AudioCdEngine.estimateAudioCdTrackSectors(it) }
+                trackSectorCounts = tracks.map { AudioCdEngine.estimateAudioCdTrackSectors(it) },
+                discMeta = audioCdMeta,
+                trackMetaList = tracks.map { trackMetaMap[it.id] ?: AudioTrackMetadata() }
             )
         }
         val mode = when (capacityConfig.sectorMode) {
@@ -1064,6 +1469,13 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         val source = activeSectorSource ?: return
         val inspected = _inspectedImage.value ?: return
         viewModelScope.launch {
+            val taskId = "extract_${System.currentTimeMillis()}"
+            val label = folderPrefix ?: inspected.filename
+            beginBackgroundTask(
+                taskId = taskId,
+                title = "Extracting $label",
+                message = "Preparing extraction..."
+            )
             try {
                 val targetEntries = inspected.entries.filter { entry ->
                     if (folderPrefix == null) true
@@ -1088,17 +1500,750 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                     val parentRel = relPath.substringBeforeLast('/', "")
                     val parentDirUri = SafDocumentHelper.ensureSubfolderInTree(appContext, treeUri, parentRel)
                     val outUri = SafDocumentHelper.createFileInDirectory(appContext, parentDirUri, file.name)
-                    _extractionProgress.value = "Extracting (${index + 1}/${files.size}): ${file.name}"
+                    val opMsg = "Extracting (${index + 1}/${files.size}): ${file.name}"
+                    _extractionProgress.value = opMsg
+                    updateBackgroundTaskProgress(
+                        taskId = taskId,
+                        detail = opMsg,
+                        progressFloat = (index.toFloat() / files.size.coerceAtLeast(1))
+                    )
                     appContext.contentResolver.openOutputStream(outUri, "wt")?.use { out ->
                         imageReader.extractEntryToStream(source, file, out)
                     }
                 }
-                _extractionProgress.value = "Extracted ${files.size} file(s) successfully"
+                val doneMsg = "Extracted ${files.size} file(s) successfully"
+                _extractionProgress.value = doneMsg
+                finishBackgroundTask(
+                    taskId = taskId,
+                    title = "Extraction Completed",
+                    message = doneMsg,
+                    isSuccess = true
+                )
             } catch (e: Exception) {
                 Log.e(TAG, "Batch extraction failed", e)
-                _extractionProgress.value = "Extraction error: ${e.localizedMessage}"
+                val err = e.localizedMessage ?: "Extraction error"
+                _extractionProgress.value = "Extraction error: $err"
+                finishBackgroundTask(
+                    taskId = taskId,
+                    title = "Extraction Failed",
+                    message = err,
+                    isSuccess = false
+                )
             }
         }
+    }
+
+    // ---------------- Audio CD Explorer (.CUE / .BIN) & Ripper ----------------
+
+    fun openCueSheetForExplorer(uri: Uri) {
+        viewModelScope.launch {
+            _isInspecting.value = true
+            _processingMessage.value = "Processing..... Parsing .CUE sheet..."
+            try {
+                runCatching {
+                    appContext.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+                val (cueName, cueText) = withContext(Dispatchers.IO) {
+                    val name = SafDocumentHelper.resolveDisplayName(appContext, uri) ?: "audio_cd.cue"
+                    val text = appContext.contentResolver.openInputStream(uri)?.use { ins ->
+                        ins.bufferedReader().readText()
+                    } ?: throw IllegalStateException("Unable to read .CUE sheet")
+                    name to text
+                }
+                pendingCueText = cueText
+                pendingCueFilename = cueName
+
+                val existingBin = _inspectedImage.value?.takeIf {
+                    it.uriString.isNotBlank() && (it.imageFormat.contains("BIN", true) || it.sectorSize == 2352)
+                }
+                val result = if (existingBin != null && activeSectorSource != null) {
+                    imageReader.inspectCueSheetWithBin(
+                        cueFilename = cueName,
+                        cueText = cueText,
+                        binSource = activeSectorSource,
+                        binFilename = existingBin.filename,
+                        binUriString = existingBin.uriString
+                    )
+                } else {
+                    imageReader.inspectCueSheetWithBin(
+                        cueFilename = cueName,
+                        cueText = cueText,
+                        binSource = null,
+                        binFilename = "",
+                        binUriString = ""
+                    )
+                }
+                _inspectedImage.value = result
+                _explorerStatus.value = if (existingBin != null) {
+                    "Loaded $cueName linked to ${existingBin.filename}"
+                } else {
+                    "Parsed $cueName (${result.audioTracks.size} track(s)). Tap 'Locate .BIN' to link audio sectors for ripping."
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to open .CUE in Explorer", e)
+                _explorerStatus.value = "Failed to open .CUE: ${e.localizedMessage}"
+            } finally {
+                _isInspecting.value = false
+                _processingMessage.value = null
+            }
+        }
+    }
+
+    fun locateAudioBinForExplorer(binUri: Uri) {
+        viewModelScope.launch {
+            _isInspecting.value = true
+            _processingMessage.value = "Processing..... Linking Audio CD .BIN sectors..."
+            try {
+                runCatching {
+                    appContext.contentResolver.takePersistableUriPermission(
+                        binUri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+                activeSectorSource?.close()
+                val (binName, source) = withContext(Dispatchers.IO) {
+                    val name = SafDocumentHelper.resolveDisplayName(appContext, binUri) ?: "audio_cd.bin"
+                    val src = imageReader.openSafUri(appContext, binUri)
+                    name to src
+                }
+                activeSectorSource = source
+                val cueText = pendingCueText ?: _inspectedImage.value?.cueSheetSource
+                val result = if (!cueText.isNullOrBlank()) {
+                    imageReader.inspectCueSheetWithBin(
+                        cueFilename = pendingCueFilename ?: binName,
+                        cueText = cueText,
+                        binSource = source,
+                        binFilename = binName,
+                        binUriString = binUri.toString()
+                    )
+                } else {
+                    imageReader.inspectImage(source, binName, binUri.toString())
+                }
+                _inspectedImage.value = result
+                _explorerStatus.value = "Linked $binName (${result.audioTracks.size} CD-DA track(s) ready to rip)"
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to locate Audio .BIN", e)
+                _explorerStatus.value = "Failed to open .BIN: ${e.localizedMessage}"
+            } finally {
+                _isInspecting.value = false
+                _processingMessage.value = null
+            }
+        }
+    }
+
+    fun ripSingleAudioTrack(track: InspectedAudioTrack, format: AudioRipFormat, destUri: Uri) {
+        if (track.binUriString.isBlank()) {
+            _extractionProgress.value = "Please tap 'Locate .BIN' first to link the CD-DA .bin image."
+            return
+        }
+        viewModelScope.launch {
+            val taskId = "rip_single_${System.currentTimeMillis()}"
+            val trackLabel = "Track %02d (%s)".format(track.trackNumber, track.title)
+            _processingMessage.value = "Processing..... Ripping $trackLabel to ${format.extension.uppercase()}..."
+            beginBackgroundTask(
+                taskId = taskId,
+                title = "Ripping $trackLabel",
+                message = "Encoding ${format.label} in background..."
+            )
+            try {
+                val albumTitle = _inspectedImage.value?.volumeLabel.orEmpty()
+                val writtenBytes = withContext(Dispatchers.IO) {
+                    var totalBytesOut = 0L
+                    imageReader.openSafUri(appContext, Uri.parse(track.binUriString)).use { binSource ->
+                        appContext.contentResolver.openOutputStream(destUri, "wt")?.use { rawOut ->
+                            val countingOut = object : java.io.OutputStream() {
+                                override fun write(b: Int) {
+                                    rawOut.write(b)
+                                    totalBytesOut++
+                                }
+
+                                override fun write(b: ByteArray, off: Int, len: Int) {
+                                    rawOut.write(b, off, len)
+                                    totalBytesOut += len
+                                }
+
+                                override fun flush() = rawOut.flush()
+                            }
+                            AudioRipperEncoder.ripTrackToStream(
+                                sectorSource = binSource,
+                                track = track,
+                                format = format,
+                                albumTitle = albumTitle,
+                                output = countingOut
+                            )
+                        } ?: throw IllegalStateException("Cannot open destination URI")
+                    }
+                    totalBytesOut
+                }
+                val doneMsg = "Ripped Track %02d as %s (%s)".format(
+                    track.trackNumber,
+                    format.extension.uppercase(),
+                    CapacityCalculator.formatBytes(writtenBytes)
+                )
+                _extractionProgress.value = doneMsg
+                finishBackgroundTask(
+                    taskId = taskId,
+                    title = "Audio CD Track Ripped",
+                    message = doneMsg,
+                    isSuccess = true
+                )
+            } catch (e: Exception) {
+                Log.e(TAG, "Audio CD rip failed", e)
+                SafDocumentHelper.deleteDocumentSilently(appContext, destUri)
+                val err = e.localizedMessage ?: "Audio rip failed"
+                _extractionProgress.value = "Rip failed: $err"
+                finishBackgroundTask(
+                    taskId = taskId,
+                    title = "Audio Rip Failed",
+                    message = err,
+                    isSuccess = false
+                )
+            } finally {
+                _processingMessage.value = null
+            }
+        }
+    }
+
+    fun ripAllAudioTracksToTree(format: AudioRipFormat, treeUri: Uri) {
+        val inspected = _inspectedImage.value ?: return
+        val tracks = inspected.audioTracks.filter { it.binUriString.isNotBlank() }
+        if (tracks.isEmpty()) {
+            _extractionProgress.value = "Please tap 'Locate .BIN' first to link audio tracks."
+            return
+        }
+        viewModelScope.launch {
+            val taskId = "rip_all_${System.currentTimeMillis()}"
+            _processingMessage.value = "Processing..... Ripping ${tracks.size} tracks to ${format.extension.uppercase()}..."
+            beginBackgroundTask(
+                taskId = taskId,
+                title = "Ripping ${tracks.size} Audio CD Tracks",
+                message = "Output format: ${format.label}"
+            )
+            try {
+                withContext(Dispatchers.IO) {
+                    val albumTitle = inspected.volumeLabel
+                    val rootDirUri = SafDocumentHelper.ensureSubfolderInTree(appContext, treeUri, "")
+                    imageReader.openSafUri(appContext, Uri.parse(tracks.first().binUriString)).use { binSource ->
+                        tracks.forEachIndexed { idx, track ->
+                            val stepMsg = "Ripping (%d/%d): %s.%s".format(
+                                idx + 1,
+                                tracks.size,
+                                track.title,
+                                format.extension
+                            )
+                            _extractionProgress.value = stepMsg
+                            updateBackgroundTaskProgress(
+                                taskId = taskId,
+                                detail = stepMsg,
+                                progressFloat = idx.toFloat() / tracks.size.coerceAtLeast(1)
+                            )
+                            val cleanTitle = track.title.replace(Regex("[/\\\\:*?\"<>|]"), "_").ifBlank {
+                                "Track_%02d".format(track.trackNumber)
+                            }
+                            val outName = "%02d - %s.%s".format(track.trackNumber, cleanTitle, format.extension)
+                            val fileUri = SafDocumentHelper.createFileInDirectory(
+                                appContext,
+                                rootDirUri,
+                                outName,
+                                format.mimeType
+                            )
+                            appContext.contentResolver.openOutputStream(fileUri, "wt")?.use { out ->
+                                AudioRipperEncoder.ripTrackToStream(
+                                    sectorSource = binSource,
+                                    track = track,
+                                    format = format,
+                                    albumTitle = albumTitle,
+                                    output = out
+                                )
+                            }
+                        }
+                    }
+                }
+                val doneMsg = "Ripped ${tracks.size} Audio CD track(s) as ${format.extension.uppercase()}"
+                _extractionProgress.value = doneMsg
+                finishBackgroundTask(
+                    taskId = taskId,
+                    title = "Audio CD Rip Completed",
+                    message = doneMsg,
+                    isSuccess = true
+                )
+            } catch (e: Exception) {
+                Log.e(TAG, "Batch rip failed", e)
+                val err = e.localizedMessage ?: "Batch rip error"
+                _extractionProgress.value = "Batch rip error: $err"
+                finishBackgroundTask(
+                    taskId = taskId,
+                    title = "Audio CD Rip Failed",
+                    message = err,
+                    isSuccess = false
+                )
+            } finally {
+                _processingMessage.value = null
+            }
+        }
+    }
+
+    // ---------------- Floppy Disk Creator ----------------
+
+    fun addFloppyFiles(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val added = withContext(Dispatchers.IO) {
+                uris.map { uri ->
+                    val doc = SafDocumentHelper.resolveDocumentFile(appContext, uri, "floppy")
+                    FloppyInputFile(name = doc.name, source = doc.source)
+                }
+            }
+            _floppyFiles.update { it + added }
+            _floppyStatus.value = "Added ${added.size} file(s) to floppy payload"
+        }
+    }
+
+    fun removeFloppyFile(index: Int) {
+        _floppyFiles.update { list ->
+            if (index in list.indices) list.toMutableList().apply { removeAt(index) } else list
+        }
+    }
+
+    fun clearFloppyFiles() {
+        _floppyFiles.value = emptyList()
+        _floppyStatus.value = "Cleared floppy payload files"
+    }
+
+    fun exportFloppyImg(
+        preset: FloppyPreset,
+        tracks: Int,
+        heads: Int,
+        spt: Int,
+        volumeLabel: String,
+        oemName: String,
+        writeBootStub: Boolean,
+        destUri: Uri
+    ) {
+        viewModelScope.launch {
+            val taskId = "floppy_${System.currentTimeMillis()}"
+            _processingMessage.value = "Processing..... Building FAT12 floppy image..."
+            beginBackgroundTask(
+                taskId = taskId,
+                title = "Creating ${preset.label} Floppy",
+                message = "Formatting FAT12 tables and injecting files..."
+            )
+            try {
+                val geom = FloppyDiskEngine.geometryFromPreset(preset, tracks, heads, spt)
+                withContext(Dispatchers.IO) {
+                    appContext.contentResolver.openOutputStream(destUri, "wt")?.use { out ->
+                        FloppyDiskEngine.writeFloppyImage(
+                            streamResolver = streamResolver,
+                            geometry = geom,
+                            volumeLabel = volumeLabel,
+                            oemName = oemName,
+                            files = _floppyFiles.value,
+                            writeBootablePromptStub = writeBootStub,
+                            outputStream = out
+                        )
+                    } ?: throw IllegalStateException("Cannot open destination URI")
+                }
+                val doneMsg = "Exported ${preset.label} FAT12 image (${CapacityCalculator.formatBytes(geom.totalBytes)})"
+                _floppyStatus.value = doneMsg
+                finishBackgroundTask(
+                    taskId = taskId,
+                    title = "Floppy Image Created",
+                    message = doneMsg,
+                    isSuccess = true
+                )
+            } catch (e: Exception) {
+                Log.e(TAG, "Floppy export failed", e)
+                SafDocumentHelper.deleteDocumentSilently(appContext, destUri)
+                val err = e.localizedMessage ?: "Floppy export error"
+                _floppyStatus.value = "Floppy creation failed: $err"
+                finishBackgroundTask(
+                    taskId = taskId,
+                    title = "Floppy Creation Failed",
+                    message = err,
+                    isSuccess = false
+                )
+            } finally {
+                _processingMessage.value = null
+            }
+        }
+    }
+
+    fun buildAndAttachFloppyToElTorito(
+        preset: FloppyPreset,
+        tracks: Int,
+        heads: Int,
+        spt: Int,
+        volumeLabel: String,
+        oemName: String,
+        writeBootStub: Boolean,
+        onAttached: () -> Unit
+    ) {
+        if (_projectState.value.capacityConfig.sectorMode == SectorMode.AUDIO_2352) {
+            _floppyStatus.value = "Audio CD projects do not support El Torito boot images."
+            _projectState.update {
+                it.copy(statusBanner = "Bootable Disc is not supported on Audio CD templates.")
+            }
+            return
+        }
+        viewModelScope.launch {
+            _processingMessage.value = "Processing..... Building & attaching El Torito floppy..."
+            try {
+                val geom = FloppyDiskEngine.geometryFromPreset(preset, tracks, heads, spt)
+                val floppyBytes = withContext(Dispatchers.IO) {
+                    FloppyDiskEngine.buildFloppyImageBytes(
+                        streamResolver = streamResolver,
+                        geometry = geom,
+                        volumeLabel = volumeLabel,
+                        oemName = oemName,
+                        files = _floppyFiles.value,
+                        writeBootablePromptStub = writeBootStub
+                    )
+                }
+                val bootFilename = (volumeLabel.lowercase().replace(Regex("[^a-z0-9_-]"), "_").ifBlank { "boot_floppy" }) + ".img"
+                val inferred = inferBootDefaults(bootFilename, floppyBytes.size.toLong(), floppyBytes, 512)
+                _projectState.update {
+                    it.copy(
+                        bootConfig = it.bootConfig.copy(
+                            enabled = true,
+                            bootImageName = bootFilename,
+                            bootImageSource = FileContentSource.InMemoryBytes(floppyBytes),
+                            bootImageSize = floppyBytes.size.toLong(),
+                            emulationType = inferred.emulationType,
+                            platform = inferred.platform,
+                            loadSegment = inferred.loadSegment,
+                            sectorsToLoad = inferred.sectorsToLoad,
+                            patchBootInfoTable = false
+                        ),
+                        statusBanner = "Attached $bootFilename (${inferred.emulationType.label}) for El Torito booting"
+                    )
+                }
+                _floppyStatus.value = "Attached $bootFilename to active El Torito project"
+                onAttached()
+            } catch (e: Exception) {
+                Log.e(TAG, "Attach floppy to El Torito failed", e)
+                _floppyStatus.value = "Error: ${e.localizedMessage}"
+            } finally {
+                _processingMessage.value = null
+            }
+        }
+    }
+
+    // ---------------- CDs & Optical Image Converter ----------------
+
+    fun pickConverterSourceUri(uri: Uri) {
+        viewModelScope.launch {
+            _processingMessage.value = "Processing..... Detecting optical image layout..."
+            try {
+                runCatching {
+                    appContext.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+                val (name, size, layout) = withContext(Dispatchers.IO) {
+                    val doc = SafDocumentHelper.resolveDocumentFile(appContext, uri, "conv")
+                    imageReader.openSafUri(appContext, uri).use { secSrc ->
+                        val detected = DiscConverterEngine.detectInputLayout(secSrc, doc.name)
+                        val exactBytes = secSrc.totalRawBytes.coerceAtLeast(doc.source.sizeBytes)
+                        Triple(doc.name, exactBytes, detected)
+                    }
+                }
+                converterSourceUri = uri
+                _converterSourceFilename.value = name
+                _converterSourceBytes.value = size
+                _converterDetectedLayout.value = layout
+                _converterProgress.value = 0f
+                _converterStatus.value = "Ready: ${layout.detectedFormatLabel}"
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to inspect converter source", e)
+                _converterStatus.value = "Failed to open source image: ${e.localizedMessage}"
+            } finally {
+                _processingMessage.value = null
+            }
+        }
+    }
+
+    fun convertOpticalImage(
+        targetFormat: DiscConvertFormat,
+        primaryOutUri: Uri,
+        sidecarOutUri: Uri?,
+        primaryDisplayName: String
+    ) {
+        val srcUri = converterSourceUri ?: return
+        val srcName = _converterSourceFilename.value ?: "disc.iso"
+        viewModelScope.launch {
+            val taskId = "conv_${System.currentTimeMillis()}"
+            _converterIsConverting.value = true
+            _converterProgress.value = 0f
+            _converterStatus.value = "Converting to ${targetFormat.label}..."
+            beginBackgroundTask(
+                taskId = taskId,
+                title = "Converting $srcName",
+                message = "Converting to ${targetFormat.label}..."
+            )
+            try {
+                val resultMsg = withContext(Dispatchers.IO) {
+                    val outStream = appContext.contentResolver.openOutputStream(primaryOutUri, "wt")
+                        ?: throw IllegalStateException("Cannot open primary output destination")
+                    val sidecarStream = sidecarOutUri?.let { appContext.contentResolver.openOutputStream(it, "wt") }
+                    outStream.use { os ->
+                        sidecarStream.use { ss ->
+                            imageReader.openSafUri(appContext, srcUri).use { src ->
+                                val resLayout = DiscConverterEngine.convertImage(
+                                    source = src,
+                                    sourceFilename = srcName,
+                                    targetFormat = targetFormat,
+                                    primaryOut = os,
+                                    sidecarOut = ss,
+                                    primaryOutputFilename = primaryDisplayName,
+                                    onProgress = { done, total ->
+                                        val frac = (done.toFloat() / total.coerceAtLeast(1L)).coerceIn(0f, 1f)
+                                        _converterProgress.value = frac
+                                        updateBackgroundTaskProgress(
+                                            taskId = taskId,
+                                            detail = "Sector $done / $total -> ${targetFormat.label}",
+                                            progressFloat = frac
+                                        )
+                                    }
+                                )
+                                val outSectorBytes = when (targetFormat) {
+                                    DiscConvertFormat.BIN_CUE, DiscConvertFormat.MDF_MDS -> 2352L
+                                    DiscConvertFormat.ISO, DiscConvertFormat.IMG_RAW -> 2048L
+                                }
+                                "Converted ${resLayout.sectorCount} sectors (${CapacityCalculator.formatBytes(resLayout.sectorCount * outSectorBytes)}) to ${targetFormat.label}"
+                            }
+                        }
+                    }
+                }
+                _converterProgress.value = 1f
+                _converterStatus.value = resultMsg
+                finishBackgroundTask(
+                    taskId = taskId,
+                    title = "Disc Conversion Completed",
+                    message = resultMsg,
+                    isSuccess = true
+                )
+            } catch (e: Exception) {
+                Log.e(TAG, "Optical image conversion failed", e)
+                SafDocumentHelper.deleteDocumentSilently(appContext, primaryOutUri)
+                if (sidecarOutUri != null) SafDocumentHelper.deleteDocumentSilently(appContext, sidecarOutUri)
+                val err = e.localizedMessage ?: "Conversion failed"
+                _converterStatus.value = "Conversion failed: $err"
+                finishBackgroundTask(
+                    taskId = taskId,
+                    title = "Disc Conversion Failed",
+                    message = err,
+                    isSuccess = false
+                )
+            } finally {
+                _converterIsConverting.value = false
+            }
+        }
+    }
+
+    // ---------------- DiscUtils Toolkit ----------------
+
+    private fun inferredDiscUtilsSectorSize(analysis: DiscUtilsAnalysis): Int = when {
+        analysis.detectedContainer.contains("2352") -> 2352
+        analysis.detectedContainer.contains("ISO 9660") || analysis.detectedContainer.contains("UDF") -> 2048
+        else -> 512
+    }
+
+    fun openDiscUtilsUri(uri: Uri) {
+        viewModelScope.launch {
+            _processingMessage.value = "Processing..... Analyzing disk & filesystem structures..."
+            try {
+                runCatching {
+                    appContext.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+                val analysis = withContext(Dispatchers.IO) {
+                    val name = SafDocumentHelper.resolveDisplayName(appContext, uri) ?: "disk_image.img"
+                    imageReader.openSafUri(appContext, uri).use { src ->
+                        DiscUtilsEngine.inspectContainerAndFilesystems(src, name)
+                    }
+                }
+                discUtilsSourceUri = uri
+                _discUtilsAnalysis.value = analysis
+                _discUtilsSectorLba.value = 0L
+                _discUtilsSectorHex.value = analysis.lba0HexDump
+                _discUtilsStatus.value = "Analyzed ${analysis.filename} (${analysis.detectedContainer})"
+            } catch (e: Exception) {
+                Log.e(TAG, "DiscUtils analysis failed", e)
+                _discUtilsStatus.value = "Analysis failed: ${e.localizedMessage}"
+            } finally {
+                _processingMessage.value = null
+            }
+        }
+    }
+
+    fun readDiscUtilsSector(lba: Long) {
+        val uri = discUtilsSourceUri ?: return
+        val analysis = _discUtilsAnalysis.value ?: return
+        viewModelScope.launch {
+            try {
+                val secSize = inferredDiscUtilsSectorSize(analysis)
+                val maxSectors = (analysis.totalBytes / secSize.toLong()).coerceAtLeast(1L)
+                val safeLba = lba.coerceIn(0L, maxSectors - 1L)
+                val hex = withContext(Dispatchers.IO) {
+                    imageReader.openSafUri(appContext, uri).use { src ->
+                        val offset = safeLba * secSize.toLong()
+                        val avail = (src.totalRawBytes - offset).coerceIn(0L, secSize.toLong()).toInt()
+                        val buf = ByteArray(avail)
+                        val n = if (avail > 0) src.readRawBytesAt(offset, buf, 0, avail) else 0
+                        DiscUtilsEngine.formatSectorHexDump(
+                            data = buf.copyOf(n),
+                            baseOffset = offset,
+                            maxBytes = minOf(n, 512)
+                        )
+                    }
+                }
+                _discUtilsSectorLba.value = safeLba
+                _discUtilsSectorHex.value = hex
+            } catch (e: Exception) {
+                _discUtilsStatus.value = "Sector read error: ${e.localizedMessage}"
+            }
+        }
+    }
+
+    fun extractDiscUtilsSector0(destUri: Uri) {
+        val uri = discUtilsSourceUri ?: return
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    imageReader.openSafUri(appContext, uri).use { src ->
+                        val buf = ByteArray(512)
+                        val n = src.readRawBytesAt(0L, buf, 0, minOf(512, src.totalRawBytes.toInt()))
+                        appContext.contentResolver.openOutputStream(destUri, "wt")?.use { out ->
+                            out.write(buf, 0, n)
+                            out.flush()
+                        } ?: throw IllegalStateException("Cannot write Sector 0")
+                    }
+                }
+                _discUtilsStatus.value = "Extracted 512-byte Boot Sector / MBR (LBA 0)"
+            } catch (e: Exception) {
+                SafDocumentHelper.deleteDocumentSilently(appContext, destUri)
+                _discUtilsStatus.value = "Sector 0 extract failed: ${e.localizedMessage}"
+            }
+        }
+    }
+
+    fun convertDiscUtilsImgToVhd(destUri: Uri) {
+        val uri = discUtilsSourceUri ?: return
+        viewModelScope.launch {
+            _processingMessage.value = "Processing..... Converting raw disk to Fixed .VHD..."
+            try {
+                val vhdSize = withContext(Dispatchers.IO) {
+                    imageReader.openSafUri(appContext, uri).use { src ->
+                        val expectedVhdBytes = ((src.totalRawBytes + 511L) / 512L) * 512L + 512L
+                        appContext.contentResolver.openOutputStream(destUri, "wt")?.use { out ->
+                            DiscUtilsEngine.convertRawImgToFixedVhd(src, out)
+                        } ?: throw IllegalStateException("Cannot open .VHD destination")
+                        expectedVhdBytes
+                    }
+                }
+                _discUtilsStatus.value = "Exported Fixed Virtual Hard Disk (.vhd, ${CapacityCalculator.formatBytes(vhdSize)})"
+            } catch (e: Exception) {
+                SafDocumentHelper.deleteDocumentSilently(appContext, destUri)
+                _discUtilsStatus.value = "VHD conversion failed: ${e.localizedMessage}"
+            } finally {
+                _processingMessage.value = null
+            }
+        }
+    }
+
+    fun convertDiscUtilsVhdToImg(destUri: Uri) {
+        val uri = discUtilsSourceUri ?: return
+        viewModelScope.launch {
+            _processingMessage.value = "Processing..... Extracting raw .IMG from Fixed .VHD..."
+            try {
+                val rawSize = withContext(Dispatchers.IO) {
+                    imageReader.openSafUri(appContext, uri).use { src ->
+                        val expectedRawBytes = (src.totalRawBytes - 512L).coerceAtLeast(0L)
+                        appContext.contentResolver.openOutputStream(destUri, "wt")?.use { out ->
+                            DiscUtilsEngine.convertFixedVhdToRawImg(src, out)
+                        } ?: throw IllegalStateException("Cannot open .IMG destination")
+                        expectedRawBytes
+                    }
+                }
+                _discUtilsStatus.value = "Extracted Raw Disk Image (${CapacityCalculator.formatBytes(rawSize)})"
+            } catch (e: Exception) {
+                SafDocumentHelper.deleteDocumentSilently(appContext, destUri)
+                _discUtilsStatus.value = "Raw .IMG extract failed: ${e.localizedMessage}"
+            } finally {
+                _processingMessage.value = null
+            }
+        }
+    }
+
+    // ---------------- Background Processing Service & System Notifications ----------------
+
+    private fun beginBackgroundTask(
+        taskId: String,
+        title: String,
+        message: String
+    ) {
+        synchronized(activeBackgroundTaskTitles) {
+            activeBackgroundTaskTitles[taskId] = title
+        }
+        lastOsProgressUpdateMs = 0L
+        lastOsProgressPercent = -1
+        pushProgressNotificationToOs(title, message, 0)
+    }
+
+    private fun updateBackgroundTaskProgress(
+        taskId: String,
+        detail: String,
+        progressFloat: Float
+    ) {
+        val currentTitle = synchronized(activeBackgroundTaskTitles) {
+            activeBackgroundTaskTitles[taskId]
+        } ?: "Processing Optical Disc"
+        val pct = (progressFloat.coerceIn(0f, 1f) * 100f).toInt().coerceIn(0, 100)
+        val now = System.currentTimeMillis()
+        if (now - lastOsProgressUpdateMs >= 400L || kotlin.math.abs(pct - lastOsProgressPercent) >= 3 || pct == 100) {
+            lastOsProgressUpdateMs = now
+            lastOsProgressPercent = pct
+            pushProgressNotificationToOs(currentTitle, detail, pct)
+        }
+    }
+
+    private fun pushProgressNotificationToOs(title: String, detail: String, percent: Int) {
+        val cfg = settings.value
+        if (cfg.keepAliveForegroundService) {
+            DiscProcessingService.startOrUpdate(appContext, title, detail, percent)
+        } else if (cfg.showBackgroundProgressNotification) {
+            DiscNotificationHelper.postProgressNotification(appContext, title, detail, percent)
+        }
+    }
+
+    private fun finishBackgroundTask(
+        taskId: String,
+        title: String,
+        message: String,
+        isSuccess: Boolean
+    ) {
+        val stillActive = synchronized(activeBackgroundTaskTitles) {
+            activeBackgroundTaskTitles.remove(taskId)
+            activeBackgroundTaskTitles.isNotEmpty()
+        }
+        if (!stillActive) {
+            DiscProcessingService.stop(appContext)
+        }
+
+        DiscNotificationHelper.postCompletionNotification(
+            context = appContext,
+            taskKey = taskId,
+            title = title,
+            body = message,
+            isSuccess = isSuccess,
+            playDefaultSound = settings.value.notifyWithDefaultSound
+        )
     }
 
     fun clearExtractionMessage() {
@@ -1123,6 +2268,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
 
     override fun onCleared() {
         super.onCleared()
+        DiscProcessingService.stop(appContext)
         activeSectorSource?.close()
     }
 }

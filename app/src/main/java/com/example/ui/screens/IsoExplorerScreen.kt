@@ -22,8 +22,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.engine.CapacityCalculator
+import com.example.model.AudioRipFormat
 import com.example.model.ImageChecksumResult
 import com.example.model.ImageInspectionResult
+import com.example.model.InspectedAudioTrack
 import com.example.model.InspectedDiscEntry
 import com.example.ui.theme.LaserError
 import com.example.ui.theme.LaserSuccess
@@ -36,6 +38,10 @@ fun IsoExplorerScreen(
     statusMessage: String?,
     extractionMessage: String?,
     onOpenIsoClick: () -> Unit,
+    onOpenCueSheetClick: () -> Unit = {},
+    onLocateAudioBinClick: () -> Unit = {},
+    onRipAudioTrackClick: (InspectedAudioTrack, AudioRipFormat) -> Unit = { _, _ -> },
+    onRipAllAudioTracksClick: (AudioRipFormat) -> Unit = {},
     onExtractAllClick: () -> Unit,
     onExtractFolderClick: (String) -> Unit,
     onExtractFileClick: (InspectedDiscEntry) -> Unit,
@@ -45,6 +51,7 @@ fun IsoExplorerScreen(
 ) {
     var currentPath by remember(inspected?.uriString) { mutableStateOf("") }
     var searchQuery by remember { mutableStateOf("") }
+    var selectedRipFormat by remember { mutableStateOf(AudioRipFormat.WAV) }
 
     BackHandler(enabled = searchQuery.isNotBlank() || currentPath.isNotEmpty()) {
         if (searchQuery.isNotBlank()) {
@@ -75,13 +82,21 @@ fun IsoExplorerScreen(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Button(
-                onClick = onOpenIsoClick,
-                modifier = Modifier.testTag("explorer_open_iso_button")
-            ) {
-                Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Open Image")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onOpenCueSheetClick,
+                    modifier = Modifier.testTag("explorer_open_cue_button")
+                ) {
+                    Text("Open .CUE")
+                }
+                Button(
+                    onClick = onOpenIsoClick,
+                    modifier = Modifier.testTag("explorer_open_iso_button")
+                ) {
+                    Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Open Image")
+                }
             }
         }
 
@@ -189,25 +204,53 @@ fun IsoExplorerScreen(
                                     .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Button(
-                                    onClick = onExtractAllClick,
-                                    modifier = Modifier.testTag("extract_all_button")
-                                ) {
-                                    Icon(Icons.Filled.Unarchive, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Extract All")
-                                }
-                                FilledTonalButton(
-                                    onClick = onEditInWorkspaceClick,
-                                    modifier = Modifier.testTag("edit_iso_in_workspace_button")
-                                ) {
-                                    Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Edit in Author")
-                                }
-                                if (currentPath.isNotEmpty()) {
-                                    FilledTonalButton(onClick = { onExtractFolderClick(currentPath) }) {
-                                        Text("Extract Folder")
+                                if (inspected.isAudioCd) {
+                                    if (inspected.uriString.isBlank()) {
+                                        Button(
+                                            onClick = onLocateAudioBinClick,
+                                            modifier = Modifier.testTag("locate_audio_bin_button")
+                                        ) {
+                                            Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Locate .BIN")
+                                        }
+                                    } else {
+                                        Button(
+                                            onClick = { onRipAllAudioTracksClick(selectedRipFormat) },
+                                            modifier = Modifier.testTag("rip_all_tracks_button")
+                                        ) {
+                                            Icon(Icons.Filled.LibraryMusic, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Rip All (${selectedRipFormat.extension.uppercase()})")
+                                        }
+                                    }
+                                    OutlinedButton(
+                                        onClick = onLocateAudioBinClick,
+                                        modifier = Modifier.testTag("attach_cue_or_bin_button")
+                                    ) {
+                                        Text("Switch .BIN")
+                                    }
+                                } else {
+                                    Button(
+                                        onClick = onExtractAllClick,
+                                        modifier = Modifier.testTag("extract_all_button")
+                                    ) {
+                                        Icon(Icons.Filled.Unarchive, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Extract All")
+                                    }
+                                    FilledTonalButton(
+                                        onClick = onEditInWorkspaceClick,
+                                        modifier = Modifier.testTag("edit_iso_in_workspace_button")
+                                    ) {
+                                        Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Edit in Author")
+                                    }
+                                    if (currentPath.isNotEmpty()) {
+                                        FilledTonalButton(onClick = { onExtractFolderClick(currentPath) }) {
+                                            Text("Extract Folder")
+                                        }
                                     }
                                 }
                                 OutlinedButton(
@@ -221,72 +264,157 @@ fun IsoExplorerScreen(
                     }
                 }
 
-                item(key = "explorer_search_bar") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (currentPath.isNotEmpty()) {
-                            FilledTonalIconButton(
-                                onClick = { currentPath = currentPath.substringBeforeLast('/', "") },
-                                modifier = Modifier.size(48.dp)
+                if (inspected.isAudioCd) {
+                    item(key = "audio_ripper_format_card") {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Filled.ArrowUpward, contentDescription = "Up directory")
+                                Text(
+                                    text = "Audio CD Ripper Format",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    AudioRipFormat.entries.forEach { fmt ->
+                                        FilterChip(
+                                            selected = selectedRipFormat == fmt,
+                                            onClick = { selectedRipFormat = fmt },
+                                            label = { Text(fmt.label) },
+                                            modifier = Modifier.testTag("rip_format_${fmt.name.lowercase()}")
+                                        )
+                                    }
+                                }
+                                if (inspected.publisherId.isNotBlank()) {
+                                    Text(
+                                        text = "Performer: ${inspected.publisherId}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                }
                             }
                         }
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            placeholder = { Text("Filter in ${currentPath.ifEmpty { "/" }}...") },
-                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
                     }
-                }
 
-                items(visibleEntries, key = { it.path }) { entry ->
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                if (entry.isDirectory) {
-                                    currentPath = entry.path
-                                    searchQuery = ""
-                                } else {
-                                    onExtractFileClick(entry)
-                                }
-                            },
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    items(inspected.audioTracks, key = { "audio_track_${it.trackNumber}_${it.startSector}" }) { track ->
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
                         ) {
-                            Icon(
-                                imageVector = if (entry.isDirectory) Icons.Filled.Folder else Icons.AutoMirrored.Filled.InsertDriveFile,
-                                contentDescription = entry.name,
-                                tint = if (entry.isDirectory) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(entry.name, style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    if (entry.isDirectory) entry.path
-                                    else if (entry.inlineData != null) "${CapacityCalculator.formatBytes(entry.sizeBytes)} • Inline UDF"
-                                    else "${CapacityCalculator.formatBytes(entry.sizeBytes)} • LBA ${entry.extentLba}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Audiotrack,
+                                    contentDescription = track.title,
+                                    tint = MaterialTheme.colorScheme.primary
                                 )
-                            }
-                            if (entry.isDirectory) {
-                                IconButton(onClick = { onExtractFolderClick(entry.path) }) {
-                                    Icon(Icons.Filled.DriveFolderUpload, contentDescription = "Extract folder")
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Track %02d • %s".format(track.trackNumber, track.title),
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                    val metaParts = buildList {
+                                        add(track.durationMsf)
+                                        add("${track.sectorCount} sec")
+                                        if (track.performer.isNotBlank()) add(track.performer)
+                                        if (track.isrc.isNotBlank()) add("ISRC ${track.isrc}")
+                                        if (track.flags.isNotEmpty()) add("FLAGS ${track.flags.joinToString(",") { it.code }}")
+                                    }
+                                    Text(
+                                        text = metaParts.joinToString(" • "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
-                            } else {
-                                IconButton(onClick = { onExtractFileClick(entry) }) {
-                                    Icon(Icons.Filled.Download, contentDescription = "Extract file")
+                                FilledTonalButton(
+                                    onClick = { onRipAudioTrackClick(track, selectedRipFormat) },
+                                    enabled = inspected.uriString.isNotBlank() && track.sectorCount > 0L,
+                                    modifier = Modifier.testTag("rip_track_${track.trackNumber}")
+                                ) {
+                                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Rip ${selectedRipFormat.extension.uppercase()}")
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    item(key = "explorer_search_bar") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (currentPath.isNotEmpty()) {
+                                FilledTonalIconButton(
+                                    onClick = { currentPath = currentPath.substringBeforeLast('/', "") },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(Icons.Filled.ArrowUpward, contentDescription = "Up directory")
+                                }
+                            }
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                placeholder = { Text("Filter in ${currentPath.ifEmpty { "/" }}...") },
+                                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    items(visibleEntries, key = { it.path }) { entry ->
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    if (entry.isDirectory) {
+                                        currentPath = entry.path
+                                        searchQuery = ""
+                                    } else {
+                                        onExtractFileClick(entry)
+                                    }
+                                },
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (entry.isDirectory) Icons.Filled.Folder else Icons.AutoMirrored.Filled.InsertDriveFile,
+                                    contentDescription = entry.name,
+                                    tint = if (entry.isDirectory) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(entry.name, style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        if (entry.isDirectory) entry.path
+                                        else if (entry.inlineData != null) "${CapacityCalculator.formatBytes(entry.sizeBytes)} • Inline UDF"
+                                        else "${CapacityCalculator.formatBytes(entry.sizeBytes)} • LBA ${entry.extentLba}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (entry.isDirectory) {
+                                    IconButton(onClick = { onExtractFolderClick(entry.path) }) {
+                                        Icon(Icons.Filled.DriveFolderUpload, contentDescription = "Extract folder")
+                                    }
+                                } else {
+                                    IconButton(onClick = { onExtractFileClick(entry) }) {
+                                        Icon(Icons.Filled.Download, contentDescription = "Extract file")
+                                    }
                                 }
                             }
                         }

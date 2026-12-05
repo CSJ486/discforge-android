@@ -25,7 +25,9 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
         outputStream: OutputStream,
         cueOutputStream: OutputStream? = null,
         binFilenameForCue: String = "disc_image.bin",
-        customCueSheetText: String? = null
+        customCueSheetText: String? = null,
+        audioCdMetadata: AudioCdDiscMetadata = AudioCdDiscMetadata(),
+        trackMetadataMap: Map<String, AudioTrackMetadata> = emptyMap()
     ): Flow<ImageCreationProgress> = flow {
         val isBinCue = fsConfig.outputFormat == OutputImageFormat.BIN_CUE
         val bufferedOut = BufferedOutputStream(outputStream, 262_144)
@@ -104,10 +106,12 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
                     } else {
                         AudioCdEngine.buildAudioCdCueSheet(
                             binFilename = binFilenameForCue,
-                            title = metadata.volumeLabel.ifBlank { "Audio CD" },
-                            performer = metadata.publisherId.ifBlank { "DiscForge" },
+                            title = audioCdMetadata.albumTitle.ifBlank { metadata.volumeLabel.ifBlank { "Audio CD" } },
+                            performer = audioCdMetadata.albumPerformer.ifBlank { metadata.publisherId.ifBlank { "Various Artists" } },
                             trackTitles = tracks.map { it.name },
-                            trackSectorCounts = actualTrackSectors
+                            trackSectorCounts = actualTrackSectors,
+                            discMeta = audioCdMetadata,
+                            trackMetaList = tracks.map { trackMetadataMap[it.id] ?: AudioTrackMetadata() }
                         )
                     }
                     cueOutputStream.write(finalCue.toByteArray(java.nio.charset.StandardCharsets.UTF_8))
@@ -168,27 +172,35 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
             val usedIso = mutableSetOf<String>()
             val usedJoliet = mutableSetOf<String>()
 
-            val subFolders = cur.folder.children.filterIsInstance<DiscFolder>().sortedBy { it.name.lowercase() }
+            val subFolders = cur.folder.children.filterIsInstance<DiscFolder>()
             val files = cur.folder.children.filterIsInstance<DiscFile>().sortedBy { it.name.lowercase() }
 
+            val pendingSubDirs = mutableListOf<PlannedDir>()
             for (sub in subFolders) {
                 val baseIso = FilenameValidator.normalizeForPrimaryFs(sub.name, true, fsConfig)
                 val uniqueIso = deduplicateName(baseIso, usedIso, isDir = true, maxLen = if (fsConfig.isoLevel == Iso9660Level.LEVEL_1) 8 else 31)
                 val baseJoliet = FilenameValidator.toJolietName(sub.name)
                 val uniqueJoliet = deduplicateName(baseJoliet, usedJoliet, isDir = true, maxLen = 64)
 
-                val childPlanned = PlannedDir(
-                    folder = sub,
-                    parent = cur,
-                    dirNumber = nextDirNum++,
-                    isoName = uniqueIso,
-                    jolietName = uniqueJoliet,
-                    rockRidgeName = sub.name,
-                    udfUniqueId = nextUniqueId++
+                pendingSubDirs.add(
+                    PlannedDir(
+                        folder = sub,
+                        parent = cur,
+                        dirNumber = 0, // assigned strictly after ISO ASCII sorting below
+                        isoName = uniqueIso,
+                        jolietName = uniqueJoliet,
+                        rockRidgeName = sub.name,
+                        udfUniqueId = nextUniqueId++
+                    )
                 )
-                cur.subDirs.add(childPlanned)
-                allDirsBfs.add(childPlanned)
-                queue.add(childPlanned)
+            }
+            // ECMA-119 Path Table must be sorted ascending by ASCII isoName per parent level
+            pendingSubDirs.sortBy { it.isoName }
+            for (child in pendingSubDirs) {
+                val assigned = child.copy(dirNumber = nextDirNum++)
+                cur.subDirs.add(assigned)
+                allDirsBfs.add(assigned)
+                queue.add(assigned)
             }
 
             for (file in files) {
@@ -270,9 +282,18 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
         var jPathTableBytes = 0
         var bootCatalogLba = 0L
         var bootImageLba = 0L
-        val bootImageSectors = if (usesBoot) {
+        val rawBootSectors = if (usesBoot) {
             ((bootConfig.bootImageSize + SECTOR_SIZE - 1L) / SECTOR_SIZE).coerceAtLeast(1L)
         } else 0L
+        val canonicalMinBootSectors = if (usesBoot) {
+            when (bootConfig.emulationType) {
+                BootEmulationType.FLOPPY_1_20 -> 600L // 1,228,800 B / 2048
+                BootEmulationType.FLOPPY_1_44 -> 720L // 1,474,560 B / 2048
+                BootEmulationType.FLOPPY_2_88 -> 1440L // 2,949,120 B / 2048
+                else -> 1L
+            }
+        } else 0L
+        val bootImageSectors = maxOf(rawBootSectors, canonicalMinBootSectors)
         val usesSecondaryEfi = usesBoot && bootConfig.secondaryEfiSource != null
         var efiBootImageLba = 0L
         val efiBootImageSectors = if (usesSecondaryEfi) {
@@ -553,6 +574,16 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
                 }
             }
 
+            // If UDF is active and ISO metadata was relocated past LBA 256, emit AVDP at LBA 256 FIRST
+            if (usesUdf && usesIso && lPathLba >= 257L) {
+                padToLba(256L, "Padding to UDF Anchor LBA 256...")
+                emitSector(
+                    UdfVolumeBuilder.buildAvdpSector(256L, fsConfig.udfRevision, 32L, 48L),
+                    "",
+                    "Writing UDF Anchor Volume Descriptor Pointer..."
+                )
+            }
+
             // ISO / Joliet Path Tables, Boot Catalog, Boot Image, and Directory Records
             if (usesIso) {
                 padToLba(lPathLba, "Aligning ISO Path Tables...")
@@ -659,14 +690,16 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
                 }
             }
 
-            // UDF AVDP at LBA 256 + Partition Metadata
+            // UDF AVDP at LBA 256 (if not already written prior to relocated ISO region) + Partition Metadata
             if (usesUdf) {
-                padToLba(256L, "Padding to UDF Anchor LBA 256...")
-                emitSector(
-                    UdfVolumeBuilder.buildAvdpSector(256L, fsConfig.udfRevision, 32L, 48L),
-                    "",
-                    "Writing UDF Anchor Volume Descriptor Pointer..."
-                )
+                if (currentSector <= 256L) {
+                    padToLba(256L, "Padding to UDF Anchor LBA 256...")
+                    emitSector(
+                        UdfVolumeBuilder.buildAvdpSector(256L, fsConfig.udfRevision, 32L, 48L),
+                        "",
+                        "Writing UDF Anchor Volume Descriptor Pointer..."
+                    )
+                }
                 padToLba(partitionStartLba, "Aligning UDF Partition Start...")
 
                 val fsd = UdfVolumeBuilder.buildFileSetDescriptor(

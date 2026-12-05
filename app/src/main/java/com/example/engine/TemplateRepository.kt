@@ -103,8 +103,8 @@ object TemplateRepository {
                 totalSectors = DiscMediaPreset.CD_R_700.defaultSectors,
                 sectorMode = SectorMode.AUDIO_2352
             ),
-            defaultVolumeLabel = "AUDIO_CD",
-            complianceNote = "Native 16-bit 44.1 kHz WAV (.wav). Other audio (.mp3, .aiff/.aif, .m4a, .wma, .flac, .ogg) auto-converts to 16-bit stereo WAV / PCM BIN+CUE tracks. Includes .CUE editor."
+            defaultVolumeLabel = "MY_ALBUM",
+            complianceNote = "Native 16-bit 44.1 kHz WAV (.wav). Other audio (.mp3, .aiff/.aif, .m4a, .wma, .flac, .ogg) auto-converts to 16-bit stereo WAV / PCM BIN+CUE tracks. Includes Metadata, Subcodes & .CUE editor."
         ),
         DiscTemplateSpec(
             id = DiscTemplateId.AUDIO_DATA_CD,
