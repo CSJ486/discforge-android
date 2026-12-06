@@ -10,6 +10,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -18,10 +19,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.engine.AudioRipperEncoder
 import com.example.engine.CapacityCalculator
+import com.example.model.AudioPreviewState
 import com.example.model.AudioRipFormat
 import com.example.model.ImageChecksumResult
 import com.example.model.ImageInspectionResult
@@ -37,11 +41,14 @@ fun IsoExplorerScreen(
     isInspecting: Boolean,
     statusMessage: String?,
     extractionMessage: String?,
+    audioPreviewState: AudioPreviewState? = null,
     onOpenIsoClick: () -> Unit,
     onOpenCueSheetClick: () -> Unit = {},
     onLocateAudioBinClick: () -> Unit = {},
+    onToggleAudioPreviewClick: (InspectedAudioTrack) -> Unit = {},
+    onStopAudioPreviewClick: () -> Unit = {},
     onRipAudioTrackClick: (InspectedAudioTrack, AudioRipFormat) -> Unit = { _, _ -> },
-    onRipAllAudioTracksClick: (AudioRipFormat) -> Unit = {},
+    onRipAllAudioTracksClick: (AudioRipFormat, Boolean) -> Unit = { _, _ -> },
     onExtractAllClick: () -> Unit,
     onExtractFolderClick: (String) -> Unit,
     onExtractFileClick: (InspectedDiscEntry) -> Unit,
@@ -52,6 +59,10 @@ fun IsoExplorerScreen(
     var currentPath by remember(inspected?.uriString, inspected?.filename) { mutableStateOf("") }
     var searchQuery by remember { mutableStateOf("") }
     var selectedRipFormat by remember { mutableStateOf(AudioRipFormat.WAV) }
+    var includeM3uPlaylist by remember { mutableStateOf(true) }
+    var showCueSheetDialog by remember { mutableStateOf(false) }
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
 
     BackHandler(enabled = searchQuery.isNotBlank() || currentPath.isNotEmpty()) {
         if (searchQuery.isNotBlank()) {
@@ -97,7 +108,7 @@ fun IsoExplorerScreen(
                                 .heightIn(min = 48.dp)
                                 .testTag("explorer_open_cue_button")
                         ) {
-                            Icon(Icons.Filled.QueueMusic, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Open .CUE", maxLines = 1)
                         }
@@ -147,7 +158,7 @@ fun IsoExplorerScreen(
                                 .heightIn(min = 48.dp)
                                 .testTag("explorer_open_cue_button")
                         ) {
-                            Icon(Icons.Filled.QueueMusic, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Open .CUE", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
@@ -167,18 +178,40 @@ fun IsoExplorerScreen(
             }
         }
 
-        val visibleEntries = remember(inspected?.entries, currentPath, searchQuery) {
+        // Pre-index folder hierarchy and sorted list ONCE per inspected image so folder navigation is O(1) and lag-free
+        val indexedEntries = remember(inspected?.uriString, inspected?.filename, inspected?.entries?.size) {
+            val entries = inspected?.entries.orEmpty()
+            val byParent = HashMap<String, MutableList<InspectedDiscEntry>>()
+            val comparator = compareByDescending<InspectedDiscEntry> { it.isDirectory }
+                .thenBy { it.name.lowercase() }
+            for (entry in entries) {
+                val parent = entry.path.substringBeforeLast('/', "")
+                byParent.getOrPut(parent) { ArrayList() }.add(entry)
+            }
+            for (list in byParent.values) {
+                list.sortWith(comparator)
+            }
+            val allSorted = entries.sortedWith(comparator)
+            byParent to allSorted
+        }
+
+        var debouncedSearchQuery by remember(inspected?.uriString, inspected?.filename) { mutableStateOf("") }
+        LaunchedEffect(searchQuery, inspected?.entries?.size) {
+            if (searchQuery.isBlank() || (inspected?.entries?.size ?: 0) <= 500) {
+                debouncedSearchQuery = searchQuery
+            } else {
+                kotlinx.coroutines.delay(100L)
+                debouncedSearchQuery = searchQuery
+            }
+        }
+
+        val visibleEntries = remember(indexedEntries, currentPath, debouncedSearchQuery, inspected == null) {
             if (inspected == null) emptyList()
-            else {
-                val base = if (searchQuery.isNotBlank()) {
-                    inspected.entries.filter { it.name.contains(searchQuery, ignoreCase = true) }
-                } else {
-                    inspected.entries.filter { entry ->
-                        val parent = entry.path.substringBeforeLast('/', "")
-                        parent == currentPath
-                    }
-                }
-                base.sortedWith(compareByDescending<InspectedDiscEntry> { it.isDirectory }.thenBy { it.name.lowercase() })
+            else if (debouncedSearchQuery.isNotBlank()) {
+                val q = debouncedSearchQuery.trim()
+                indexedEntries.second.filter { it.name.contains(q, ignoreCase = true) }
+            } else {
+                indexedEntries.first[currentPath].orEmpty()
             }
         }
 
@@ -283,7 +316,7 @@ fun IsoExplorerScreen(
                                         }
                                     } else {
                                         Button(
-                                            onClick = { onRipAllAudioTracksClick(selectedRipFormat) },
+                                            onClick = { onRipAllAudioTracksClick(selectedRipFormat, includeM3uPlaylist) },
                                             modifier = Modifier.testTag("rip_all_tracks_button")
                                         ) {
                                             Icon(Icons.Filled.LibraryMusic, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -330,12 +363,87 @@ fun IsoExplorerScreen(
                                         }
                                     }
                                 }
+                                if (!inspected.cueSheetSource.isNullOrBlank()) {
+                                    OutlinedButton(
+                                        onClick = { showCueSheetDialog = true },
+                                        modifier = Modifier.testTag("view_cue_sheet_button")
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("View .CUE")
+                                    }
+                                }
                                 OutlinedButton(
                                     onClick = onInspectPropertiesClick,
                                     modifier = Modifier.testTag("view_properties_button")
                                 ) {
                                     Text("Properties")
                                 }
+                            }
+                        }
+                    }
+                }
+
+                if (inspected.hasCopyProtection) {
+                    item(key = "explorer_copy_protection_card", contentType = "protection_banner") {
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("explorer_copy_protection_card"),
+                            colors = CardDefaults.cardColors(containerColor = LaserWarning.copy(alpha = 0.16f))
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Security,
+                                            contentDescription = "Copy Protection Detected",
+                                            tint = LaserWarning,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Text(
+                                            text = "Copy Protection Detected",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    Surface(
+                                        color = LaserWarning.copy(alpha = 0.25f),
+                                        shape = MaterialTheme.shapes.small
+                                    ) {
+                                        Text(
+                                            text = inspected.copyProtectionScheme ?: "Protected Disc",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                                .testTag("explorer_copy_protection_scheme")
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = inspected.copyProtectionDetails
+                                        ?: "Anti-copying structure or license protection detected on this optical disc image.",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Text(
+                                    text = "Note: Plain .ISO files only store standard 2048-byte user sectors and cannot preserve physical/subchannel protection rings.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
@@ -351,7 +459,7 @@ fun IsoExplorerScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    text = "Audio CD Ripper Format",
+                                    text = "Audio CD Lossless Ripper",
                                     style = MaterialTheme.typography.titleSmall,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer
                                 )
@@ -368,6 +476,23 @@ fun IsoExplorerScreen(
                                         )
                                     }
                                 }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Generate .m3u playlist on Rip All",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Switch(
+                                        checked = includeM3uPlaylist,
+                                        onCheckedChange = { includeM3uPlaylist = it },
+                                        modifier = Modifier.testTag("rip_include_m3u_switch")
+                                    )
+                                }
                                 if (inspected.publisherId.isNotBlank()) {
                                     Text(
                                         text = "Performer: ${inspected.publisherId}",
@@ -379,7 +504,63 @@ fun IsoExplorerScreen(
                         }
                     }
 
-                    items(inspected.audioTracks, key = { "audio_track_${it.trackNumber}_${it.startSector}" }) { track ->
+                    audioPreviewState?.let { preview ->
+                        item(key = "audio_preview_player_card") {
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.GraphicEq,
+                                            contentDescription = "Previewing audio",
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Previewing Track %02d • %s".format(preview.trackNumber, preview.trackTitle),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${preview.currentMsf} / ${preview.totalMsf} • 16-bit 44.1 kHz Stereo PCM",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                            )
+                                        }
+                                        FilledTonalButton(
+                                            onClick = onStopAudioPreviewClick,
+                                            modifier = Modifier.heightIn(min = 48.dp).testTag("stop_audio_preview_button")
+                                        ) {
+                                            Icon(Icons.Filled.Stop, contentDescription = "Stop preview", modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Stop")
+                                        }
+                                    }
+                                    LinearProgressIndicator(
+                                        progress = { preview.progress },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    items(
+                        items = inspected.audioTracks,
+                        key = { "audio_track_${it.trackNumber}_${it.startSector}" },
+                        contentType = { "audio_track" }
+                    ) { track ->
+                        val isTrackPlaying = audioPreviewState?.trackNumber == track.trackNumber && audioPreviewState.isPlaying
+                        val estWavBytes = AudioRipperEncoder.estimateRippedWavSizeBytes(track)
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
@@ -387,21 +568,29 @@ fun IsoExplorerScreen(
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Audiotrack,
-                                    contentDescription = track.title,
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
+                                FilledTonalIconButton(
+                                    onClick = { onToggleAudioPreviewClick(track) },
+                                    enabled = inspected.uriString.isNotBlank() && track.sectorCount > 0L,
+                                    modifier = Modifier.size(48.dp).testTag("preview_track_${track.trackNumber}")
+                                ) {
+                                    Icon(
+                                        imageVector = if (isTrackPlaying) Icons.Filled.Stop else Icons.Filled.PlayArrow,
+                                        contentDescription = if (isTrackPlaying) "Stop preview" else "Play track preview"
+                                    )
+                                }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = "Track %02d • %s".format(track.trackNumber, track.title),
-                                        style = MaterialTheme.typography.titleSmall
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     val metaParts = buildList {
                                         add(track.durationMsf)
                                         add("${track.sectorCount} sec")
+                                        add("~${CapacityCalculator.formatBytes(estWavBytes)} WAV")
                                         if (track.performer.isNotBlank()) add(track.performer)
                                         if (track.isrc.isNotBlank()) add("ISRC ${track.isrc}")
                                         if (track.flags.isNotEmpty()) add("FLAGS ${track.flags.joinToString(",") { it.code }}")
@@ -415,7 +604,7 @@ fun IsoExplorerScreen(
                                 FilledTonalButton(
                                     onClick = { onRipAudioTrackClick(track, selectedRipFormat) },
                                     enabled = inspected.uriString.isNotBlank() && track.sectorCount > 0L,
-                                    modifier = Modifier.testTag("rip_track_${track.trackNumber}")
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("rip_track_${track.trackNumber}")
                                 ) {
                                     Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
@@ -451,7 +640,11 @@ fun IsoExplorerScreen(
                         }
                     }
 
-                    items(visibleEntries, key = { it.path }) { entry ->
+                    items(
+                        items = visibleEntries,
+                        key = { it.path },
+                        contentType = { if (it.isDirectory) "dir" else "file" }
+                    ) { entry ->
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -500,6 +693,45 @@ fun IsoExplorerScreen(
                 }
             }
         }
+    }
+
+    val cueText = inspected?.cueSheetSource
+    if (showCueSheetDialog && !cueText.isNullOrBlank()) {
+        AlertDialog(
+            onDismissRequest = { showCueSheetDialog = false },
+            title = { Text(inspected.filename) },
+            text = {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp)
+                ) {
+                    Text(
+                        text = cueText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        modifier = Modifier
+                            .verticalScroll(rememberScrollState())
+                            .horizontalScroll(rememberScrollState())
+                            .padding(12.dp)
+                    )
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        clipboard.setText(AnnotatedString(cueText))
+                        showCueSheetDialog = false
+                    }) {
+                        Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Copy")
+                    }
+                    Button(onClick = { showCueSheetDialog = false }) {
+                        Text("Close")
+                    }
+                }
+            }
+        )
     }
 }
 
@@ -631,6 +863,14 @@ fun ImagePropertiesScreen(
                     PropertyRow("Creation Timestamp", inspected.creationTimestamp)
                     PropertyRow("Disc Capacity Profile", inspected.discCapacityProfile)
                     PropertyRow("Bootable Status", if (inspected.isBootable) inspected.bootDetails ?: "El Torito Bootable" else "Non-bootable")
+                    PropertyRow(
+                        "Copy Protection",
+                        if (inspected.hasCopyProtection) inspected.copyProtectionDetails ?: "Detected (Flagged)"
+                        else "None detected (Plain data sectors)"
+                    )
+                    inspected.copyProtectionScheme?.let { scheme ->
+                        PropertyRow("Protection Scheme", scheme)
+                    }
                     if (inspected.systemId.isNotBlank()) PropertyRow("System Identifier", inspected.systemId)
                     if (inspected.publisherId.isNotBlank()) PropertyRow("Publisher Identifier", inspected.publisherId)
                     if (inspected.applicationId.isNotBlank()) PropertyRow("Application Identifier", inspected.applicationId)

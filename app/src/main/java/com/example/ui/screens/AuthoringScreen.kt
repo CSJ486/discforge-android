@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
@@ -31,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.engine.AudioCdEngine
@@ -44,6 +46,7 @@ import com.example.ui.theme.LaserSuccess
 import com.example.ui.theme.LaserWarning
 import com.example.ui.viewmodel.AppDestination
 import com.example.ui.viewmodel.DiscProjectUiState
+import kotlin.math.roundToInt
 
 @Composable
 fun AuthoringScreen(
@@ -62,6 +65,7 @@ fun AuthoringScreen(
     onSelectUdfRevision: (UdfRevision) -> Unit,
     onSelectOutputFormat: (OutputImageFormat) -> Unit,
     onSelectSectorMode: (SectorMode) -> Unit,
+    onToggleCopyProtection: (Boolean) -> Unit = {},
     onToggleLegacyVcdFiles: (Boolean) -> Unit,
     onToggleBootable: (Boolean) -> Unit,
     onSelectBootEmulation: (BootEmulationType) -> Unit,
@@ -95,7 +99,8 @@ fun AuthoringScreen(
     onUpdateAudioCdMetadata: ((AudioCdDiscMetadata) -> AudioCdDiscMetadata) -> Unit = {},
     onUpdateAudioTrackMetadata: (String, AudioTrackMetadata) -> Unit = { _, _ -> },
     onNavigateFloppyCreator: () -> Unit = { onNavigate(AppDestination.FLOPPY_CREATOR) },
-    onAttachWorkspaceFileAsBoot: (DiscFile) -> Unit = {}
+    onAttachWorkspaceFileAsBoot: (DiscFile) -> Unit = {},
+    onSetManualCompressionRatio: (Int?) -> Unit = {}
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
@@ -262,7 +267,8 @@ fun AuthoringScreen(
                 onMoveOrder = { entry, delta -> onMoveEntryOrder(entry.id, delta) },
                 onExportWav = onExportAudioAsWav,
                 onInfo = { infoTarget = it },
-                onRemove = { onRemoveEntry(it.id) }
+                onRemove = { onRemoveEntry(it.id) },
+                onSetManualCompressionRatio = onSetManualCompressionRatio
             )
             1 -> FilesystemMetadataTab(
                 state = state,
@@ -277,6 +283,8 @@ fun AuthoringScreen(
                 onToggleRockRidge = onToggleRockRidge,
                 onToggleUdf = onToggleUdf,
                 onSelectUdfRevision = onSelectUdfRevision,
+                onToggleCopyProtection = onToggleCopyProtection,
+                onSelectOutputFormat = onSelectOutputFormat,
                 onToggleLegacyVcdFiles = onToggleLegacyVcdFiles,
                 onOpenAudioDiscMetadata = { showAudioDiscMetaDialog = true },
                 onNavigateTemplates = { onNavigate(AppDestination.TEMPLATES) }
@@ -285,6 +293,7 @@ fun AuthoringScreen(
                 state = state,
                 onSelectOutputFormat = onSelectOutputFormat,
                 onSelectSectorMode = onSelectSectorMode,
+                onToggleCopyProtection = onToggleCopyProtection,
                 onCueSheetChange = onCueSheetChange,
                 onRegenerateCue = onRegenerateCue,
                 onLoadCueFile = onLoadCueFile,
@@ -477,7 +486,8 @@ private fun DiscContentTab(
     onMoveOrder: (DiscEntry, Int) -> Unit,
     onExportWav: (DiscFile) -> Unit,
     onInfo: (DiscEntry) -> Unit,
-    onRemove: (DiscEntry) -> Unit
+    onRemove: (DiscEntry) -> Unit,
+    onSetManualCompressionRatio: (Int?) -> Unit = {}
 ) {
     val context = LocalContext.current
     var isDragHover by remember { mutableStateOf(false) }
@@ -577,6 +587,13 @@ private fun DiscContentTab(
         ) {
             item(key = "capacity_meter") {
                 DiscCapacityMeterCard(stats = state.capacityStats, capacityConfig = state.capacityConfig)
+            }
+
+            item(key = "compression_ratio_card") {
+                AuthorCompressionRatioCard(
+                    estimate = state.compressionEstimate,
+                    onSetManualRatio = onSetManualCompressionRatio
+                )
             }
 
             state.supportedFormatSpec?.let { spec ->
@@ -1089,6 +1106,8 @@ private fun FilesystemMetadataTab(
     onToggleRockRidge: (Boolean) -> Unit,
     onToggleUdf: (Boolean) -> Unit,
     onSelectUdfRevision: (UdfRevision) -> Unit,
+    onToggleCopyProtection: (Boolean) -> Unit,
+    onSelectOutputFormat: (OutputImageFormat) -> Unit,
     onToggleLegacyVcdFiles: (Boolean) -> Unit,
     onOpenAudioDiscMetadata: () -> Unit,
     onNavigateTemplates: () -> Unit
@@ -1269,6 +1288,17 @@ private fun FilesystemMetadataTab(
             }
         }
 
+        if (state.capacityConfig.sectorMode != SectorMode.AUDIO_2352) {
+            HorizontalDivider()
+            CopyProtectionCard(
+                enabled = state.fsConfig.copyProtectionEnabled,
+                outputFormat = state.fsConfig.outputFormat,
+                onToggle = onToggleCopyProtection,
+                onSwitchToBinCue = { onSelectOutputFormat(OutputImageFormat.BIN_CUE) },
+                testTagPrefix = "fs"
+            )
+        }
+
         if (state.activeTemplate?.supportsLegacyAutorunToggle == true) {
             HorizontalDivider()
             Row(
@@ -1298,6 +1328,7 @@ private fun BootAndOutputTab(
     state: DiscProjectUiState,
     onSelectOutputFormat: (OutputImageFormat) -> Unit,
     onSelectSectorMode: (SectorMode) -> Unit,
+    onToggleCopyProtection: (Boolean) -> Unit,
     onCueSheetChange: (String) -> Unit,
     onRegenerateCue: () -> Unit,
     onLoadCueFile: () -> Unit,
@@ -1344,6 +1375,16 @@ private fun BootAndOutputTab(
                     }
                 }
             }
+        }
+
+        if (state.capacityConfig.sectorMode != SectorMode.AUDIO_2352) {
+            CopyProtectionCard(
+                enabled = state.fsConfig.copyProtectionEnabled,
+                outputFormat = state.fsConfig.outputFormat,
+                onToggle = onToggleCopyProtection,
+                onSwitchToBinCue = { onSelectOutputFormat(OutputImageFormat.BIN_CUE) },
+                testTagPrefix = "output"
+            )
         }
 
         AnimatedVisibility(visible = state.fsConfig.outputFormat == OutputImageFormat.BIN_CUE) {
@@ -1934,3 +1975,305 @@ private fun AudioTrackMetadataDialog(
         }
     )
 }
+
+@Composable
+private fun AuthorCompressionRatioCard(
+    estimate: DiscCompressionEstimate,
+    onSetManualRatio: (Int?) -> Unit
+) {
+    var manualInputText by remember(estimate.isManualOverride, estimate.manualRatioPercent) {
+        mutableStateOf(
+            (estimate.manualRatioPercent ?: estimate.compressionRatioPercent.roundToInt().coerceIn(1, 100)).toString()
+        )
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("author_compression_ratio_card"),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Compress,
+                        contentDescription = "Compression ratio",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "Compression Ratio",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (estimate.isManualOverride) "Manual Target Override" else "Auto (Content-Based)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                val badgeText = when {
+                    estimate.isManualOverride ->
+                        "${estimate.manualRatioPercent ?: estimate.compressionRatioPercent.roundToInt()}% (Manual)"
+                    estimate.originalBytes > 0L ->
+                        "${"%.0f".format(estimate.compressionRatioPercent)}% (${"%.0f".format(estimate.spaceSavingsPercent)}% saved)"
+                    else -> "Auto (Add files)"
+                }
+                Surface(
+                    color = if (estimate.isManualOverride) MaterialTheme.colorScheme.tertiaryContainer
+                    else MaterialTheme.colorScheme.primaryContainer,
+                    shape = MaterialTheme.shapes.small
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (estimate.isManualOverride) MaterialTheme.colorScheme.onTertiaryContainer
+                        else MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .testTag("compression_ratio_percent_text")
+                    )
+                }
+            }
+
+            // Mode & Quick Ratio Presets
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = !estimate.isManualOverride,
+                    onClick = { onSetManualRatio(null) },
+                    label = { Text("Auto") },
+                    modifier = Modifier.testTag("compression_ratio_auto_chip")
+                )
+                listOf(15, 35, 50, 75, 95).forEach { presetPct ->
+                    FilterChip(
+                        selected = estimate.isManualOverride && estimate.manualRatioPercent == presetPct,
+                        onClick = { onSetManualRatio(presetPct) },
+                        label = { Text("$presetPct%") },
+                        modifier = Modifier.testTag("compression_ratio_preset_$presetPct")
+                    )
+                }
+            }
+
+            // Manual Percentage Slider & Numeric Control
+            val activePercent = (estimate.manualRatioPercent
+                ?: estimate.compressionRatioPercent.roundToInt().takeIf { estimate.originalBytes > 0L }
+                ?: 70).coerceIn(1, 100)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Slider(
+                    value = activePercent.toFloat(),
+                    onValueChange = { value ->
+                        val rounded = value.roundToInt().coerceIn(1, 100)
+                        manualInputText = rounded.toString()
+                        onSetManualRatio(rounded)
+                    },
+                    valueRange = 1f..100f,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("compression_ratio_slider")
+                )
+                OutlinedTextField(
+                    value = manualInputText,
+                    onValueChange = { raw ->
+                        val digits = raw.filter { it.isDigit() }.take(3)
+                        manualInputText = digits
+                        digits.toIntOrNull()?.let { pct ->
+                            if (pct in 1..100) {
+                                onSetManualRatio(pct)
+                            }
+                        }
+                    },
+                    label = { Text("Ratio %") },
+                    suffix = { Text("%") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier
+                        .width(102.dp)
+                        .testTag("compression_ratio_percent_input")
+                )
+            }
+
+            if (estimate.originalBytes > 0L) {
+                val ratioFraction = (estimate.compressionRatioPercent / 100f).coerceIn(0f, 1f)
+                LinearProgressIndicator(
+                    progress = { ratioFraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp),
+                    color = if (estimate.spaceSavingsPercent >= 35f) LaserSuccess else MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Payload: ${CapacityCalculator.formatBytes(estimate.originalBytes)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Est. Archive (.zip/.7z): ${CapacityCalculator.formatBytes(estimate.estimatedCompressedBytes)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Compressible: ${CapacityCalculator.formatBytes(estimate.compressibleBytes)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = LaserSuccess
+                    )
+                    Text(
+                        text = "Pre-compressed: ${CapacityCalculator.formatBytes(estimate.incompressibleBytes)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Text(
+                text = estimate.dominantContentNote,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = "Note: Compression ratio depends heavily on what files are inside the disc image rather than the .ISO format itself.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun CopyProtectionCard(
+    enabled: Boolean,
+    outputFormat: OutputImageFormat,
+    onToggle: (Boolean) -> Unit,
+    onSwitchToBinCue: () -> Unit,
+    testTagPrefix: String
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("${testTagPrefix}_copy_protection_card"),
+        colors = CardDefaults.cardColors(
+            containerColor = if (enabled) MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f)
+            else MaterialTheme.colorScheme.surfaceContainerLow
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = if (enabled) Icons.Filled.Lock else Icons.Filled.LockOpen,
+                        contentDescription = "Copy Protection",
+                        tint = if (enabled) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "Copy Protection (${if (enabled) "On" else "Off"})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (enabled) "ECMA-119 PVD Copyright Marker & Protection Flag Active"
+                            else "Standard unprotected optical data sectors",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = onToggle,
+                    modifier = Modifier.testTag("${testTagPrefix}_copy_protection_switch")
+                )
+            }
+
+            Text(
+                text = "Optical discs (CD, DVD, or console discs) can include anti-copying mechanisms in their data structure, file layout, or encryption. Standard .ISO files only capture plain 2048-byte data sectors, so they often fail to preserve physical/low-level protections without raw formats like BIN/CUE or MDF/MDS.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            AnimatedVisibility(visible = enabled) {
+                Surface(
+                    color = if (outputFormat == OutputImageFormat.ISO) LaserWarning.copy(alpha = 0.16f)
+                    else LaserSuccess.copy(alpha = 0.14f),
+                    shape = MaterialTheme.shapes.small
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = if (outputFormat == OutputImageFormat.ISO) {
+                                "Plain .ISO mode: DiscForge will stamp the ECMA-119 PVD Copyright/Protection identifier (COPY_PROTECTED_MEDIA;1), but 2048-byte .ISO sectors cannot hold raw subchannel or EDC/ECC protection rings."
+                            } else {
+                                "Raw BIN/CUE (2352 B/sector) active: Sync headers, EDC fields, PVD protection identifier, and CUE protection remarks (REM COPY_PROTECTION ON) will be written."
+                            },
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                        if (outputFormat == OutputImageFormat.ISO) {
+                            OutlinedButton(
+                                onClick = onSwitchToBinCue,
+                                modifier = Modifier.testTag("${testTagPrefix}_switch_bincue_button")
+                            ) {
+                                Text("Switch to BIN/CUE (2352 B/sector)")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

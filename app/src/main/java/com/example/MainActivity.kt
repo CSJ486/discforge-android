@@ -98,7 +98,6 @@ fun DiscForgeApp(
 
     val projectState by viewModel.projectState.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
-    val recentProjects by viewModel.recentProjects.collectAsStateWithLifecycle()
     val buildProgress by viewModel.buildProgress.collectAsStateWithLifecycle()
     val isBuildDialogMinimized by viewModel.isBuildDialogMinimized.collectAsStateWithLifecycle()
     val inspectedImage by viewModel.inspectedImage.collectAsStateWithLifecycle()
@@ -109,6 +108,7 @@ fun DiscForgeApp(
     val isComputingChecksums by viewModel.isComputingChecksums.collectAsStateWithLifecycle()
     val processingMessage by viewModel.processingMessage.collectAsStateWithLifecycle()
     val fileConflictPrompt by viewModel.fileConflictPrompt.collectAsStateWithLifecycle()
+    val audioPreviewState by viewModel.audioPreviewState.collectAsStateWithLifecycle()
 
     val floppyFiles by viewModel.floppyFiles.collectAsStateWithLifecycle()
     val floppyStatus by viewModel.floppyStatus.collectAsStateWithLifecycle()
@@ -141,6 +141,7 @@ fun DiscForgeApp(
     var pendingRipTrack by remember { mutableStateOf<InspectedAudioTrack?>(null) }
     var pendingRipFormat by remember { mutableStateOf(AudioRipFormat.WAV) }
     var pendingRipAllFormat by remember { mutableStateOf(AudioRipFormat.WAV) }
+    var pendingRipAllCreateM3u by remember { mutableStateOf(true) }
 
     var pendingFloppyParams by remember {
         mutableStateOf<FloppyExportRequest?>(null)
@@ -322,8 +323,9 @@ fun DiscForgeApp(
         ActivityResultContracts.OpenDocumentTree()
     ) { treeUri ->
         val format = pendingRipAllFormat
+        val includeM3u = pendingRipAllCreateM3u
         if (treeUri != null) {
-            viewModel.ripAllAudioTracksToTree(format, treeUri)
+            viewModel.ripAllAudioTracksToTree(format, treeUri, includeM3u)
         }
     }
 
@@ -522,7 +524,6 @@ fun DiscForgeApp(
                     composable(AppDestination.DASHBOARD.route) {
                         DashboardScreen(
                             projectState = projectState,
-                            recentProjects = recentProjects,
                             isWideScreen = isWideScreen,
                             onNewDiscImage = {
                                 viewModel.createNewBlankProject()
@@ -570,6 +571,7 @@ fun DiscForgeApp(
                             onSelectUdfRevision = { rev -> viewModel.updateFileSystemConfig { it.copy(udfRevision = rev) } },
                             onSelectOutputFormat = { fmt -> viewModel.updateFileSystemConfig { it.copy(outputFormat = fmt) } },
                             onSelectSectorMode = { mode -> viewModel.updateFileSystemConfig { it.copy(sectorMode = mode) } },
+                            onToggleCopyProtection = { on -> viewModel.updateFileSystemConfig { it.copy(copyProtectionEnabled = on) } },
                             onToggleLegacyVcdFiles = viewModel::togglePreserveLegacyVcdFiles,
                             onToggleBootable = { on -> viewModel.updateBootConfig { it.copy(enabled = on) } },
                             onSelectBootEmulation = { emu -> viewModel.updateBootConfig { it.copy(emulationType = emu) } },
@@ -619,7 +621,8 @@ fun DiscForgeApp(
                             onUpdateAudioCdMetadata = viewModel::updateAudioCdMetadata,
                             onUpdateAudioTrackMetadata = viewModel::updateAudioTrackMetadata,
                             onNavigateFloppyCreator = { openScreen(AppDestination.FLOPPY_CREATOR) },
-                            onAttachWorkspaceFileAsBoot = viewModel::attachWorkspaceFileAsBoot
+                            onAttachWorkspaceFileAsBoot = viewModel::attachWorkspaceFileAsBoot,
+                            onSetManualCompressionRatio = viewModel::setManualCompressionRatio
                         )
                     }
 
@@ -629,9 +632,12 @@ fun DiscForgeApp(
                             isInspecting = isInspecting,
                             statusMessage = explorerStatus,
                             extractionMessage = extractionProgress,
+                            audioPreviewState = audioPreviewState,
                             onOpenIsoClick = { openIsoLauncher.launch(arrayOf("*/*")) },
                             onOpenCueSheetClick = { openCueForExplorerLauncher.launch(arrayOf("*/*")) },
                             onLocateAudioBinClick = { locateBinForCueLauncher.launch(arrayOf("*/*")) },
+                            onToggleAudioPreviewClick = viewModel::toggleAudioTrackPreview,
+                            onStopAudioPreviewClick = viewModel::stopAudioTrackPreview,
                             onRipAudioTrackClick = { track, format ->
                                 pendingRipTrack = track
                                 pendingRipFormat = format
@@ -640,8 +646,9 @@ fun DiscForgeApp(
                                 }
                                 ripSingleTrackLauncher.launch("%02d - %s.%s".format(track.trackNumber, cleanTitle, format.extension))
                             },
-                            onRipAllAudioTracksClick = { format ->
+                            onRipAllAudioTracksClick = { format, includeM3u ->
                                 pendingRipAllFormat = format
+                                pendingRipAllCreateM3u = includeM3u
                                 ripAllTreeLauncher.launch(null)
                             },
                             onExtractAllClick = {
@@ -766,7 +773,6 @@ fun DiscForgeApp(
                         SettingsScreen(
                             settings = settings,
                             onUpdateSettings = viewModel::updateSettings,
-                            onClearRecentProjects = viewModel::clearRecentProjects,
                             onOpenAbout = { openScreen(AppDestination.ABOUT) },
                             onOpenLicense = { openScreen(AppDestination.LICENSE) },
                             onOpenOpenSourceLicenses = { openScreen(AppDestination.OPEN_SOURCE_LICENSES) },

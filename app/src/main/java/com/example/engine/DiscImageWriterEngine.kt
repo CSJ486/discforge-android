@@ -493,7 +493,8 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
                         mPathLba = mPathLba,
                         rootDirLba = rootIso.isoDirLba,
                         rootDirBytes = rootIso.isoDirBytes,
-                        isJoliet = false
+                        isJoliet = false,
+                        copyProtectionEnabled = fsConfig.copyProtectionEnabled
                     ),
                     metadata.volumeLabel,
                     "Writing ISO 9660 Primary Volume Descriptor..."
@@ -516,7 +517,8 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
                             mPathLba = jMPathLba,
                             rootDirLba = rootIso.jolietDirLba,
                             rootDirBytes = rootIso.jolietDirBytes,
-                            isJoliet = true
+                            isJoliet = true,
+                            copyProtectionEnabled = fsConfig.copyProtectionEnabled
                         ),
                         metadata.volumeLabel,
                         "Writing Joliet Supplementary Volume Descriptor..."
@@ -792,6 +794,10 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
                         SectorMode.MODE_1_2048 -> "MODE1/2352"
                     }
                     buildString {
+                        if (fsConfig.copyProtectionEnabled) {
+                            appendLine("REM COPY_PROTECTION ON")
+                            appendLine("REM NOTICE \"Optical copy-protection marker flagged (plain data sectors only)\"")
+                        }
                         appendLine("FILE \"$binFilenameForCue\" BINARY")
                         appendLine("  TRACK 01 $trackMode")
                         appendLine("    INDEX 01 00:00:00")

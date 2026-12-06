@@ -36,7 +36,6 @@ private data class SocialLinkItem(
 fun SettingsScreen(
     settings: AppSettings,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
-    onClearRecentProjects: () -> Unit,
     onOpenAbout: () -> Unit = {},
     onOpenLicense: () -> Unit = {},
     onOpenOpenSourceLicenses: () -> Unit = {},
@@ -123,15 +122,6 @@ fun SettingsScreen(
         }
 
         HorizontalDivider()
-        OutlinedButton(
-            onClick = onClearRecentProjects,
-            modifier = Modifier.fillMaxWidth().testTag("clear_recent_button")
-        ) {
-            Icon(Icons.Filled.DeleteSweep, contentDescription = null)
-            Spacer(Modifier.width(8.dp))
-            Text("Clear Recent Projects History")
-        }
-
         FilledTonalButton(
             onClick = onOpenAbout,
             modifier = Modifier.fillMaxWidth().testTag("settings_open_about_button")

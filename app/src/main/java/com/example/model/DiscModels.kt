@@ -1,7 +1,6 @@
 package com.example.model
 
 import android.net.Uri
-import com.squareup.moshi.JsonClass
 
 enum class Iso9660Level(val label: String, val maxNameLength: Int, val allowsMultiExtent: Boolean) {
     LEVEL_1("Level 1 (8.3 DOS)", 12, false),
@@ -106,7 +105,8 @@ data class FileSystemConfig(
     val includeUdf: Boolean = false,
     val udfRevision: UdfRevision = UdfRevision.REV_1_02,
     val outputFormat: OutputImageFormat = OutputImageFormat.ISO,
-    val sectorMode: SectorMode = SectorMode.MODE_1_2048
+    val sectorMode: SectorMode = SectorMode.MODE_1_2048,
+    val copyProtectionEnabled: Boolean = false
 ) {
     val usesIso9660: Boolean get() = preset.hasIso9660
     val usesJoliet: Boolean get() = preset.hasJoliet || (preset.hasIso9660 && includeJoliet)
@@ -118,6 +118,7 @@ data class FileSystemConfig(
         if (usesJoliet) parts.add("Joliet")
         if (includeRockRidge && usesIso9660) parts.add("Rock Ridge")
         if (usesUdf) parts.add(udfRevision.label)
+        if (copyProtectionEnabled) parts.add("Copy-Protected")
         return parts.joinToString(" + ")
     }
 }
@@ -171,6 +172,18 @@ data class DiscCapacityStats(
     val discTotalSectors: Long,
     val percentConsumed: Float,
     val exceedsCapacity: Boolean
+)
+
+data class DiscCompressionEstimate(
+    val originalBytes: Long,
+    val estimatedCompressedBytes: Long,
+    val compressionRatioPercent: Float,
+    val spaceSavingsPercent: Float,
+    val compressibleBytes: Long,
+    val incompressibleBytes: Long,
+    val dominantContentNote: String,
+    val isManualOverride: Boolean = false,
+    val manualRatioPercent: Int? = null
 )
 
 data class DiscMetadata(
@@ -432,7 +445,10 @@ data class ImageInspectionResult(
     val integrity: IntegrityCheckResult,
     val isAudioCd: Boolean = false,
     val audioTracks: List<InspectedAudioTrack> = emptyList(),
-    val cueSheetSource: String? = null
+    val cueSheetSource: String? = null,
+    val hasCopyProtection: Boolean = false,
+    val copyProtectionScheme: String? = null,
+    val copyProtectionDetails: String? = null
 )
 
 data class ImageChecksumResult(
@@ -473,9 +489,17 @@ data class AudioTrackMetadata(
 
 enum class AudioRipFormat(val extension: String, val mimeType: String, val label: String) {
     WAV("wav", "audio/wav", "WAV (16-bit 44.1 kHz PCM)"),
-    FLAC("flac", "audio/flac", "FLAC (Lossless 16-bit)"),
-    MP3_320("mp3", "audio/mpeg", "MP3 (320 kbps CBR)")
+    FLAC("flac", "audio/flac", "FLAC (Lossless 16-bit)")
 }
+
+data class AudioPreviewState(
+    val trackNumber: Int,
+    val trackTitle: String,
+    val currentMsf: String = "00:00:00",
+    val totalMsf: String = "00:00:00",
+    val progress: Float = 0f,
+    val isPlaying: Boolean = true
+)
 
 data class InspectedAudioTrack(
     val trackNumber: Int,
@@ -518,20 +542,6 @@ enum class DiscConvertFormat(val extension: String, val label: String, val descr
     MDF_MDS("mdf", "MDF / MDS (.mdf + .mds)", "Alcohol 120% raw 2352 B image + Media Descriptor sidecar"),
     IMG_RAW("img", "Raw Optical IMG (.img)", "Unpacked 2048 B/sector raw optical image")
 }
-
-@JsonClass(generateAdapter = true)
-data class RecentProjectRecord(
-    val id: String,
-    val projectName: String,
-    val volumeLabel: String,
-    val filesystemSummary: String,
-    val mediaPresetName: String,
-    val templateName: String?,
-    val fileCount: Int,
-    val usedBytes: Long,
-    val updatedAtMillis: Long,
-    val lastOutputUri: String? = null
-)
 
 enum class FileConflictAction {
     OVERWRITE,

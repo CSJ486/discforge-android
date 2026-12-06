@@ -410,7 +410,8 @@ internal object Iso9660DirectoryBuilder {
         mPathLba: Long,
         rootDirLba: Long,
         rootDirBytes: Int,
-        isJoliet: Boolean
+        isJoliet: Boolean,
+        copyProtectionEnabled: Boolean = false
     ): ByteArray {
         val sec = ByteArray(SECTOR_SIZE)
         sec[0] = type.toByte()
@@ -455,8 +456,8 @@ internal object Iso9660DirectoryBuilder {
             putJolietPadded(sec, 318, 128, metadata.publisherId)
             putJolietPadded(sec, 446, 128, metadata.publisherId)
             putJolietPadded(sec, 574, 128, metadata.applicationId.ifBlank { "DISCFORGE" })
-            putJolietPadded(sec, 702, 36, "")
-            putJolietPadded(sec, 739, 36, "")
+            putJolietPadded(sec, 702, 36, if (copyProtectionEnabled) "COPY_PROTECTED;1" else "")
+            putJolietPadded(sec, 739, 36, if (copyProtectionEnabled) "ANTI_COPY_FLAG" else "")
             putJolietPadded(sec, 776, 36, "")
         } else {
             putAsciiPadded(sec, 190, 128, metadata.volumeLabel.uppercase().ifBlank { "DISCFORGE" })
@@ -464,6 +465,10 @@ internal object Iso9660DirectoryBuilder {
             putAsciiPadded(sec, 446, 128, metadata.publisherId.uppercase())
             putAsciiPadded(sec, 574, 128, metadata.applicationId.uppercase().ifBlank { "DISCFORGE" })
             sec.fill(0x20, 702, 813) // Copyright / Abstract / Bibliographic File IDs
+            if (copyProtectionEnabled) {
+                putAsciiPadded(sec, 702, 37, "COPY_PROTECTED_MEDIA;1")
+                putAsciiPadded(sec, 739, 37, "ANTI_COPY_PROTECTED")
+            }
         }
 
         putIso17DateTime(sec, 813, metadata.creationTimestampMillis)

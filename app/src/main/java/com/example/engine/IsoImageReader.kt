@@ -11,6 +11,7 @@ import com.example.engine.BinaryPrimitives.getU64LE
 import com.example.engine.BinaryPrimitives.udfCrc16
 import com.example.model.BootEmulationType
 import com.example.model.BootPlatform
+import com.example.model.CueSubcodeFlag
 import com.example.model.ImageChecksumResult
 import com.example.model.ImageInspectionResult
 import com.example.model.InspectedAudioTrack
@@ -200,6 +201,43 @@ class IsoImageReader {
         var isoRootSize = 0L
         var jolietRootLba = 0L
         var jolietRootSize = 0L
+        var hasCopyProtection = false
+        var copyProtectionScheme: String? = null
+        var copyProtectionDetails: String? = null
+
+        // O(1) System Area probe (LBA 0..4 is already in the first 64 KB block cache — zero extra I/O)
+        if (totalSectors > 16L) {
+            runCatching {
+                val lba0 = source.readSector(0L)
+                val lba4 = source.readSector(4L)
+                val sysHeader0 = String(lba0, 0, minOf(512, lba0.size), StandardCharsets.US_ASCII)
+                val sysHeader4 = String(lba4, 0, minOf(512, lba4.size), StandardCharsets.US_ASCII)
+                val combinedSys = "$sysHeader0 $sysHeader4"
+                when {
+                    combinedSys.contains("LICENSED BY SONY", ignoreCase = true) ||
+                        combinedSys.contains("CD-XA001", ignoreCase = true) -> {
+                        hasCopyProtection = true
+                        copyProtectionScheme = "Console Disc (PlayStation)"
+                        copyProtectionDetails = "PlayStation System Area license header detected (LICENSED BY SONY / CD-XA)"
+                        checks.add("PlayStation console license header detected in System Area")
+                    }
+                    combinedSys.contains("SEGA SEGASATURN", ignoreCase = true) ||
+                        combinedSys.contains("SEGA DREAMCAST", ignoreCase = true) ||
+                        combinedSys.contains("SEGAKATANA", ignoreCase = true) -> {
+                        hasCopyProtection = true
+                        copyProtectionScheme = "Console Disc (SEGA)"
+                        copyProtectionDetails = "SEGA hardware ring/IP.BIN header detected in System Area"
+                        checks.add("SEGA console protection header detected in System Area")
+                    }
+                    combinedSys.contains("MICROSOFT*XBOX", ignoreCase = true) -> {
+                        hasCopyProtection = true
+                        copyProtectionScheme = "Console Disc (Xbox)"
+                        copyProtectionDetails = "Xbox XDVDFS optical header detected"
+                        checks.add("Xbox console header detected in System Area")
+                    }
+                }
+            }
+        }
 
         // Scan Volume Descriptors from LBA 16
         var lba = 16L
@@ -221,6 +259,26 @@ class IsoImageReader {
                         isoRootSize = getU32LE(sec, 166)
                         publisherId = String(sec, 318, 128, StandardCharsets.US_ASCII).trim()
                         applicationId = String(sec, 574, 128, StandardCharsets.US_ASCII).trim()
+                        val copyrightId = String(sec, 702, 37, StandardCharsets.US_ASCII).trim()
+                        val abstractId = String(sec, 739, 37, StandardCharsets.US_ASCII).trim()
+                        val pvdMetaCombined = "$copyrightId $abstractId"
+                        if (pvdMetaCombined.contains("COPY_PROTECT", ignoreCase = true) ||
+                            pvdMetaCombined.contains("ANTI_COPY", ignoreCase = true) ||
+                            pvdMetaCombined.contains("STARFORCE", ignoreCase = true) ||
+                            pvdMetaCombined.contains("SECUROM", ignoreCase = true) ||
+                            pvdMetaCombined.contains("SAFEDISC", ignoreCase = true) ||
+                            pvdMetaCombined.contains("LASERLOCK", ignoreCase = true) ||
+                            pvdMetaCombined.contains("TAGES", ignoreCase = true)
+                        ) {
+                            hasCopyProtection = true
+                            if (copyProtectionScheme == null) {
+                                copyProtectionScheme = "ECMA-119 PVD Marker"
+                            }
+                            if (copyProtectionDetails == null) {
+                                copyProtectionDetails = "ECMA-119 Protection Marker ($copyrightId)"
+                            }
+                            checks.add("Copy-protection marker detected in PVD ($copyrightId)")
+                        }
                         creationTimestamp = parseIso17Date(sec, 813)
                         checks.add("ISO 9660 Primary Volume Descriptor valid at LBA $lba")
                     }
@@ -449,7 +507,7 @@ class IsoImageReader {
             }
 
             if (hasJoliet && jolietRootLba > 0L) {
-                traverseIsoTree(source, jolietRootLba, jolietRootSize, "", isJoliet = true, hasRockRidge = false, visitedDirLbas = mutableSetOf(), out = entries)
+                traverseIsoTree(source, jolietRootLba, jolietRootSize, totalSectors, "", isJoliet = true, hasRockRidge = false, visitedDirLbas = mutableSetOf(), out = entries)
                 isoLevelDetected = "ISO 9660 + Joliet"
             } else if (hasUdf && udfPartitionStart > 0L) {
                 traverseUdfTree(
@@ -463,11 +521,11 @@ class IsoImageReader {
                 )
                 isoLevelDetected = "ISO 9660"
                 if (entries.isEmpty() && isoRootLba > 0L) {
-                    traverseIsoTree(source, isoRootLba, isoRootSize, "", isJoliet = false, hasRockRidge = hasRockRidge, visitedDirLbas = mutableSetOf(), out = entries)
+                    traverseIsoTree(source, isoRootLba, isoRootSize, totalSectors, "", isJoliet = false, hasRockRidge = hasRockRidge, visitedDirLbas = mutableSetOf(), out = entries)
                     isoLevelDetected = detectIsoLevel(entries)
                 }
             } else if (isoRootLba > 0L) {
-                traverseIsoTree(source, isoRootLba, isoRootSize, "", isJoliet = false, hasRockRidge = hasRockRidge, visitedDirLbas = mutableSetOf(), out = entries)
+                traverseIsoTree(source, isoRootLba, isoRootSize, totalSectors, "", isJoliet = false, hasRockRidge = hasRockRidge, visitedDirLbas = mutableSetOf(), out = entries)
                 isoLevelDetected = detectIsoLevel(entries)
             }
         } else if (hasUdf && udfPartitionStart > 0L) {
@@ -549,7 +607,7 @@ class IsoImageReader {
                     summary = "Audio CD BIN detected ($cdDaSectors sectors, $durationMsf). Attach a .CUE sheet for multi-track ripping.",
                     checks = listOf(
                         "2352-byte aligned CD-DA PCM sector stream ($cdDaSectors sectors)",
-                        "Ready for lossless WAV / FLAC / 320 kbps MP3 ripping"
+                        "Ready for lossless WAV / FLAC ripping"
                     ),
                     warnings = emptyList()
                 ),
@@ -592,6 +650,18 @@ class IsoImageReader {
             "Invalid or corrupted optical disc image"
         }
 
+        // Single O(N) in-memory pass over already-indexed entries to detect disc protection schemes (zero extra I/O)
+        detectProtectionInEntries(entries)?.let { (scheme, detail) ->
+            hasCopyProtection = true
+            if (copyProtectionScheme == null || copyProtectionScheme == "ECMA-119 PVD Marker") {
+                copyProtectionScheme = scheme
+                copyProtectionDetails = detail
+            } else {
+                copyProtectionDetails = "${copyProtectionDetails ?: ""} • $detail".trim(' ', '•')
+            }
+            checks.add("Copy protection signature detected: $scheme")
+        }
+
         ImageInspectionResult(
             filename = filename,
             uriString = uriString,
@@ -621,7 +691,10 @@ class IsoImageReader {
                 summary = summary,
                 checks = checks,
                 warnings = warnings
-            )
+            ),
+            hasCopyProtection = hasCopyProtection,
+            copyProtectionScheme = copyProtectionScheme,
+            copyProtectionDetails = copyProtectionDetails
         )
     }
 
@@ -642,7 +715,7 @@ class IsoImageReader {
         val durationMsf = AudioCdEngine.formatCdMsf(totalSectors)
         val hasBin = binSource != null && totalBytes > 0L
 
-        val dataInspection = if (hasBin && parsed.dataTrackCount > 0 && binSource != null) {
+        val dataInspection = if (binSource != null && totalBytes > 0L && parsed.dataTrackCount > 0) {
             runCatching { inspectImage(binSource, cueFilename, binUriString) }.getOrNull()
         } else null
 
@@ -674,7 +747,7 @@ class IsoImageReader {
             }
         }
         val warnings = if (!hasBin) {
-            listOf("Paired .BIN image ('$targetBinHint') is not attached yet. Tap 'Locate .BIN' to enable WAV / FLAC / 320k MP3 track ripping.")
+            listOf("Paired .BIN image ('$targetBinHint') is not attached yet. Tap 'Locate .BIN' to enable lossless WAV / FLAC track ripping.")
         } else emptyList()
 
         val displayFilename = cueFilename.ifBlank { binFilename.ifBlank { "disc_sheet.cue" } }
@@ -694,6 +767,21 @@ class IsoImageReader {
             parsed.tracks.isEmpty() && parsed.dataTrackCount > 0 ->
                 dataInspection?.filesystemSummary ?: "Data Track (${parsed.firstDataTrackMode ?: "MODE1/2352"})"
             else -> "Red Book Audio CD (PCM 16-bit 44.1 kHz)"
+        }
+
+        val hasCueRemarkProt = cueText.contains("REM COPY_PROTECTION ON", ignoreCase = true)
+        val hasScmsFlag = parsed.tracks.any { CueSubcodeFlag.SCMS in it.flags }
+        val resolvedProtectionScheme = dataInspection?.copyProtectionScheme ?: when {
+            hasCueRemarkProt && hasScmsFlag -> "CUE Copy Protection + SCMS"
+            hasCueRemarkProt -> "CUE Protection Remark"
+            hasScmsFlag -> "SCMS (Serial Copy Management)"
+            else -> null
+        }
+        val resolvedProtectionDetails = dataInspection?.copyProtectionDetails ?: when {
+            hasCueRemarkProt && hasScmsFlag -> "CUE remark REM COPY_PROTECTION ON & Red Book SCMS subcode flag"
+            hasCueRemarkProt -> "CUE Sheet Copy Protection Flag (REM COPY_PROTECTION ON)"
+            hasScmsFlag -> "CD-DA Q-Channel SCMS anti-copying flag present in CUE sheet"
+            else -> null
         }
 
         ImageInspectionResult(
@@ -736,7 +824,10 @@ class IsoImageReader {
             ),
             isAudioCd = parsed.tracks.isNotEmpty(),
             audioTracks = parsed.tracks,
-            cueSheetSource = cueText
+            cueSheetSource = cueText,
+            hasCopyProtection = (dataInspection?.hasCopyProtection == true) || hasCueRemarkProt || hasScmsFlag,
+            copyProtectionScheme = resolvedProtectionScheme,
+            copyProtectionDetails = resolvedProtectionDetails
         )
     }
 
@@ -831,28 +922,80 @@ class IsoImageReader {
         output.flush()
     }
 
+    private fun detectProtectionInEntries(entries: List<InspectedDiscEntry>): Pair<String, String>? {
+        var hasSystemCnf = false
+        var hasPsxBinary = false
+        for (entry in entries) {
+            val upperName = entry.name.uppercase()
+            val upperPath = entry.path.uppercase()
+            when {
+                upperName in SAFEDISC_FILES ->
+                    return "SafeDisc" to "SafeDisc DRM loader ($upperName) found on disc"
+                upperName in SECUROM_FILES ->
+                    return "SecuROM" to "SecuROM protection module ($upperName) found on disc"
+                upperName in STARFORCE_FILES ->
+                    return "StarForce" to "StarForce driver/module ($upperName) found on disc"
+                upperName in LASERLOCK_FILES || upperPath == "/LASERLOK" || upperPath.startsWith("/LASERLOK/") ->
+                    return "LaserLock" to "LaserLock protection marker (${entry.path}) found on disc"
+                upperName in AACS_FILES || upperPath == "/AACS" || upperPath.startsWith("/AACS/") ->
+                    return "AACS / BD+" to "Blu-ray AACS encryption metadata (${entry.path}) found on disc"
+                upperName == "SYSTEM.CNF" -> hasSystemCnf = true
+                upperName == "PSX.EXE" ||
+                    upperName.startsWith("SLUS_") ||
+                    upperName.startsWith("SCUS_") ||
+                    upperName.startsWith("SLES_") ||
+                    upperName.startsWith("SCES_") ||
+                    upperName.startsWith("SLPS_") ||
+                    upperName.startsWith("SCPS_") -> hasPsxBinary = true
+            }
+        }
+        if (hasSystemCnf && hasPsxBinary) {
+            return "Console Disc (PlayStation)" to "PlayStation boot & binary signatures (SYSTEM.CNF + executable) detected"
+        }
+        return null
+    }
+
+    private companion object {
+        val SAFEDISC_FILES = setOf("CLCD16.DLL", "CLCD32.DLL", "CLOKSPL.EXE", "SECDRV.SYS", "DRVMGT.DLL", "00000001.TMP")
+        val SECUROM_FILES = setOf("CMS16.DLL", "CMS32_95.DLL", "CMS32_NT.DLL", "CMS_95.DLL", "CMS_NT.DLL")
+        val STARFORCE_FILES = setOf("PROTECT.EXE", "PROTECT.DLL", "SFDRV01.SYS", "SFSYNC02.SYS")
+        val LASERLOCK_FILES = setOf("LASERLOK.IN")
+        val AACS_FILES = setOf("MKB_RO.INF", "UNIT_KEY_RO.INF", "AACS_AUTH.BIN")
+    }
+
     private suspend fun traverseIsoTree(
         source: RandomAccessSectorSource,
         dirLba: Long,
         dirSize: Long,
+        totalImageSectors: Long,
         parentPath: String,
         isJoliet: Boolean,
         hasRockRidge: Boolean,
         visitedDirLbas: MutableSet<Long>,
         out: MutableList<InspectedDiscEntry>
     ) {
+        // Bounds + recursion trap guard so obfuscated/protected discs never freeze or throw EOF
+        if (dirLba !in 0L until totalImageSectors) return
+        if (visitedDirLbas.size >= 20_000) return
         if (!visitedDirLbas.add(dirLba)) return
-        val totalSectors = ((dirSize + SECTOR_SIZE - 1L) / SECTOR_SIZE).coerceIn(1L, 4096L)
+        val requestedSectors = ((dirSize + SECTOR_SIZE - 1L) / SECTOR_SIZE).coerceIn(1L, 4096L)
+        val totalSectors = minOf(requestedSectors, totalImageSectors - dirLba).coerceAtLeast(1L)
         val raw = ByteArray((totalSectors * SECTOR_SIZE).toInt())
+        var loadedSectors = 0L
         for (s in 0 until totalSectors) {
-            val sec = source.readSector(dirLba + s)
+            val absLba = dirLba + s
+            if (absLba >= totalImageSectors) break
+            val sec = runCatching { source.readSector(absLba) }.getOrNull() ?: break
             System.arraycopy(sec, 0, raw, (s * SECTOR_SIZE).toInt(), SECTOR_SIZE)
+            loadedSectors++
         }
+        if (loadedSectors == 0L) return
 
         // Support ISO Level 3 multi-extent files by merging consecutive identical names
         val pendingChildren = mutableListOf<InspectedDiscEntry>()
         var pos = 0
-        while (pos < raw.size) {
+        val limitBytes = (loadedSectors * SECTOR_SIZE).toInt()
+        while (pos < limitBytes) {
             currentCoroutineContext().ensureActive()
             val recLen = raw[pos].toInt() and 0xFF
             if (recLen == 0) {
@@ -860,13 +1003,14 @@ class IsoImageReader {
                 pos = nextSectorBoundary
                 continue
             }
-            if (pos + recLen > raw.size) break
+            if (pos + recLen > limitBytes || recLen < 33) break
 
             val extentLba = getU32LE(raw, pos + 2)
             val dataLen = getU32LE(raw, pos + 10)
             val flags = raw[pos + 25].toInt() and 0xFF
             val isDir = (flags and 0x02) != 0
             val idLen = raw[pos + 32].toInt() and 0xFF
+            if (pos + 33 + idLen > limitBytes) break
 
             val isSpecialDot = idLen == 1 && (raw[pos + 33] == 0x00.toByte() || raw[pos + 33] == 0x01.toByte())
             if (!isSpecialDot && idLen > 0) {
@@ -907,7 +1051,7 @@ class IsoImageReader {
         for (entry in pendingChildren) {
             out.add(entry)
             if (entry.isDirectory) {
-                traverseIsoTree(source, entry.extentLba, entry.sizeBytes, entry.path, isJoliet, hasRockRidge, visitedDirLbas, out)
+                traverseIsoTree(source, entry.extentLba, entry.sizeBytes, totalImageSectors, entry.path, isJoliet, hasRockRidge, visitedDirLbas, out)
             }
         }
     }

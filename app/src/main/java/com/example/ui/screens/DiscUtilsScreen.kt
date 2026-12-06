@@ -148,6 +148,13 @@ fun DiscUtilsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        OutlinedIconButton(
+                            onClick = { onReadSectorLba((activeSectorLba - 1L).coerceAtLeast(0L)) },
+                            enabled = activeSectorLba > 0L,
+                            modifier = Modifier.size(48.dp).testTag("discutils_prev_lba_button")
+                        ) {
+                            Icon(Icons.Filled.ChevronLeft, contentDescription = "Previous sector")
+                        }
                         OutlinedTextField(
                             value = lbaInput,
                             onValueChange = { lbaInput = it.filter(Char::isDigit).take(10) },
@@ -155,11 +162,17 @@ fun DiscUtilsScreen(
                             singleLine = true,
                             modifier = Modifier.weight(1f).testTag("discutils_lba_input")
                         )
+                        OutlinedIconButton(
+                            onClick = { onReadSectorLba(activeSectorLba + 1L) },
+                            modifier = Modifier.size(48.dp).testTag("discutils_next_lba_button")
+                        ) {
+                            Icon(Icons.Filled.ChevronRight, contentDescription = "Next sector")
+                        }
                         FilledTonalButton(
                             onClick = { onReadSectorLba((lbaInput.toLongOrNull() ?: 0L).coerceAtLeast(0L)) },
                             modifier = Modifier.heightIn(min = 48.dp)
                         ) {
-                            Text("Read Sector")
+                            Text("Read")
                         }
                     }
                     Surface(

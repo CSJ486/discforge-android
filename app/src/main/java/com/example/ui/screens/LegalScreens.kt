@@ -81,14 +81,9 @@ fun OpenSourceLicensesScreen() {
             "Used for asynchronous streaming sector writers, audio/video image conversion pipelines, and structured concurrency."
         ),
         Triple(
-            "Moshi JSON Library",
-            "Apache License 2.0",
-            "Used for local persistence of recent authoring project history metadata."
-        ),
-        Triple(
-            "ECMA-119, OSTA UDF, El Torito, Red Book, RFC 9639 & ISO 11172-3",
+            "ECMA-119, OSTA UDF, El Torito, Red Book & RFC 9639",
             "Open Industry Format Specifications",
-            "Used natively in pure Kotlin by DiscForge for offline ISO/UDF mastering, El Torito bootable discs, FLAC lossless audio ripping, and MPEG-1 Layer III 320 kbps CBR audio ripping."
+            "Used natively in pure Kotlin by DiscForge for offline ISO/UDF mastering, El Torito bootable discs, and lossless WAV / FLAC Audio CD ripping."
         )
     )
 
@@ -177,7 +172,7 @@ fun PrivacyPolicyScreen() {
                 )
                 Text("Local Preferences & Cache", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 Text(
-                    "App settings (theme mode, default authoring profile, recent project list) are stored solely in private app DataStore storage. Temporary files used during compressed boot image (.imz) unpacking or audio transcoding live in app cache storage and are cleaned up automatically.",
+                    "App settings (theme mode, default authoring profile, and notification preferences) are stored solely in private app DataStore storage. Temporary files used during compressed boot image (.imz) unpacking or audio transcoding live in app cache storage and are cleaned up automatically.",
                     style = MaterialTheme.typography.bodySmall
                 )
                 Text("External Links", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)

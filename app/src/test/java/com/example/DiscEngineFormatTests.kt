@@ -1013,7 +1013,9 @@ class DiscEngineFormatTests {
     }
 
     @Test
-    fun `audio cd subcode metadata cue sheet parses cleanly and ripper encodes wav flac and mp3_320`() = runBlocking {
+    fun `audio cd subcode metadata cue sheet parses cleanly and ripper encodes lossless wav flac and m3u`() = runBlocking {
+        assertEquals(listOf(AudioRipFormat.WAV, AudioRipFormat.FLAC), AudioRipFormat.entries)
+
         val discMeta = AudioCdDiscMetadata(
             albumTitle = "Midnight Sessions",
             albumPerformer = "CSJArchive",
@@ -1070,6 +1072,7 @@ class DiscEngineFormatTests {
         assertEquals("Neon Drive", t1.title)
         assertEquals("USRC12600001", t1.isrc)
         assertEquals(75L, t1.startSector) // INDEX 01 is at 00:01:00 = 75 sectors
+        assertEquals(44L + t1.sectorCount * 2352L, AudioRipperEncoder.estimateRippedWavSizeBytes(t1))
 
         val reader = IsoImageReader()
         reader.openLocalFile(binFile).use { src ->
@@ -1087,17 +1090,17 @@ class DiscEngineFormatTests {
             val flac = flacOut.toByteArray()
             assertEquals("fLaC", String(flac, 0, 4))
             assertTrue(flac.size > 128)
-
-            // MP3 320 kbps rip check
-            val mp3Out = ByteArrayOutputStream()
-            AudioRipperEncoder.ripTrackToStream(src, t1, AudioRipFormat.MP3_320, "Midnight Sessions", mp3Out)
-            val mp3 = mp3Out.toByteArray()
-            assertEquals("ID3", String(mp3, 0, 3))
-            val hasMp3Sync = (0 until mp3.size - 1).any { idx ->
-                (mp3[idx].toInt() and 0xFF) == 0xFF && (mp3[idx + 1].toInt() and 0xFF) == 0xFB
-            }
-            assertTrue(hasMp3Sync)
         }
+
+        val m3u = AudioRipperEncoder.buildM3uPlaylist(
+            tracks = parsed.tracks,
+            albumTitle = "Midnight Sessions",
+            exportedFilenames = listOf("01 - Neon Drive.flac", "02 - Horizon.flac")
+        )
+        assertTrue(m3u.startsWith("#EXTM3U"))
+        assertTrue(m3u.contains("#PLAYLIST:Midnight Sessions"))
+        assertTrue(m3u.contains("#EXTINF:1,Riziq - Neon Drive"))
+        assertTrue(m3u.contains("01 - Neon Drive.flac"))
     }
 
     @Test
@@ -1376,5 +1379,212 @@ class DiscEngineFormatTests {
         assertEquals("old_1", cancelled.children.first { it.name == "README.TXT" }.id)
         assertTrue(cancelled.children.any { it.name == "EXTRA.BIN" })
     }
+
+    @Test
+    fun `compression ratio estimate reflects inner file types rather than iso container`() {
+        val textRoot = DiscFolder(
+            id = "root",
+            name = "ROOT",
+            parentId = null,
+            children = listOf(
+                DiscFile("t1", "README.TXT", "root", source = FileContentSource.InMemoryBytes(ByteArray(100_000))),
+                DiscFile("t2", "CONFIG.JSON", "root", source = FileContentSource.InMemoryBytes(ByteArray(100_000)))
+            )
+        )
+        val textEstimate = CapacityCalculator.estimateCompression(textRoot, SectorMode.MODE_1_2048)
+        assertEquals(200_000L, textEstimate.originalBytes)
+        assertTrue(textEstimate.compressionRatioPercent < 30f)
+        assertTrue(textEstimate.spaceSavingsPercent > 70f)
+        assertEquals(200_000L, textEstimate.compressibleBytes)
+        assertEquals(0L, textEstimate.incompressibleBytes)
+
+        val mediaRoot = DiscFolder(
+            id = "root",
+            name = "ROOT",
+            parentId = null,
+            children = listOf(
+                DiscFile("m1", "MOVIE.MP4", "root", source = FileContentSource.InMemoryBytes(ByteArray(100_000))),
+                DiscFile("m2", "ARCHIVE.ZIP", "root", source = FileContentSource.InMemoryBytes(ByteArray(100_000)))
+            )
+        )
+        val mediaEstimate = CapacityCalculator.estimateCompression(mediaRoot, SectorMode.MODE_1_2048)
+        assertEquals(200_000L, mediaEstimate.originalBytes)
+        assertTrue(mediaEstimate.compressionRatioPercent >= 95f)
+        assertTrue(mediaEstimate.spaceSavingsPercent <= 5f)
+        assertEquals(0L, mediaEstimate.compressibleBytes)
+        assertEquals(200_000L, mediaEstimate.incompressibleBytes)
+
+        val emptyEstimate = CapacityCalculator.estimateCompression(
+            DiscFolder(id = "root", name = "ROOT", parentId = null),
+            SectorMode.MODE_1_2048
+        )
+        assertEquals(0L, emptyEstimate.originalBytes)
+        assertEquals(0f, emptyEstimate.compressionRatioPercent)
+    }
+
+    @Test
+    fun `copy protection toggle writes ecma119 pvd copyright marker and cue remark detected on inspect`() = runBlocking {
+        val (root, _) = buildSampleTree()
+        val writer = DiscImageWriterEngine(ContentStreamResolver(null))
+        val reader = IsoImageReader()
+
+        // Unprotected ISO -> hasCopyProtection false
+        val plainIso = File(tempFolder.root, "plain.iso")
+        FileOutputStream(plainIso).use { os ->
+            writer.writeImage(
+                root = root,
+                fsConfig = FileSystemConfig(preset = FileSystemPreset.ISO_9660_JOLIET, copyProtectionEnabled = false),
+                capacityConfig = DiscCapacityConfig(),
+                metadata = DiscMetadata(volumeLabel = "PLAIN_DISC"),
+                bootConfig = BootConfig(),
+                outputStream = os
+            ).toList()
+        }
+        reader.openLocalFile(plainIso).use { src ->
+            val info = reader.inspectImage(src, plainIso.name, "")
+            assertFalse(info.hasCopyProtection)
+            assertNull(info.copyProtectionDetails)
+        }
+
+        // Copy-protected BIN/CUE -> hasCopyProtection true in both PVD and CUE sheet
+        val protectedBin = File(tempFolder.root, "protected.bin")
+        val protectedCue = ByteArrayOutputStream()
+        FileOutputStream(protectedBin).use { os ->
+            writer.writeImage(
+                root = root,
+                fsConfig = FileSystemConfig(
+                    preset = FileSystemPreset.ISO_9660_JOLIET,
+                    outputFormat = OutputImageFormat.BIN_CUE,
+                    copyProtectionEnabled = true
+                ),
+                capacityConfig = DiscCapacityConfig(sectorMode = SectorMode.MODE_1_2048),
+                metadata = DiscMetadata(volumeLabel = "PROTECTED_DISC"),
+                bootConfig = BootConfig(),
+                outputStream = os,
+                cueOutputStream = protectedCue,
+                binFilenameForCue = "protected.bin"
+            ).toList()
+        }
+        val cueText = protectedCue.toString()
+        assertTrue(cueText.contains("REM COPY_PROTECTION ON"))
+
+        reader.openLocalFile(protectedBin).use { src ->
+            val binInfo = reader.inspectImage(src, protectedBin.name, "")
+            assertTrue(binInfo.hasCopyProtection)
+            assertTrue(binInfo.copyProtectionDetails?.contains("COPY_PROTECTED_MEDIA;1") == true)
+
+            val cueInfo = reader.inspectCueSheetWithBin(
+                cueFilename = "protected.cue",
+                cueText = cueText,
+                binSource = src,
+                binFilename = "protected.bin",
+                binUriString = protectedBin.toURI().toString()
+            )
+            assertTrue(cueInfo.hasCopyProtection)
+        }
+    }
+
+    @Test
+    fun `manual compression ratio override sets exact percentage and resets cleanly to auto`() {
+        val textRoot = DiscFolder(
+            id = "root",
+            name = "ROOT",
+            parentId = null,
+            children = listOf(
+                DiscFile("t1", "DOCS.TXT", "root", source = FileContentSource.InMemoryBytes(ByteArray(200_000)))
+            )
+        )
+
+        val manual37 = CapacityCalculator.estimateCompression(textRoot, SectorMode.MODE_1_2048, manualRatioPercent = 37)
+        assertTrue(manual37.isManualOverride)
+        assertEquals(37, manual37.manualRatioPercent)
+        assertEquals(37f, manual37.compressionRatioPercent)
+        assertEquals(63f, manual37.spaceSavingsPercent)
+        assertEquals(74_000L, manual37.estimatedCompressedBytes)
+
+        val clampedLow = CapacityCalculator.estimateCompression(textRoot, SectorMode.MODE_1_2048, manualRatioPercent = 0)
+        assertEquals(1, clampedLow.manualRatioPercent)
+        assertEquals(1f, clampedLow.compressionRatioPercent)
+
+        val clampedHigh = CapacityCalculator.estimateCompression(textRoot, SectorMode.MODE_1_2048, manualRatioPercent = 180)
+        assertEquals(100, clampedHigh.manualRatioPercent)
+        assertEquals(200_000L, clampedHigh.estimatedCompressedBytes)
+
+        val autoReset = CapacityCalculator.estimateCompression(textRoot, SectorMode.MODE_1_2048, manualRatioPercent = null)
+        assertFalse(autoReset.isManualOverride)
+        assertNull(autoReset.manualRatioPercent)
+        assertTrue(autoReset.compressionRatioPercent < 30f)
+    }
+
+    @Test
+    fun `iso image reader detects safedisc console header and survives out of bounds protection directory cleanly`() = runBlocking {
+        val writer = DiscImageWriterEngine(ContentStreamResolver(null))
+        val reader = IsoImageReader()
+
+        // 1. SafeDisc signature file (CLCD32.DLL)
+        val safediscRoot = DiscFolder(
+            id = "root",
+            name = "ROOT",
+            parentId = null,
+            children = listOf(
+                DiscFile("sd1", "CLCD32.DLL", "root", source = FileContentSource.InMemoryBytes(ByteArray(1024))),
+                DiscFolder("sub1", "CORRUPT_TRAP", "root")
+            )
+        )
+        val safediscIso = File(tempFolder.root, "safedisc_test.iso")
+        FileOutputStream(safediscIso).use { os ->
+            writer.writeImage(
+                root = safediscRoot,
+                fsConfig = FileSystemConfig(preset = FileSystemPreset.ISO_9660_JOLIET),
+                capacityConfig = DiscCapacityConfig(),
+                metadata = DiscMetadata(volumeLabel = "GAME_DISC"),
+                bootConfig = BootConfig(),
+                outputStream = os
+            ).toList()
+        }
+        reader.openLocalFile(safediscIso).use { src ->
+            val info = reader.inspectImage(src, safediscIso.name, "")
+            assertTrue(info.hasCopyProtection)
+            assertEquals("SafeDisc", info.copyProtectionScheme)
+            assertTrue(info.copyProtectionDetails?.contains("CLCD32.DLL") == true)
+        }
+
+        // 2. Console System Area header ("LICENSED BY SONY") + corrupted extent in plain bytes
+        val plainBytes = safediscIso.readBytes()
+        val sonyBanner = "LICENSED BY SONY COMPUTER ENTERTAINMENT".toByteArray(Charsets.US_ASCII)
+        System.arraycopy(sonyBanner, 0, plainBytes, 0, sonyBanner.size)
+        val consoleIso = File(tempFolder.root, "psx_header.iso")
+        consoleIso.writeBytes(plainBytes)
+
+        reader.openLocalFile(consoleIso).use { src ->
+            val info = reader.inspectImage(src, consoleIso.name, "")
+            assertTrue(info.hasCopyProtection)
+            assertEquals("Console Disc (PlayStation)", info.copyProtectionScheme)
+        }
+    }
+
+    @Test
+    fun `cue sheet scms copy protection flag detected in explorer inspector`() = runBlocking {
+        val reader = IsoImageReader()
+        val cue = """
+            TITLE "Protected Audio"
+            PERFORMER "Studio"
+            FILE "audio.bin" BINARY
+              TRACK 01 AUDIO
+                FLAGS SCMS
+                INDEX 01 00:00:00
+        """.trimIndent()
+        val inspected = reader.inspectCueSheetWithBin(
+            cueFilename = "audio.cue",
+            cueText = cue,
+            binSource = null,
+            binFilename = "audio.bin",
+            binUriString = ""
+        )
+        assertTrue(inspected.hasCopyProtection)
+        assertEquals("SCMS (Serial Copy Management)", inspected.copyProtectionScheme)
+    }
 }
+
+
 

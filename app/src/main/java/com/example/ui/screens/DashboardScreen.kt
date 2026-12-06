@@ -24,12 +24,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.engine.CapacityCalculator
-import com.example.model.RecentProjectRecord
 import com.example.ui.viewmodel.AppDestination
 import com.example.ui.viewmodel.DiscProjectUiState
-import java.text.DateFormat
-import java.util.Date
 
 private data class DashboardAction(
     val title: String,
@@ -42,7 +38,6 @@ private data class DashboardAction(
 @Composable
 fun DashboardScreen(
     projectState: DiscProjectUiState,
-    recentProjects: List<RecentProjectRecord>,
     isWideScreen: Boolean,
     onNewDiscImage: () -> Unit,
     onOpenExistingIso: () -> Unit,
@@ -224,87 +219,6 @@ fun DashboardScreen(
                 }
                 repeat(columns - rowItems.size) {
                     Spacer(modifier = Modifier.weight(1f))
-                }
-            }
-        }
-
-        // Recent Projects
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Recent Projects", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "${recentProjects.size} saved",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-
-        if (recentProjects.isEmpty()) {
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(18.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.History,
-                            contentDescription = "No recent projects",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(32.dp)
-                        )
-                        Column {
-                            Text("No built disc images yet", style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                "Start a new disc project or pick a CD/DVD/VCD template to author your first .iso or .bin/.cue image.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            }
-        } else {
-            items(recentProjects, key = { it.id }) { rec ->
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Album,
-                            contentDescription = rec.projectName,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(30.dp)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(rec.projectName, style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                "${rec.volumeLabel} • ${rec.filesystemSummary}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                "${rec.fileCount} files • ${CapacityCalculator.formatBytes(rec.usedBytes)} • ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(rec.updatedAtMillis))}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
                 }
             }
         }

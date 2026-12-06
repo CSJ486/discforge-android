@@ -17,10 +17,14 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import com.example.service.DiscNotificationHelper
 import com.example.service.DiscProcessingService
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -62,6 +66,7 @@ data class DiscProjectUiState(
     val preserveLegacyVcdFiles: Boolean = true,
     val cueSheetText: String = "",
     val cueManuallyEdited: Boolean = false,
+    val manualCompressionRatioPercent: Int? = null,
     val statusBanner: String? = null
 ) {
     val currentFolder: DiscFolder by lazy {
@@ -86,6 +91,10 @@ data class DiscProjectUiState(
 
     val capacityStats: DiscCapacityStats by lazy {
         CapacityCalculator.calculate(rootFolder, fsConfig, capacityConfig, bootConfig)
+    }
+
+    val compressionEstimate: DiscCompressionEstimate by lazy {
+        CapacityCalculator.estimateCompression(rootFolder, capacityConfig.sectorMode, manualCompressionRatioPercent)
     }
 
     val validationIssues: List<FilenameValidationIssue> by lazy {
@@ -138,9 +147,6 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
 
     val settings: StateFlow<AppSettings> = storageRepo.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
-
-    val recentProjects: StateFlow<List<RecentProjectRecord>> = storageRepo.recentProjectsFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _buildProgress = MutableStateFlow<ImageCreationProgress?>(null)
     val buildProgress: StateFlow<ImageCreationProgress?> = _buildProgress.asStateFlow()
@@ -209,9 +215,14 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         _fileConflictPrompt.value = null
     }
 
-    // Explorer CUE / BIN state
+    // Explorer CUE / BIN & Audio CD preview state
     private var pendingCueText: String? = null
     private var pendingCueFilename: String? = null
+    private val _audioPreviewState = MutableStateFlow<AudioPreviewState?>(null)
+    val audioPreviewState: StateFlow<AudioPreviewState?> = _audioPreviewState.asStateFlow()
+    private var audioPreviewJob: Job? = null
+    @Volatile
+    private var activeAudioTrack: AudioTrack? = null
 
     // Floppy Disk Creator state
     private val _floppyFiles = MutableStateFlow<List<FloppyInputFile>>(emptyList())
@@ -335,6 +346,13 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         _projectState.update { state ->
             val next = state.copy(projectName = name)
             next.withSyncedCue(next.rootFolder)
+        }
+    }
+
+    fun setManualCompressionRatio(percent: Int?) {
+        val clamped = percent?.coerceIn(1, 100)
+        _projectState.update { state ->
+            state.copy(manualCompressionRatioPercent = clamped)
         }
     }
 
@@ -1251,21 +1269,6 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                         }
                     }
 
-                    val stats = state.capacityStats
-                    storageRepo.saveRecentProject(
-                        RecentProjectRecord(
-                            id = state.projectId,
-                            projectName = state.projectName,
-                            volumeLabel = state.metadata.volumeLabel,
-                            filesystemSummary = state.fsConfig.summaryLabel(),
-                            mediaPresetName = state.capacityConfig.mediaPreset.displayName,
-                            templateName = state.activeTemplate?.title,
-                            fileCount = stats.fileCount,
-                            usedBytes = stats.usedDataBytes,
-                            updatedAtMillis = System.currentTimeMillis(),
-                            lastOutputUri = outputUri.toString()
-                        )
-                    )
                     finishBackgroundTask(
                         taskId = taskId,
                         title = if (isAudioCd) "Audio CD Completed" else "Disc Image Completed",
@@ -1335,6 +1338,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun openAndInspectIso(uri: Uri) {
+        stopAudioTrackPreview()
         viewModelScope.launch {
             _isInspecting.value = true
             _processingMessage.value = "Processing..... Reading disc descriptors..."
@@ -1550,7 +1554,8 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                             includeUdf = hasUdf,
                             udfRevision = udfRev,
                             outputFormat = outputFormat,
-                            sectorMode = sectorMode
+                            sectorMode = sectorMode,
+                            copyProtectionEnabled = inspected.hasCopyProtection
                         ),
                         capacityConfig = DiscCapacityConfig(
                             mediaPreset = mediaPreset,
@@ -1637,6 +1642,9 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
             SectorMode.MODE_1_2048 -> "MODE1/2352"
         }
         return buildString {
+            if (fsConfig.copyProtectionEnabled) {
+                appendLine("REM COPY_PROTECTION ON")
+            }
             appendLine("FILE \"$binName\" BINARY")
             appendLine("  TRACK 01 $mode")
             appendLine("    INDEX 01 00:00:00")
@@ -1815,6 +1823,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
     // ---------------- Audio CD Explorer (.CUE / .BIN) & Ripper ----------------
 
     fun openCueSheetForExplorer(uri: Uri) {
+        stopAudioTrackPreview()
         viewModelScope.launch {
             _isInspecting.value = true
             _processingMessage.value = "Processing..... Parsing .CUE sheet..."
@@ -1894,6 +1903,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun locateAudioBinForExplorer(binUri: Uri) {
+        stopAudioTrackPreview()
         viewModelScope.launch {
             _isInspecting.value = true
             _processingMessage.value = "Processing..... Linking .BIN sectors..."
@@ -1938,7 +1948,116 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun stopAudioTrackPreview() {
+        audioPreviewJob?.cancel()
+        audioPreviewJob = null
+        val at = activeAudioTrack
+        activeAudioTrack = null
+        if (at != null) {
+            runCatching { at.pause() }
+            runCatching { at.flush() }
+            runCatching { at.stop() }
+            runCatching { at.release() }
+        }
+        _audioPreviewState.value = null
+    }
+
+    fun toggleAudioTrackPreview(track: InspectedAudioTrack) {
+        val current = _audioPreviewState.value
+        if (current != null && current.trackNumber == track.trackNumber && current.isPlaying) {
+            stopAudioTrackPreview()
+            return
+        }
+        if (track.binUriString.isBlank() || track.sectorCount <= 0L) {
+            _explorerStatus.value = "Tap 'Locate .BIN' first to preview CD-DA audio."
+            return
+        }
+        stopAudioTrackPreview()
+        val totalSectors = track.sectorCount
+        val totalMsf = AudioCdEngine.formatCdMsf(totalSectors)
+        _audioPreviewState.value = AudioPreviewState(
+            trackNumber = track.trackNumber,
+            trackTitle = track.title,
+            currentMsf = "00:00:00",
+            totalMsf = totalMsf,
+            progress = 0f,
+            isPlaying = true
+        )
+
+        audioPreviewJob = viewModelScope.launch(Dispatchers.IO) {
+            var trackPlayer: AudioTrack? = null
+            try {
+                val minBuf = AudioTrack.getMinBufferSize(
+                    44_100,
+                    AudioFormat.CHANNEL_OUT_STEREO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                ).coerceAtLeast(16 * 2352)
+                val bufSize = maxOf(minBuf, 16 * 2352)
+                trackPlayer = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(44_100)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(bufSize)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+                activeAudioTrack = trackPlayer
+                trackPlayer.play()
+
+                imageReader.openSafUri(appContext, Uri.parse(track.binUriString)).use { binSource ->
+                    val chunkSectors = 16
+                    val chunkBuf = ByteArray(chunkSectors * 2352)
+                    var doneSectors = 0L
+                    while (doneSectors < totalSectors && isActive) {
+                        val count = minOf(chunkSectors.toLong(), totalSectors - doneSectors).toInt()
+                        val wantBytes = count * 2352
+                        val filePos = (track.startSector + doneSectors) * 2352L
+                        val read = binSource.readRawBytesAt(filePos, chunkBuf, 0, wantBytes)
+                        if (read <= 0) break
+                        var offset = 0
+                        while (offset < read) {
+                            val written = trackPlayer.write(chunkBuf, offset, read - offset)
+                            if (written <= 0) break
+                            offset += written
+                        }
+                        doneSectors += count
+                        _audioPreviewState.value = AudioPreviewState(
+                            trackNumber = track.trackNumber,
+                            trackTitle = track.title,
+                            currentMsf = AudioCdEngine.formatCdMsf(doneSectors),
+                            totalMsf = totalMsf,
+                            progress = (doneSectors.toFloat() / totalSectors.toFloat()).coerceIn(0f, 1f),
+                            isPlaying = true
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Audio preview failed", e)
+                _explorerStatus.value = "Preview error: ${e.localizedMessage ?: "Cannot play CD-DA sectors"}"
+            } finally {
+                if (activeAudioTrack === trackPlayer) activeAudioTrack = null
+                runCatching { trackPlayer?.pause() }
+                runCatching { trackPlayer?.flush() }
+                runCatching { trackPlayer?.stop() }
+                runCatching { trackPlayer?.release() }
+                _audioPreviewState.value = null
+            }
+        }
+    }
+
     fun ripSingleAudioTrack(track: InspectedAudioTrack, format: AudioRipFormat, destUri: Uri) {
+        stopAudioTrackPreview()
         if (track.binUriString.isBlank()) {
             _extractionProgress.value = "Please tap 'Locate .BIN' first to link the CD-DA .bin image."
             return
@@ -2011,7 +2130,12 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun ripAllAudioTracksToTree(format: AudioRipFormat, treeUri: Uri) {
+    fun ripAllAudioTracksToTree(
+        format: AudioRipFormat,
+        treeUri: Uri,
+        createM3uPlaylist: Boolean = true
+    ) {
+        stopAudioTrackPreview()
         val inspected = _inspectedImage.value ?: return
         val tracks = inspected.audioTracks.filter { it.binUriString.isNotBlank() }
         if (tracks.isEmpty()) {
@@ -2034,6 +2158,8 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 var batchAction: FileConflictAction? = null
                 var rippedCount = 0
                 var cancelledTrack: String? = null
+                val rippedTracksList = mutableListOf<InspectedAudioTrack>()
+                val rippedFilenames = mutableListOf<String>()
 
                 val binSource = withContext(Dispatchers.IO) {
                     imageReader.openSafUri(appContext, Uri.parse(tracks.first().binUriString))
@@ -2078,6 +2204,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                             progressFloat = idx.toFloat() / tracks.size.coerceAtLeast(1)
                         )
 
+                        var actualSavedName = outName
                         withContext(Dispatchers.IO) {
                             val outStream = when {
                                 existingUri != null && chosenAction == FileConflictAction.OVERWRITE -> {
@@ -2097,6 +2224,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                                         parentDocUri = rootDirUri,
                                         desiredName = outName
                                     )
+                                    actualSavedName = copyName
                                     val fileUri = SafDocumentHelper.createFileInDirectory(
                                         appContext,
                                         rootDirUri,
@@ -2128,8 +2256,83 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                             }
                         }
                         rippedCount++
+                        rippedTracksList.add(track)
+                        rippedFilenames.add(actualSavedName)
                     }
                 }
+
+                var m3uSavedName: String? = null
+                if (cancelledTrack == null && createM3uPlaylist && rippedFilenames.isNotEmpty()) {
+                    val m3uStem = albumTitle
+                        .replace(Regex("[/\\\\:*?\"<>|]"), "_")
+                        .trim()
+                        .ifBlank { "audio_cd_playlist" }
+                    val m3uName = "$m3uStem.m3u"
+                    val existingM3u = withContext(Dispatchers.IO) {
+                        SafDocumentHelper.findChildDocument(appContext, treeUri, rootDirUri, m3uName)
+                    }
+                    val m3uAction = if (existingM3u != null) {
+                        batchAction ?: requestConflictDecision(
+                            filename = m3uName,
+                            targetLocation = "Selected Folder",
+                            detailMessage = "\"$m3uName\" playlist already exists. Choose Overwrite, Copy, or Cancel.",
+                            remainingConflictCount = 0
+                        ).action
+                    } else null
+
+                    if (m3uAction != FileConflictAction.CANCEL) {
+                        val playlistContent = AudioRipperEncoder.buildM3uPlaylist(
+                            tracks = rippedTracksList,
+                            albumTitle = albumTitle,
+                            exportedFilenames = rippedFilenames
+                        ).toByteArray(Charsets.UTF_8)
+                        withContext(Dispatchers.IO) {
+                            val outStream = when {
+                                existingM3u != null && m3uAction == FileConflictAction.OVERWRITE -> {
+                                    m3uSavedName = m3uName
+                                    SafDocumentHelper.openOverwriteOutputStream(
+                                        context = appContext,
+                                        treeUri = treeUri,
+                                        parentDocUri = rootDirUri,
+                                        existingUri = existingM3u,
+                                        filename = m3uName,
+                                        mimeType = "audio/x-mpegurl"
+                                    )
+                                }
+                                existingM3u != null && m3uAction == FileConflictAction.COPY -> {
+                                    val copyM3u = SafDocumentHelper.makeUniqueCopyFilenameInDirectory(
+                                        context = appContext,
+                                        treeUri = treeUri,
+                                        parentDocUri = rootDirUri,
+                                        desiredName = m3uName
+                                    )
+                                    m3uSavedName = copyM3u
+                                    val fileUri = SafDocumentHelper.createFileInDirectory(
+                                        appContext,
+                                        rootDirUri,
+                                        copyM3u,
+                                        "audio/x-mpegurl"
+                                    )
+                                    appContext.contentResolver.openOutputStream(fileUri, "wt")
+                                        ?: throw IllegalStateException("Cannot open output stream for $copyM3u")
+                                }
+                                else -> {
+                                    m3uSavedName = m3uName
+                                    val fileUri = SafDocumentHelper.createFileInDirectory(
+                                        appContext,
+                                        rootDirUri,
+                                        m3uName,
+                                        "audio/x-mpegurl"
+                                    )
+                                    appContext.contentResolver.openOutputStream(fileUri, "wt")
+                                        ?: throw IllegalStateException("Cannot open output stream for $m3uName")
+                                }
+                            }
+                            outStream.use { it.write(playlistContent) }
+                        }
+                    }
+                }
+
                 if (cancelledTrack != null) {
                     val cancelMsg = "Audio rip cancelled: '$cancelledTrack' already exists ($rippedCount/${tracks.size} ripped)"
                     _extractionProgress.value = cancelMsg
@@ -2140,7 +2343,8 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                         isSuccess = false
                     )
                 } else {
-                    val doneMsg = "Ripped $rippedCount Audio CD track(s) as ${format.extension.uppercase()}"
+                    val playlistNote = if (m3uSavedName != null) " + $m3uSavedName" else ""
+                    val doneMsg = "Ripped $rippedCount Audio CD track(s) as ${format.extension.uppercase()}$playlistNote"
                     _extractionProgress.value = doneMsg
                     finishBackgroundTask(
                         taskId = taskId,
@@ -2679,14 +2883,9 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun clearRecentProjects() {
-        viewModelScope.launch {
-            storageRepo.clearRecentProjects()
-        }
-    }
-
     override fun onCleared() {
         super.onCleared()
+        stopAudioTrackPreview()
         DiscProcessingService.stop(appContext)
         activeSectorSource?.close()
     }

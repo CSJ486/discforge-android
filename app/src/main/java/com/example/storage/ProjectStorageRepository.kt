@@ -7,11 +7,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.DiscMediaPreset
 import com.example.model.FileSystemPreset
-import com.example.model.RecentProjectRecord
 import com.example.ui.theme.ThemeMode
-import com.squareup.moshi.Moshi
-import com.squareup.moshi.Types
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -31,10 +27,6 @@ data class AppSettings(
 
 class ProjectStorageRepository(private val context: Context) {
 
-    private val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
-    private val recentListType = Types.newParameterizedType(List::class.java, RecentProjectRecord::class.java)
-    private val recentAdapter = moshi.adapter<List<RecentProjectRecord>>(recentListType)
-
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val DEFAULT_FS = stringPreferencesKey("default_fs")
@@ -45,7 +37,6 @@ class ProjectStorageRepository(private val context: Context) {
         val NOTIFY_DEFAULT_SOUND = booleanPreferencesKey("notify_default_sound")
         val SHOW_BG_PROGRESS_NOTIF = booleanPreferencesKey("show_bg_progress_notif")
         val KEEP_ALIVE_FGS = booleanPreferencesKey("keep_alive_fgs")
-        val RECENT_PROJECTS_JSON = stringPreferencesKey("recent_projects_json")
     }
 
     val settingsFlow: Flow<AppSettings> = context.discForgeDataStore.data.map { prefs ->
@@ -60,11 +51,6 @@ class ProjectStorageRepository(private val context: Context) {
             showBackgroundProgressNotification = prefs[Keys.SHOW_BG_PROGRESS_NOTIF] ?: true,
             keepAliveForegroundService = prefs[Keys.KEEP_ALIVE_FGS] ?: true
         )
-    }
-
-    val recentProjectsFlow: Flow<List<RecentProjectRecord>> = context.discForgeDataStore.data.map { prefs ->
-        val raw = prefs[Keys.RECENT_PROJECTS_JSON] ?: return@map emptyList()
-        runCatching { recentAdapter.fromJson(raw).orEmpty() }.getOrDefault(emptyList())
     }
 
     suspend fun updateSettings(transform: (AppSettings) -> AppSettings) {
@@ -90,22 +76,6 @@ class ProjectStorageRepository(private val context: Context) {
             prefs[Keys.NOTIFY_DEFAULT_SOUND] = updated.notifyWithDefaultSound
             prefs[Keys.SHOW_BG_PROGRESS_NOTIF] = updated.showBackgroundProgressNotification
             prefs[Keys.KEEP_ALIVE_FGS] = updated.keepAliveForegroundService
-        }
-    }
-
-    suspend fun saveRecentProject(record: RecentProjectRecord) {
-        context.discForgeDataStore.edit { prefs ->
-            val existing = prefs[Keys.RECENT_PROJECTS_JSON]
-                ?.let { runCatching { recentAdapter.fromJson(it).orEmpty() }.getOrDefault(emptyList()) }
-                ?: emptyList()
-            val updated = (listOf(record) + existing.filterNot { it.id == record.id }).take(10)
-            prefs[Keys.RECENT_PROJECTS_JSON] = recentAdapter.toJson(updated)
-        }
-    }
-
-    suspend fun clearRecentProjects() {
-        context.discForgeDataStore.edit { prefs ->
-            prefs.remove(Keys.RECENT_PROJECTS_JSON)
         }
     }
 }
