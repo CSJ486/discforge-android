@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.engine.TemplateRepository
+import com.example.i18n.LocalAppStrings
 import com.example.model.DiscTemplateCategory
 import com.example.model.DiscTemplateId
 import com.example.model.DiscTemplateSpec
@@ -27,6 +28,7 @@ fun TemplatesScreen(
     onToggleLegacyVcd: (Boolean) -> Unit,
     onSelectTemplate: (DiscTemplateSpec) -> Unit
 ) {
+    val strings = LocalAppStrings.current
     var selectedCategory by remember { mutableStateOf<DiscTemplateCategory?>(null) }
     val filtered = remember(selectedCategory) {
         if (selectedCategory == null) TemplateRepository.allTemplates
@@ -39,9 +41,9 @@ fun TemplatesScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Text("Optical Disc Templates", style = MaterialTheme.typography.headlineSmall)
+            Text(strings.templatesHeader, style = MaterialTheme.typography.headlineSmall)
             Text(
-                "Select a pre-configured CD, Audio CD (.BIN/.CUE), VCD/SVCD, DVD-Video, Bootable, or Blu-ray layout.",
+                strings.templatesDesc,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -55,7 +57,7 @@ fun TemplatesScreen(
                 FilterChip(
                     selected = selectedCategory == null,
                     onClick = { selectedCategory = null },
-                    label = { Text("All (${TemplateRepository.allTemplates.size})") }
+                    label = { Text("${strings.allCategories} (${TemplateRepository.allTemplates.size})") }
                 )
                 DiscTemplateCategory.entries.forEach { cat ->
                     FilterChip(
@@ -77,9 +79,9 @@ fun TemplatesScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("VCD Archive: Preserve Legacy Autorun Files", style = MaterialTheme.typography.titleSmall)
+                        Text(strings.legacyVcdTitle, style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "Keep AUTORUN.INF, VCD_PLAY.EXE, and desktop.ini from the VCD starter ZIP (non-executable).",
+                            strings.preserveLegacyVcdDesc,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -129,7 +131,7 @@ fun TemplatesScreen(
                         ) {
                             Text(tpl.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                             if (isActive) {
-                                AssistChip(onClick = {}, label = { Text("Active") })
+                                AssistChip(onClick = {}, label = { Text(strings.activeChip) })
                             }
                         }
                         Text(

@@ -39,6 +39,7 @@ import com.example.engine.AudioCdEngine
 import com.example.engine.CapacityCalculator
 import com.example.engine.DiscFormatRules
 import com.example.engine.DiscTreeManager
+import com.example.i18n.LocalAppStrings
 import com.example.model.*
 import com.example.ui.components.DiscUsageIndicator
 import com.example.ui.theme.LaserError
@@ -102,6 +103,7 @@ fun AuthoringScreen(
     onAttachWorkspaceFileAsBoot: (DiscFile) -> Unit = {},
     onSetManualCompressionRatio: (Int?) -> Unit = {}
 ) {
+    val strings = LocalAppStrings.current
     var selectedTab by remember { mutableIntStateOf(0) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var showClearConfirmDialog by remember { mutableStateOf(false) }
@@ -163,7 +165,7 @@ fun AuthoringScreen(
                         ) {
                             Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Capacity")
+                            Text(strings.capacityButton)
                         }
                         Button(
                             onClick = onCreateImageClick,
@@ -172,7 +174,7 @@ fun AuthoringScreen(
                         ) {
                             Icon(Icons.Filled.Album, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(if (state.fsConfig.outputFormat == OutputImageFormat.BIN_CUE) "Create BIN+CUE" else "Create ISO")
+                            Text("${strings.createButton} ${if (state.fsConfig.outputFormat == OutputImageFormat.BIN_CUE) "BIN+CUE" else "ISO"}")
                         }
                     }
                 }
@@ -217,7 +219,7 @@ fun AuthoringScreen(
                         ) {
                             Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Capacity")
+                            Text(strings.capacityButton)
                         }
                         Button(
                             onClick = onCreateImageClick,
@@ -226,14 +228,14 @@ fun AuthoringScreen(
                         ) {
                             Icon(Icons.Filled.Album, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Create ${state.fsConfig.outputFormat.extension.uppercase()}")
+                            Text("${strings.createButton} ${state.fsConfig.outputFormat.extension.uppercase()}")
                         }
                     }
                 }
             }
         }
 
-        val tabs = listOf("Disc Content", "Filesystem & Info", "Boot & Output")
+        val tabs = listOf(strings.tabDiscContent, strings.tabFilesystemInfo, strings.tabBootOutput)
         TabRow(selectedTabIndex = selectedTab) {
             tabs.forEachIndexed { idx, label ->
                 Tab(
@@ -492,6 +494,7 @@ private fun DiscContentTab(
     onSetManualCompressionRatio: (Int?) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val strings = LocalAppStrings.current
     var isDragHover by remember { mutableStateOf(false) }
 
     val dropTarget = remember(context) {
@@ -705,7 +708,7 @@ private fun DiscContentTab(
                     ) {
                         Icon(Icons.AutoMirrored.Filled.NoteAdd, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(if (isAudioCd) "Add Audio Tracks" else "Add Files")
+                        Text(if (isAudioCd) strings.addAudioTracks else strings.addFiles)
                     }
                     if (!isAudioCd) {
                         FilledTonalButton(
@@ -714,7 +717,7 @@ private fun DiscContentTab(
                         ) {
                             Icon(Icons.Filled.DriveFolderUpload, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Add Folder")
+                            Text(strings.addFolder)
                         }
                     }
                     if (isAudioCd) {
@@ -724,7 +727,7 @@ private fun DiscContentTab(
                         ) {
                             Icon(Icons.Filled.Album, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Album & Subcodes")
+                            Text(strings.albumAndSubcodes)
                         }
                     }
                     if (state.fsConfig.outputFormat == OutputImageFormat.BIN_CUE) {
@@ -734,7 +737,7 @@ private fun DiscContentTab(
                         ) {
                             Icon(Icons.Filled.EditNote, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Edit .CUE")
+                            Text(strings.editCue)
                         }
                     }
                     if (!isAudioCd) {
@@ -744,7 +747,7 @@ private fun DiscContentTab(
                         ) {
                             Icon(Icons.Filled.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("New Folder")
+                            Text(strings.newFolder)
                         }
                     }
                     if (state.rootFolder.children.isNotEmpty()) {
@@ -754,7 +757,7 @@ private fun DiscContentTab(
                         ) {
                             Icon(Icons.Filled.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Clear All")
+                            Text(strings.clearAll)
                         }
                     }
                 }

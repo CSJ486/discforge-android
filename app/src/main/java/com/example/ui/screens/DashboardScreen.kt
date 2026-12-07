@@ -24,6 +24,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.i18n.LocalAppStrings
 import com.example.model.ImageInspectionResult
 import com.example.ui.components.DiscDetailsDashboardCard
 import com.example.ui.components.DiscUsageIndicator
@@ -48,41 +49,42 @@ fun DashboardScreen(
     onExtractIso: () -> Unit,
     onNavigate: (AppDestination) -> Unit
 ) {
+    val strings = LocalAppStrings.current
     val actions = listOf(
-        DashboardAction("New Disc Image", "Create blank ISO / UDF", Icons.Filled.CreateNewFolder, "dash_new_disc") {
+        DashboardAction(strings.dashNewDiscTitle, strings.dashNewDiscSub, Icons.Filled.CreateNewFolder, "dash_new_disc") {
             onNewDiscImage()
         },
-        DashboardAction("Open Existing ISO", "Load & inspect .iso/.bin", Icons.Filled.FolderOpen, "dash_open_iso") {
+        DashboardAction(strings.dashOpenIsoTitle, strings.dashOpenIsoSub, Icons.Filled.FolderOpen, "dash_open_iso") {
             onOpenExistingIso()
         },
-        DashboardAction("Extract ISO Contents", "Unpack files to storage", Icons.Filled.Unarchive, "dash_extract_iso") {
+        DashboardAction(strings.dashExtractIsoTitle, strings.dashExtractIsoSub, Icons.Filled.Unarchive, "dash_extract_iso") {
             onExtractIso()
         },
-        DashboardAction("Browse Disc Contents", "Manage active disc tree", Icons.Filled.AccountTree, "dash_browse_contents") {
+        DashboardAction(strings.dashBrowseContentsTitle, strings.dashBrowseContentsSub, Icons.Filled.AccountTree, "dash_browse_contents") {
             onNavigate(AppDestination.AUTHOR)
         },
-        DashboardAction("Disc Templates", "CD, DVD, Audio, Boot", Icons.Filled.ViewCarousel, "dash_templates") {
+        DashboardAction(strings.dashTemplatesTitle, strings.dashTemplatesSub, Icons.Filled.ViewCarousel, "dash_templates") {
             onNavigate(AppDestination.TEMPLATES)
         },
-        DashboardAction("Floppy Creator", "Blank / FAT12 .img/.ima", Icons.Filled.Save, "dash_floppy_creator") {
+        DashboardAction(strings.dashFloppyTitle, strings.dashFloppySub, Icons.Filled.Save, "dash_floppy_creator") {
             onNavigate(AppDestination.FLOPPY_CREATOR)
         },
-        DashboardAction("CDs Converter", "ISO / BIN+CUE / MDF+MDS", Icons.Filled.SwapHoriz, "dash_converter") {
+        DashboardAction(strings.dashConverterTitle, strings.dashConverterSub, Icons.Filled.SwapHoriz, "dash_converter") {
             onNavigate(AppDestination.CONVERTER)
         },
-        DashboardAction("DiscUtils Toolkit", "Hex, MBR/ISO/UDF & VHD", Icons.Filled.BuildCircle, "dash_discutils") {
+        DashboardAction(strings.dashDiscUtilsTitle, strings.dashDiscUtilsSub, Icons.Filled.BuildCircle, "dash_discutils") {
             onNavigate(AppDestination.DISCUTILS)
         },
-        DashboardAction("Custom Capacity", "CD/DVD size & sectors", Icons.Filled.Tune, "dash_custom_capacity") {
+        DashboardAction(strings.dashCustomCapacityTitle, strings.dashCustomCapacitySub, Icons.Filled.Tune, "dash_custom_capacity") {
             onNavigate(AppDestination.CAPACITY)
         },
-        DashboardAction("Disc Details", "Type, capacity & free space", Icons.Filled.Verified, "dash_image_properties") {
+        DashboardAction(strings.dashDiscDetailsTitle, strings.dashDiscDetailsSub, Icons.Filled.Verified, "dash_image_properties") {
             onNavigate(AppDestination.PROPERTIES)
         },
-        DashboardAction("Settings", "Theme, defaults & VCD", Icons.Filled.Settings, "dash_settings") {
+        DashboardAction(strings.dashSettingsTitle, strings.dashSettingsSub, Icons.Filled.Settings, "dash_settings") {
             onNavigate(AppDestination.SETTINGS)
         },
-        DashboardAction("About", "Creator, links & legal", Icons.Filled.Info, "dash_about") {
+        DashboardAction(strings.dashAboutTitle, strings.dashAboutSub, Icons.Filled.Info, "dash_about") {
             onNavigate(AppDestination.ABOUT)
         }
     )
@@ -134,7 +136,7 @@ fun DashboardScreen(
                             shape = RoundedCornerShape(50)
                         ) {
                             Text(
-                                text = "OFFLINE OPTICAL AUTHORING",
+                                text = strings.heroBadge,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFF7BE3FF),
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -160,7 +162,7 @@ fun DashboardScreen(
                     ) {
                         Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Open Workspace")
+                        Text(strings.openWorkspace)
                     }
                 }
             }
@@ -168,7 +170,7 @@ fun DashboardScreen(
 
         item {
             Text(
-                text = "Project Storage Usage",
+                text = strings.sectionProjectStorage,
                 style = MaterialTheme.typography.titleMedium
             )
         }
@@ -183,7 +185,7 @@ fun DashboardScreen(
 
         item {
             Text(
-                text = "Disc Details",
+                text = strings.sectionDiscDetails,
                 style = MaterialTheme.typography.titleMedium
             )
         }
@@ -199,7 +201,7 @@ fun DashboardScreen(
 
         item {
             Text(
-                text = "Authoring & Image Tools",
+                text = strings.sectionTools,
                 style = MaterialTheme.typography.titleMedium
             )
         }

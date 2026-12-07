@@ -15,6 +15,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.engine.CapacityCalculator
+import com.example.i18n.LocalAppStrings
 import com.example.model.ImageInspectionResult
 import com.example.model.OpticalDiscType
 import com.example.ui.theme.LaserError
@@ -34,6 +35,7 @@ fun DiscDetailsDashboardCard(
     onOpenExplorerClick: (() -> Unit)? = null,
     onOpenFullDetailsClick: (() -> Unit)? = null
 ) {
+    val strings = LocalAppStrings.current
     if (inspected == null) {
         Card(
             modifier = modifier
@@ -57,19 +59,19 @@ fun DiscDetailsDashboardCard(
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Album,
-                            contentDescription = "Loaded optical disc details",
+                            contentDescription = strings.sectionDiscDetails,
                             tint = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.padding(10.dp).size(24.dp)
                         )
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Disc Details",
+                            text = strings.sectionDiscDetails,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Load an .iso, .bin, or .cue optical image to view disc type (CD-R/RW, DVD, Blu-ray), capacity, and remaining free space.",
+                            text = strings.discDetailsEmptyHint,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -85,7 +87,7 @@ fun DiscDetailsDashboardCard(
                     ) {
                         Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Load Optical Disc")
+                        Text(strings.loadOpticalDisc)
                     }
                 }
             }
@@ -193,7 +195,7 @@ fun DiscDetailsDashboardCard(
                 FilterChip(
                     selected = mediaOverride == null,
                     onClick = { mediaOverride = null },
-                    label = { Text("Auto Detect") },
+                    label = { Text(strings.autoDetect) },
                     modifier = Modifier.testTag("disc_details_media_auto")
                 )
                 listOf(
@@ -229,14 +231,14 @@ fun DiscDetailsDashboardCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 DiscDetailMetricTile(
-                    label = "Disc Type",
+                    label = strings.discType,
                     value = details.discTypeDisplay,
                     modifier = Modifier
                         .weight(1f)
                         .testTag("disc_details_disc_type")
                 )
                 DiscDetailMetricTile(
-                    label = "Disc Capacity",
+                    label = strings.discCapacity,
                     value = CapacityCalculator.formatBytes(details.standardCapacityBytes),
                     modifier = Modifier
                         .weight(1f)
@@ -249,9 +251,9 @@ fun DiscDetailsDashboardCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 DiscDetailMetricTile(
-                    label = "Remaining Free Space",
+                    label = strings.remainingFreeSpace,
                     value = if (details.exceedsStandardCapacity) {
-                        "0 B (Exceeds ${details.discType.shortCode})"
+                        "0 B (${details.discType.shortCode})"
                     } else {
                         CapacityCalculator.formatBytes(details.remainingFreeBytes)
                     },
@@ -261,7 +263,7 @@ fun DiscDetailsDashboardCard(
                         .testTag("disc_details_free_space")
                 )
                 DiscDetailMetricTile(
-                    label = "Image Format",
+                    label = strings.imageFormat,
                     value = details.imageFormat,
                     modifier = Modifier
                         .weight(1f)
@@ -320,7 +322,7 @@ fun DiscDetailsDashboardCard(
                         ) {
                             Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Browse Files")
+                            Text(strings.browseFiles)
                         }
                     }
                     if (onOpenFullDetailsClick != null) {
@@ -332,7 +334,7 @@ fun DiscDetailsDashboardCard(
                         ) {
                             Icon(Icons.Filled.Verified, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Full Disc Details")
+                            Text(strings.fullDiscDetails)
                         }
                     }
                     if (onOpenDiscClick != null) {
@@ -342,7 +344,7 @@ fun DiscDetailsDashboardCard(
                                 .heightIn(min = 48.dp)
                                 .testTag("disc_details_switch_button")
                         ) {
-                            Text("Open Another")
+                            Text(strings.openAnother)
                         }
                     }
                 }

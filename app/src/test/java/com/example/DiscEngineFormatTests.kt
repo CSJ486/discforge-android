@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.engine.*
+import com.example.i18n.*
 import com.example.model.*
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
@@ -11,6 +12,7 @@ import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 
 class DiscEngineFormatTests {
 
@@ -1872,6 +1874,40 @@ class DiscEngineFormatTests {
         assertEquals(OpticalDiscType.CD_R, oversizedOnCd.discType)
         assertTrue(oversizedOnCd.exceedsStandardCapacity)
         assertEquals(0L, oversizedOnCd.remainingFreeBytes)
+    }
+
+    @Test
+    fun `multi language localization supports 26 languages with distinct strings and rtl detection`() {
+        val concreteLanguages = AppLanguage.entries.filter { it != AppLanguage.SYSTEM }
+        assertEquals(26, concreteLanguages.size)
+
+        // Ensure all 26 concrete languages resolve a non-blank string table and RTL is set only for Arabic
+        val distinctStringTables = concreteLanguages.map { lang ->
+            val resolvedStrings = AppLocalization.stringsFor(lang)
+            assertTrue(resolvedStrings.navHome.isNotBlank())
+            assertTrue(resolvedStrings.titleSettings.isNotBlank())
+            assertTrue(resolvedStrings.languageSection.isNotBlank())
+            assertEquals(lang == AppLanguage.ARABIC, lang.isRtl)
+            resolvedStrings
+        }.toSet()
+        assertEquals(26, distinctStringTables.size)
+
+        // Device locale fallback mapping checks including legacy Android ISO-639 codes
+        assertEquals(AppLanguage.INDONESIAN, AppLanguage.fromDeviceLocale(Locale("in", "ID")))
+        assertEquals(AppLanguage.FILIPINO, AppLanguage.fromDeviceLocale(Locale("tl", "PH")))
+        assertEquals(AppLanguage.CHINESE_TRADITIONAL, AppLanguage.fromDeviceLocale(Locale("zh", "TW")))
+        assertEquals(AppLanguage.CHINESE_SIMPLIFIED, AppLanguage.fromDeviceLocale(Locale("zh", "CN")))
+        assertEquals(AppLanguage.ARABIC, AppLanguage.fromDeviceLocale(Locale("ar", "SA")))
+
+        val (effectiveAr, arStrings) = AppLocalization.resolve("ar", Locale.ENGLISH)
+        assertEquals(AppLanguage.ARABIC, effectiveAr)
+        assertTrue(effectiveAr.isRtl)
+        assertNotEquals(EnglishStrings.navHome, arStrings.navHome)
+
+        val (effectiveSystemJa, jaStrings) = AppLocalization.resolve("system", Locale.JAPANESE)
+        assertEquals(AppLanguage.JAPANESE, effectiveSystemJa)
+        assertFalse(effectiveSystemJa.isRtl)
+        assertEquals(JapaneseStrings.navHome, jaStrings.navHome)
     }
 }
 

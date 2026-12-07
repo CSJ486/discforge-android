@@ -20,6 +20,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.engine.CapacityCalculator
+import com.example.i18n.LocalAppStrings
 import com.example.model.DiscCapacityConfig
 import com.example.model.DiscCapacityStats
 import com.example.ui.theme.LaserError
@@ -45,6 +46,7 @@ fun DiscUsageIndicator(
     exceedsCapacity: Boolean = (usedFileBytes + metadataOverheadBytes) > totalCapacityBytes,
     onChangeCapacityClick: (() -> Unit)? = null
 ) {
+    val strings = LocalAppStrings.current
     val safeTotal = totalCapacityBytes.coerceAtLeast(1L)
     val effectiveUsed = (usedFileBytes.coerceAtLeast(0L) + metadataOverheadBytes.coerceAtLeast(0L))
     val rawPercent = ((effectiveUsed.toDouble() / safeTotal.toDouble()) * 100.0).toFloat()
@@ -101,7 +103,7 @@ fun DiscUsageIndicator(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Target Media: $targetCategory • ${CapacityCalculator.formatBytes(totalCapacityBytes)}",
+                            text = "${strings.targetMedia}: $targetCategory • ${CapacityCalculator.formatBytes(totalCapacityBytes)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -158,18 +160,18 @@ fun DiscUsageIndicator(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 UsageMetricColumn(
-                    title = "Files Added",
+                    title = strings.filesAdded,
                     value = CapacityCalculator.formatBytes(usedFileBytes),
                     modifier = Modifier.testTag("disc_usage_used_text")
                 )
                 if (metadataOverheadBytes > 0L) {
                     UsageMetricColumn(
-                        title = "FS Overhead",
+                        title = strings.fsOverhead,
                         value = CapacityCalculator.formatBytes(metadataOverheadBytes)
                     )
                 }
                 UsageMetricColumn(
-                    title = if (isOverCapacity) "Over Limit" else "Remaining",
+                    title = if (isOverCapacity) strings.overLimit else strings.remaining,
                     value = if (isOverCapacity) {
                         "-${CapacityCalculator.formatBytes(overageBytes)}"
                     } else {
@@ -179,7 +181,7 @@ fun DiscUsageIndicator(
                     modifier = Modifier.testTag("disc_usage_remaining_text")
                 )
                 UsageMetricColumn(
-                    title = if (estimatedImageBytes != null) "Est. Image" else "Capacity",
+                    title = if (estimatedImageBytes != null) strings.estImage else strings.capacity,
                     value = CapacityCalculator.formatBytes(estimatedImageBytes ?: totalCapacityBytes),
                     modifier = Modifier.testTag("disc_usage_capacity_text")
                 )
@@ -221,7 +223,7 @@ fun DiscUsageIndicator(
                     ) {
                         Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Target Disc")
+                        Text(strings.targetDisc)
                     }
                 }
             }

@@ -25,6 +25,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.engine.AudioRipperEncoder
 import com.example.engine.CapacityCalculator
+import com.example.i18n.LocalAppStrings
 import com.example.model.AudioPreviewState
 import com.example.model.AudioRipFormat
 import com.example.model.ExplorerTaskProgress
@@ -63,6 +64,7 @@ fun IsoExplorerScreen(
     onCancelTask: () -> Unit = {},
     onDismissExtraction: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
     var currentPath by remember(inspected?.uriString, inspected?.filename) { mutableStateOf("") }
     var searchQuery by remember(inspected?.uriString, inspected?.filename) { mutableStateOf("") }
     var selectedRipFormat by remember { mutableStateOf(AudioRipFormat.WAV) }
@@ -112,13 +114,13 @@ fun IsoExplorerScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "ISO / UDF Explorer",
+                            text = strings.explorerTitle,
                             style = MaterialTheme.typography.headlineSmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = inspected?.filename ?: "Open an .iso, .bin, or .cue disc image to browse & extract",
+                            text = inspected?.filename ?: strings.explorerSubtitle,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2,
@@ -135,7 +137,7 @@ fun IsoExplorerScreen(
                             ) {
                                 Icon(Icons.Filled.Clear, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Clear", maxLines = 1, softWrap = false)
+                                Text(strings.clearButton, maxLines = 1, softWrap = false)
                             }
                         }
                         OutlinedButton(
@@ -146,7 +148,7 @@ fun IsoExplorerScreen(
                         ) {
                             Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Open .CUE", maxLines = 1, softWrap = false)
+                            Text(strings.openCue, maxLines = 1, softWrap = false)
                         }
                         Button(
                             onClick = onOpenIsoClick,
@@ -156,7 +158,7 @@ fun IsoExplorerScreen(
                         ) {
                             Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Open Image", maxLines = 1, softWrap = false)
+                            Text(strings.openImage, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -170,13 +172,13 @@ fun IsoExplorerScreen(
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
-                            text = "ISO / UDF Explorer",
+                            text = strings.explorerTitle,
                             style = MaterialTheme.typography.headlineSmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = inspected?.filename ?: "Open an .iso, .bin, or .cue disc image to browse & extract",
+                            text = inspected?.filename ?: strings.explorerSubtitle,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2,
@@ -199,7 +201,7 @@ fun IsoExplorerScreen(
                             ) {
                                 Icon(Icons.Filled.Clear, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Clear", maxLines = 1, softWrap = false)
+                                Text(strings.clearButton, maxLines = 1, softWrap = false)
                             }
                         }
                         OutlinedButton(
@@ -211,7 +213,7 @@ fun IsoExplorerScreen(
                         ) {
                             Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Open .CUE", maxLines = 1, softWrap = false)
+                            Text(strings.openCue, maxLines = 1, softWrap = false)
                         }
                         Button(
                             onClick = onOpenIsoClick,
@@ -222,7 +224,7 @@ fun IsoExplorerScreen(
                         ) {
                             Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Open Image", maxLines = 1, softWrap = false)
+                            Text(strings.openImage, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -417,9 +419,9 @@ fun IsoExplorerScreen(
                                 modifier = Modifier.size(56.dp)
                             )
                             Spacer(Modifier.height(12.dp))
-                            Text("No Disc Image Loaded", style = MaterialTheme.typography.titleMedium)
+                            Text(strings.noImageLoaded, style = MaterialTheme.typography.titleMedium)
                             Text(
-                                "Tap Open Image to inspect ISO 9660, Joliet, Rock Ridge, UDF, El Torito, or BIN images directly from Storage Access Framework without root.",
+                                strings.noImageDesc,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -531,7 +533,7 @@ fun IsoExplorerScreen(
                                             ) {
                                                 Icon(Icons.Filled.Checklist, contentDescription = null, modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.width(6.dp))
-                                                Text(if (entrySelectionMode) "Done Select" else "Select")
+                                                Text(if (entrySelectionMode) strings.doneSelect else strings.selectButton)
                                             }
                                         }
                                     }
@@ -548,7 +550,7 @@ fun IsoExplorerScreen(
                                     ) {
                                         Icon(Icons.Filled.Unarchive, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Extract All")
+                                        Text(strings.extractAll)
                                     }
                                     FilledTonalButton(
                                         onClick = { onExtractZipClick(null, null) },
@@ -556,7 +558,7 @@ fun IsoExplorerScreen(
                                     ) {
                                         Icon(Icons.Filled.FolderZip, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Extract .ZIP")
+                                        Text(strings.extractZip)
                                     }
                                     FilledTonalButton(
                                         onClick = { entrySelectionMode = !entrySelectionMode },
@@ -564,7 +566,7 @@ fun IsoExplorerScreen(
                                     ) {
                                         Icon(Icons.Filled.Checklist, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text(if (entrySelectionMode) "Done Select" else "Select")
+                                        Text(if (entrySelectionMode) strings.doneSelect else strings.selectButton)
                                     }
                                     FilledTonalButton(
                                         onClick = onEditInWorkspaceClick,
@@ -572,7 +574,7 @@ fun IsoExplorerScreen(
                                     ) {
                                         Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Edit in Author")
+                                        Text(strings.editInAuthor)
                                     }
                                     if (currentPath.isNotEmpty()) {
                                         FilledTonalButton(onClick = { onExtractFolderClick(currentPath) }) {
@@ -590,14 +592,14 @@ fun IsoExplorerScreen(
                                     ) {
                                         Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text("View .CUE")
+                                        Text(strings.viewCue)
                                     }
                                 }
                                 OutlinedButton(
                                     onClick = onInspectPropertiesClick,
                                     modifier = Modifier.testTag("view_properties_button")
                                 ) {
-                                    Text("Disc Details")
+                                    Text(strings.sectionDiscDetails)
                                 }
                                 OutlinedButton(
                                     onClick = clearExplorerAndResetLocalState,
@@ -605,7 +607,7 @@ fun IsoExplorerScreen(
                                 ) {
                                     Icon(Icons.Filled.Clear, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Clear Disc")
+                                    Text(strings.clearDiscButton)
                                 }
                             }
                         }
@@ -638,12 +640,12 @@ fun IsoExplorerScreen(
                                     ) {
                                         Icon(
                                             imageVector = Icons.Filled.Security,
-                                            contentDescription = "Copy Protection Detected",
+                                            contentDescription = strings.copyProtectionDetected,
                                             tint = LaserWarning,
                                             modifier = Modifier.size(20.dp)
                                         )
                                         Text(
-                                            text = "Copy Protection Detected",
+                                            text = strings.copyProtectionDetected,
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.SemiBold
                                         )
@@ -687,7 +689,7 @@ fun IsoExplorerScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    text = "Audio CD Lossless Ripper",
+                                    text = strings.audioCdRipperTitle,
                                     style = MaterialTheme.typography.titleSmall,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer
                                 )

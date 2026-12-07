@@ -15,6 +15,7 @@ private val Context.discForgeDataStore by preferencesDataStore(name = "discforge
 
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val languageCode: String = "system",
     val defaultFileSystemPreset: FileSystemPreset = FileSystemPreset.ISO_9660_JOLIET,
     val defaultMediaPreset: DiscMediaPreset = DiscMediaPreset.CD_R_700,
     val preserveLegacyVcdFiles: Boolean = true,
@@ -29,6 +30,7 @@ class ProjectStorageRepository(private val context: Context) {
 
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val APP_LANGUAGE = stringPreferencesKey("app_language")
         val DEFAULT_FS = stringPreferencesKey("default_fs")
         val DEFAULT_MEDIA = stringPreferencesKey("default_media")
         val PRESERVE_LEGACY_VCD = booleanPreferencesKey("preserve_legacy_vcd")
@@ -42,6 +44,7 @@ class ProjectStorageRepository(private val context: Context) {
     val settingsFlow: Flow<AppSettings> = context.discForgeDataStore.data.map { prefs ->
         AppSettings(
             themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.SYSTEM,
+            languageCode = prefs[Keys.APP_LANGUAGE] ?: "system",
             defaultFileSystemPreset = prefs[Keys.DEFAULT_FS]?.let { runCatching { FileSystemPreset.valueOf(it) }.getOrNull() } ?: FileSystemPreset.ISO_9660_JOLIET,
             defaultMediaPreset = prefs[Keys.DEFAULT_MEDIA]?.let { runCatching { DiscMediaPreset.valueOf(it) }.getOrNull() } ?: DiscMediaPreset.CD_R_700,
             preserveLegacyVcdFiles = prefs[Keys.PRESERVE_LEGACY_VCD] ?: true,
@@ -57,6 +60,7 @@ class ProjectStorageRepository(private val context: Context) {
         context.discForgeDataStore.edit { prefs ->
             val current = AppSettings(
                 themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.SYSTEM,
+                languageCode = prefs[Keys.APP_LANGUAGE] ?: "system",
                 defaultFileSystemPreset = prefs[Keys.DEFAULT_FS]?.let { runCatching { FileSystemPreset.valueOf(it) }.getOrNull() } ?: FileSystemPreset.ISO_9660_JOLIET,
                 defaultMediaPreset = prefs[Keys.DEFAULT_MEDIA]?.let { runCatching { DiscMediaPreset.valueOf(it) }.getOrNull() } ?: DiscMediaPreset.CD_R_700,
                 preserveLegacyVcdFiles = prefs[Keys.PRESERVE_LEGACY_VCD] ?: true,
@@ -68,6 +72,7 @@ class ProjectStorageRepository(private val context: Context) {
             )
             val updated = transform(current)
             prefs[Keys.THEME_MODE] = updated.themeMode.name
+            prefs[Keys.APP_LANGUAGE] = updated.languageCode
             prefs[Keys.DEFAULT_FS] = updated.defaultFileSystemPreset.name
             prefs[Keys.DEFAULT_MEDIA] = updated.defaultMediaPreset.name
             prefs[Keys.PRESERVE_LEGACY_VCD] = updated.preserveLegacyVcdFiles

@@ -1,10 +1,12 @@
 package com.example
 
 import android.Manifest
+import android.app.LocaleManager
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.LocaleList
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -22,8 +24,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -33,6 +37,8 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.i18n.AppLocalization
+import com.example.i18n.LocalAppStrings
 import com.example.model.*
 import com.example.service.DiscNotificationHelper
 import com.example.storage.SafDocumentHelper
@@ -75,11 +81,21 @@ class MainActivity : ComponentActivity() {
                 onDispose {}
             }
 
-            DiscForgeTheme(themeMode = settings.themeMode) {
-                DiscForgeApp(
-                    viewModel = viewModel,
-                    incomingUri = intent?.data
-                )
+            val (effectiveLanguage, appStrings) = remember(settings.languageCode) {
+                AppLocalization.resolve(settings.languageCode)
+            }
+            val layoutDirection = if (effectiveLanguage.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+
+            CompositionLocalProvider(
+                LocalAppStrings provides appStrings,
+                LocalLayoutDirection provides layoutDirection
+            ) {
+                DiscForgeTheme(themeMode = settings.themeMode) {
+                    DiscForgeApp(
+                        viewModel = viewModel,
+                        incomingUri = intent?.data
+                    )
+                }
             }
         }
     }
@@ -92,6 +108,7 @@ fun DiscForgeApp(
     incomingUri: Uri?
 ) {
     val context = LocalContext.current
+    val strings = LocalAppStrings.current
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: AppDestination.DASHBOARD.route
@@ -456,11 +473,11 @@ fun DiscForgeApp(
     }
 
     val primaryNavItems = listOf(
-        Triple(AppDestination.DASHBOARD, Icons.Filled.Dashboard, "Home"),
-        Triple(AppDestination.AUTHOR, Icons.Filled.CreateNewFolder, "Author"),
-        Triple(AppDestination.EXPLORER, Icons.Filled.FolderOpen, "Explorer"),
-        Triple(AppDestination.TEMPLATES, Icons.Filled.ViewCarousel, "Templates"),
-        Triple(AppDestination.SETTINGS, Icons.Filled.Settings, "Settings")
+        Triple(AppDestination.DASHBOARD, Icons.Filled.Dashboard, strings.navHome),
+        Triple(AppDestination.AUTHOR, Icons.Filled.CreateNewFolder, strings.navAuthor),
+        Triple(AppDestination.EXPLORER, Icons.Filled.FolderOpen, strings.navExplorer),
+        Triple(AppDestination.TEMPLATES, Icons.Filled.ViewCarousel, strings.navTemplates),
+        Triple(AppDestination.SETTINGS, Icons.Filled.Settings, strings.navSettings)
     )
     val primaryRoutes = remember { primaryNavItems.map { it.first.route }.toSet() }
 
@@ -473,7 +490,24 @@ fun DiscForgeApp(
             topBar = {
                 TopAppBar(
                     title = {
-                        val titleText = AppDestination.entries.firstOrNull { it.route == currentRoute }?.label ?: "DiscForge"
+                        val dest = AppDestination.entries.firstOrNull { it.route == currentRoute }
+                        val titleText = when (dest) {
+                            AppDestination.DASHBOARD -> strings.titleDashboard
+                            AppDestination.AUTHOR -> strings.titleAuthor
+                            AppDestination.EXPLORER -> strings.titleExplorer
+                            AppDestination.TEMPLATES -> strings.titleTemplates
+                            AppDestination.CAPACITY -> strings.titleCapacity
+                            AppDestination.PROPERTIES -> strings.titleDiscDetails
+                            AppDestination.FLOPPY_CREATOR -> strings.titleFloppyCreator
+                            AppDestination.CONVERTER -> strings.titleConverter
+                            AppDestination.DISCUTILS -> strings.titleDiscUtils
+                            AppDestination.SETTINGS -> strings.titleSettings
+                            AppDestination.ABOUT -> strings.titleAbout
+                            AppDestination.LICENSE -> strings.titleLicense
+                            AppDestination.OPEN_SOURCE_LICENSES -> strings.titleOssLicenses
+                            AppDestination.PRIVACY_POLICY -> strings.titlePrivacyPolicy
+                            null -> "DiscForge"
+                        }
                         Text(titleText)
                     },
                     navigationIcon = {
@@ -482,7 +516,7 @@ fun DiscForgeApp(
                                 onClick = { navController.popBackStack() },
                                 modifier = Modifier.testTag("top_back_button")
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = strings.back)
                             }
                         }
                     },

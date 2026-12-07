@@ -1,23 +1,32 @@
 package com.example.ui.screens
 
+import android.app.LocaleManager
+import android.os.Build
+import android.os.LocaleList
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
+import com.example.i18n.AppLanguage
+import com.example.i18n.LocalAppStrings
 import com.example.model.FileSystemPreset
 import com.example.storage.AppSettings
 import com.example.ui.theme.LaserSuccess
@@ -41,6 +50,18 @@ fun SettingsScreen(
     onOpenOpenSourceLicenses: () -> Unit = {},
     onOpenPrivacyPolicy: () -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val strings = LocalAppStrings.current
+    var showLanguageDialog by remember { mutableStateOf(false) }
+    var languageSearchQuery by remember { mutableStateOf("") }
+
+    val selectedLanguage = remember(settings.languageCode) {
+        AppLanguage.fromCode(settings.languageCode)
+    }
+    val resolvedSystemLanguage = remember(settings.languageCode) {
+        AppLanguage.resolveEffective(settings.languageCode)
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -48,22 +69,90 @@ fun SettingsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text("Settings", style = MaterialTheme.typography.headlineSmall)
+        Text(strings.titleSettings, style = MaterialTheme.typography.headlineSmall)
 
-        Text("Appearance", style = MaterialTheme.typography.titleMedium)
+        // App Language Selector
+        Text(strings.languageSection, style = MaterialTheme.typography.titleMedium)
+        Text(
+            strings.languageDescription,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("settings_language_button")
+                .clickable {
+                    languageSearchQuery = ""
+                    showLanguageDialog = true
+                }
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Language,
+                    contentDescription = strings.languageSection,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (selectedLanguage == AppLanguage.SYSTEM) {
+                            "${strings.systemDefault} (${resolvedSystemLanguage.nativeName})"
+                        } else {
+                            selectedLanguage.nativeName
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (selectedLanguage == AppLanguage.SYSTEM) {
+                            "${resolvedSystemLanguage.englishName} • 26+ languages"
+                        } else {
+                            selectedLanguage.englishName
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Filled.ArrowDropDown,
+                    contentDescription = strings.selectLanguageTitle,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        HorizontalDivider()
+        Text(strings.appearance, style = MaterialTheme.typography.titleMedium)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ThemeMode.entries.forEach { mode ->
+                val label = when (mode) {
+                    ThemeMode.SYSTEM -> strings.themeSystem
+                    ThemeMode.LIGHT -> strings.themeLight
+                    ThemeMode.DARK -> strings.themeDark
+                }
                 FilterChip(
                     selected = settings.themeMode == mode,
                     onClick = { onUpdateSettings { it.copy(themeMode = mode) } },
-                    label = { Text(mode.name.lowercase().replaceFirstChar { it.uppercase() }) },
+                    label = { Text(label) },
                     modifier = Modifier.testTag("theme_${mode.name.lowercase()}")
                 )
             }
         }
 
         HorizontalDivider()
-        Text("Authoring Defaults", style = MaterialTheme.typography.titleMedium)
+        Text(strings.authoringDefaults, style = MaterialTheme.typography.titleMedium)
 
         FileSystemPreset.entries.forEach { preset ->
             Row(
@@ -88,9 +177,9 @@ fun SettingsScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("Preserve Legacy VCD Autorun Files", style = MaterialTheme.typography.titleSmall)
+                Text(strings.preserveLegacyVcdTitle, style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "Include AUTORUN.INF, VCD_PLAY.EXE, and desktop.ini when instantiating VCD 2.0.",
+                    strings.preserveLegacyVcdDesc,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -107,9 +196,9 @@ fun SettingsScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("Verify ISO Integrity After Creation", style = MaterialTheme.typography.titleSmall)
+                Text(strings.verifyIntegrityTitle, style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "Automatically inspect volume descriptors and directory records after writing each ISO image.",
+                    strings.verifyIntegrityDesc,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -128,18 +217,18 @@ fun SettingsScreen(
         ) {
             Icon(Icons.Filled.Info, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text("About DiscForge, Creator & Links")
+            Text(strings.aboutButton)
         }
 
         HorizontalDivider()
-        Text("Legal & Privacy (DiscForge App)", style = MaterialTheme.typography.titleMedium)
+        Text(strings.legalSectionTitle, style = MaterialTheme.typography.titleMedium)
         OutlinedButton(
             onClick = onOpenLicense,
             modifier = Modifier.fillMaxWidth().testTag("settings_license_button")
         ) {
             Icon(Icons.Filled.Gavel, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text("App License")
+            Text(strings.appLicense)
         }
         OutlinedButton(
             onClick = onOpenOpenSourceLicenses,
@@ -147,7 +236,7 @@ fun SettingsScreen(
         ) {
             Icon(Icons.Filled.Code, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text("Open Source Licenses (incl. DiscUtils)")
+            Text(strings.ossLicenses)
         }
         OutlinedButton(
             onClick = onOpenPrivacyPolicy,
@@ -155,8 +244,142 @@ fun SettingsScreen(
         ) {
             Icon(Icons.Filled.PrivacyTip, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text("Privacy Policy")
+            Text(strings.privacyPolicy)
         }
+    }
+
+    if (showLanguageDialog) {
+        val filteredLanguages = remember(languageSearchQuery) {
+            val q = languageSearchQuery.trim()
+            if (q.isEmpty()) AppLanguage.entries
+            else AppLanguage.entries.filter { lang ->
+                lang.englishName.contains(q, ignoreCase = true) ||
+                    lang.nativeName.contains(q, ignoreCase = true) ||
+                    lang.code.contains(q, ignoreCase = true)
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showLanguageDialog = false },
+            modifier = Modifier.testTag("language_picker_dialog"),
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.Language,
+                    contentDescription = strings.selectLanguageTitle,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = { Text(strings.selectLanguageTitle) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = languageSearchQuery,
+                        onValueChange = { languageSearchQuery = it },
+                        placeholder = { Text(strings.searchLanguagesHint) },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (languageSearchQuery.isNotEmpty()) {
+                                IconButton(onClick = { languageSearchQuery = "" }) {
+                                    Icon(Icons.Filled.Clear, contentDescription = strings.clearButton)
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("language_search_input")
+                    )
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        items(filteredLanguages, key = { it.code }) { lang ->
+                            val isSelected = selectedLanguage == lang
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("lang_option_${lang.code}")
+                                    .clickable {
+                                        onUpdateSettings { it.copy(languageCode = lang.code) }
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                            runCatching {
+                                                val lm = context.getSystemService(LocaleManager::class.java)
+                                                lm?.applicationLocales = if (lang == AppLanguage.SYSTEM) {
+                                                    LocaleList.getEmptyLocaleList()
+                                                } else {
+                                                    LocaleList.forLanguageTags(lang.bcp47Tag)
+                                                }
+                                            }
+                                        }
+                                        showLanguageDialog = false
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = if (lang == AppLanguage.SYSTEM) strings.systemDefault else lang.nativeName,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                        )
+                                        if (lang.isRtl) {
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                                shape = RoundedCornerShape(4.dp)
+                                            ) {
+                                                Text(
+                                                    text = "RTL",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = if (lang == AppLanguage.SYSTEM) {
+                                            resolvedSystemLanguage.nativeName
+                                        } else {
+                                            lang.englishName
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Check,
+                                        contentDescription = strings.activeChip,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showLanguageDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(strings.close)
+                }
+            }
+        )
     }
 }
 
@@ -167,6 +390,7 @@ fun AboutScreen(
     onOpenPrivacyPolicy: () -> Unit = {}
 ) {
     val uriHandler = LocalUriHandler.current
+    val strings = LocalAppStrings.current
 
     val socialLinks = listOf(
         SocialLinkItem(
@@ -226,7 +450,7 @@ fun AboutScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text("About DiscForge", style = MaterialTheme.typography.headlineSmall)
+        Text(strings.aboutTitle, style = MaterialTheme.typography.headlineSmall)
         Text(
             "DiscForge is a native offline Android optical disc authoring engine built with Kotlin, Jetpack Compose, Storage Access Framework, and deterministic streaming sector pipelines.",
             style = MaterialTheme.typography.bodyMedium
@@ -242,7 +466,7 @@ fun AboutScreen(
             }
         }
 
-        Text("Creator", style = MaterialTheme.typography.titleMedium)
+        Text(strings.creatorTitle, style = MaterialTheme.typography.titleMedium)
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f))) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -255,7 +479,7 @@ fun AboutScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Person,
-                        contentDescription = "Creator",
+                        contentDescription = strings.creatorTitle,
                         tint = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier.padding(10.dp).size(24.dp)
                     )
@@ -275,7 +499,7 @@ fun AboutScreen(
             }
         }
 
-        Text("Follow Me on Social Media", style = MaterialTheme.typography.titleMedium)
+        Text(strings.followSocial, style = MaterialTheme.typography.titleMedium)
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 socialLinks.forEachIndexed { index, item ->
