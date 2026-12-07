@@ -32,6 +32,8 @@ import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 interface RandomAccessSectorSource : Closeable {
     val totalRawBytes: Long
@@ -920,6 +922,67 @@ class IsoImageReader {
             onProgress?.invoke(offset, entry.sizeBytes)
         }
         output.flush()
+    }
+
+    fun resolveSelectedEntries(
+        allEntries: List<InspectedDiscEntry>,
+        selectedPaths: Set<String>
+    ): List<InspectedDiscEntry> {
+        if (selectedPaths.isEmpty()) return emptyList()
+        val normalizedSelected = selectedPaths.map { "/" + it.trim('/') }.filter { it != "/" }
+        if (normalizedSelected.isEmpty()) return emptyList()
+        val selectedDirs = normalizedSelected.toSet()
+        return allEntries.filter { entry ->
+            val norm = "/" + entry.path.trim('/')
+            norm in selectedDirs || selectedDirs.any { prefix -> norm.startsWith("$prefix/") }
+        }
+    }
+
+    suspend fun extractEntriesToZipStream(
+        source: RandomAccessSectorSource,
+        entries: List<InspectedDiscEntry>,
+        output: OutputStream,
+        onProgress: ((itemIndex: Int, totalItems: Int, currentName: String, doneBytes: Long, totalBytes: Long) -> Unit)? = null
+    ): Int = withContext(Dispatchers.IO) {
+        val dirs = entries.filter { it.isDirectory }
+        val files = entries.filter { !it.isDirectory }
+        val totalBytes = files.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+        var completedBytes = 0L
+        var lastEmitBytes = -1L
+
+        ZipOutputStream(output).use { zos ->
+            zos.setLevel(4)
+            val createdDirPaths = HashSet<String>()
+            for (dir in dirs) {
+                currentCoroutineContext().ensureActive()
+                val dirZipPath = dir.path.trim('/') + "/"
+                if (dirZipPath != "/" && createdDirPaths.add(dirZipPath)) {
+                    zos.putNextEntry(ZipEntry(dirZipPath))
+                    zos.closeEntry()
+                }
+            }
+
+            val createdFilePaths = HashSet<String>()
+            files.forEachIndexed { idx, file ->
+                currentCoroutineContext().ensureActive()
+                val fileZipPath = file.path.trim('/')
+                if (fileZipPath.isNotEmpty() && createdFilePaths.add(fileZipPath)) {
+                    zos.putNextEntry(ZipEntry(fileZipPath))
+                    extractEntryToStream(source, file, zos) { doneInFile, _ ->
+                        val overallDone = completedBytes + doneInFile
+                        if (overallDone - lastEmitBytes >= 32_768L || doneInFile == file.sizeBytes) {
+                            lastEmitBytes = overallDone
+                            onProgress?.invoke(idx, files.size, file.name, overallDone, totalBytes)
+                        }
+                    }
+                    zos.closeEntry()
+                }
+                completedBytes += file.sizeBytes.coerceAtLeast(0L)
+                onProgress?.invoke(idx + 1, files.size, file.name, completedBytes, totalBytes)
+            }
+            zos.finish()
+        }
+        files.size
     }
 
     private fun detectProtectionInEntries(entries: List<InspectedDiscEntry>): Pair<String, String>? {

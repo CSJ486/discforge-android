@@ -24,6 +24,8 @@ import com.example.service.DiscNotificationHelper
 import com.example.service.DiscProcessingService
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -169,6 +171,10 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _extractionProgress = MutableStateFlow<String?>(null)
     val extractionProgress: StateFlow<String?> = _extractionProgress.asStateFlow()
+
+    private val _explorerTaskProgress = MutableStateFlow<ExplorerTaskProgress?>(null)
+    val explorerTaskProgress: StateFlow<ExplorerTaskProgress?> = _explorerTaskProgress.asStateFlow()
+    private var activeExplorerTaskJob: Job? = null
 
     private val _checksumResult = MutableStateFlow<ImageChecksumResult?>(null)
     val checksumResult: StateFlow<ImageChecksumResult?> = _checksumResult.asStateFlow()
@@ -1080,7 +1086,10 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 fsConfig = state.fsConfig,
                 capacityConfig = state.capacityConfig,
                 volumeLabel = state.metadata.volumeLabel,
-                publisherId = state.metadata.publisherId
+                publisherId = state.metadata.publisherId,
+                audioCdMeta = state.audioCdMetadata,
+                trackMetaMap = state.trackMetadataMap,
+                projectName = state.projectName
             )
             state.copy(
                 cueSheetText = generated,
@@ -1120,7 +1129,16 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
     fun saveCueFileToUri(uri: Uri) {
         val text = _projectState.value.cueSheetText.ifBlank {
             val s = _projectState.value
-            buildDefaultCueForState(s.rootFolder, s.fsConfig, s.capacityConfig, s.metadata.volumeLabel, s.metadata.publisherId)
+            buildDefaultCueForState(
+                root = s.rootFolder,
+                fsConfig = s.fsConfig,
+                capacityConfig = s.capacityConfig,
+                volumeLabel = s.metadata.volumeLabel,
+                publisherId = s.metadata.publisherId,
+                audioCdMeta = s.audioCdMetadata,
+                trackMetaMap = s.trackMetadataMap,
+                projectName = s.projectName
+            )
         }
         viewModelScope.launch {
             _processingMessage.value = "Processing..... Saving .CUE file..."
@@ -1662,47 +1680,142 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun cancelExplorerTask() {
+        activeExplorerTaskJob?.cancel()
+    }
+
     fun extractSingleFile(entry: InspectedDiscEntry, destUri: Uri) {
         val source = activeSectorSource ?: return
-        viewModelScope.launch {
+        activeExplorerTaskJob?.cancel()
+        activeExplorerTaskJob = viewModelScope.launch {
+            val total = entry.sizeBytes.coerceAtLeast(1L)
+            var lastUiMs = 0L
+            var lastPct = -1
+            _explorerTaskProgress.value = ExplorerTaskProgress(
+                title = "Extracting File",
+                detail = entry.name,
+                percent = 0,
+                completedItems = 0,
+                totalItems = 1,
+                bytesProcessed = 0L,
+                totalBytes = entry.sizeBytes,
+                isRunning = true
+            )
             try {
-                _extractionProgress.value = "Extracting ${entry.name}..."
+                _extractionProgress.value = "Extracting ${entry.name} (0%)..."
                 appContext.contentResolver.openOutputStream(destUri, "wt")?.use { out ->
-                    imageReader.extractEntryToStream(source, entry, out) { done, total ->
-                        _extractionProgress.value = "Extracting ${entry.name}: ${CapacityCalculator.formatBytes(done)} / ${CapacityCalculator.formatBytes(total)}"
+                    imageReader.extractEntryToStream(source, entry, out) { done, _ ->
+                        val pct = ((done.toDouble() / total.toDouble()) * 100.0).toInt().coerceIn(0, 100)
+                        val now = System.currentTimeMillis()
+                        if (now - lastUiMs >= 60L || pct != lastPct) {
+                            lastUiMs = now
+                            lastPct = pct
+                            _explorerTaskProgress.value = ExplorerTaskProgress(
+                                title = "Extracting File",
+                                detail = "${entry.name} (${CapacityCalculator.formatBytes(done)} / ${CapacityCalculator.formatBytes(entry.sizeBytes)})",
+                                percent = pct,
+                                completedItems = if (pct >= 100) 1 else 0,
+                                totalItems = 1,
+                                bytesProcessed = done,
+                                totalBytes = entry.sizeBytes,
+                                isRunning = true
+                            )
+                        }
                     }
                 } ?: throw IllegalStateException("Cannot open destination URI")
-                _extractionProgress.value = "Extracted '${entry.name}' successfully"
+                val doneMsg = "Extracted '${entry.name}' (100%)"
+                _extractionProgress.value = doneMsg
+                _explorerTaskProgress.value = ExplorerTaskProgress(
+                    title = "Extraction Completed",
+                    detail = doneMsg,
+                    percent = 100,
+                    completedItems = 1,
+                    totalItems = 1,
+                    bytesProcessed = entry.sizeBytes,
+                    totalBytes = entry.sizeBytes,
+                    isRunning = false,
+                    isCompleted = true
+                )
+            } catch (e: CancellationException) {
+                SafDocumentHelper.deleteDocumentSilently(appContext, destUri)
+                val cancelMsg = "Extraction of '${entry.name}' cancelled"
+                _extractionProgress.value = cancelMsg
+                _explorerTaskProgress.value = ExplorerTaskProgress(
+                    title = "Extraction Cancelled",
+                    detail = cancelMsg,
+                    percent = 0,
+                    isRunning = false,
+                    isError = true
+                )
             } catch (e: Exception) {
                 Log.e(TAG, "Extraction failed", e)
                 SafDocumentHelper.deleteDocumentSilently(appContext, destUri)
-                _extractionProgress.value = "Extraction failed: ${e.localizedMessage}"
+                val err = "Extraction failed: ${e.localizedMessage}"
+                _extractionProgress.value = err
+                _explorerTaskProgress.value = ExplorerTaskProgress(
+                    title = "Extraction Failed",
+                    detail = err,
+                    percent = 0,
+                    isRunning = false,
+                    isError = true
+                )
             }
         }
     }
 
-    fun extractAllToTree(treeUri: Uri, folderPrefix: String? = null) {
+    fun extractAllToTree(
+        treeUri: Uri,
+        folderPrefix: String? = null,
+        selectedPaths: Set<String>? = null
+    ) {
         val source = activeSectorSource ?: return
         val inspected = _inspectedImage.value ?: return
-        viewModelScope.launch {
+        activeExplorerTaskJob?.cancel()
+        activeExplorerTaskJob = viewModelScope.launch {
             val taskId = "extract_${System.currentTimeMillis()}"
-            val label = folderPrefix ?: inspected.filename
+            val label = when {
+                !selectedPaths.isNullOrEmpty() -> "${selectedPaths.size} selected item(s)"
+                folderPrefix != null -> folderPrefix
+                else -> inspected.filename
+            }
             beginBackgroundTask(
                 taskId = taskId,
                 title = "Extracting $label",
-                message = "Preparing extraction..."
+                message = "Preparing extraction (0%)..."
+            )
+            _explorerTaskProgress.value = ExplorerTaskProgress(
+                title = "Extracting $label",
+                detail = "Scanning disc entries...",
+                percent = 0,
+                isRunning = true
             )
             try {
-                val targetEntries = inspected.entries.filter { entry ->
-                    if (folderPrefix == null) true
-                    else entry.path == folderPrefix || entry.path.startsWith("$folderPrefix/")
+                val targetEntries = when {
+                    !selectedPaths.isNullOrEmpty() ->
+                        imageReader.resolveSelectedEntries(inspected.entries, selectedPaths)
+                    folderPrefix != null ->
+                        inspected.entries.filter { entry ->
+                            entry.path == folderPrefix || entry.path.startsWith("$folderPrefix/")
+                        }
+                    else -> inspected.entries
                 }
                 val dirs = targetEntries.filter { it.isDirectory }
                 val files = targetEntries.filter { !it.isDirectory }
+                val totalAllBytes = files.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+                val folderStripPrefix = folderPrefix?.substringBeforeLast('/').orEmpty()
+
+                fun relativePathFor(discPath: String): String {
+                    return if (folderPrefix != null && folderStripPrefix.isNotEmpty()) {
+                        discPath.removePrefix(folderStripPrefix).trim('/')
+                    } else {
+                        discPath.trim('/')
+                    }
+                }
 
                 withContext(Dispatchers.IO) {
                     for (dir in dirs) {
-                        val rel = if (folderPrefix != null) dir.path.removePrefix(folderPrefix).trim('/') else dir.path.trim('/')
+                        currentCoroutineContext().ensureActive()
+                        val rel = relativePathFor(dir.path)
                         if (rel.isNotEmpty()) {
                             SafDocumentHelper.ensureSubfolderInTree(appContext, treeUri, rel)
                         }
@@ -1712,13 +1825,13 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 var batchAction: FileConflictAction? = null
                 var extractedCount = 0
                 var cancelledFile: String? = null
+                var completedBytesBeforeFile = 0L
+                var lastUiMs = 0L
+                var lastPct = -1
 
                 for ((index, file) in files.withIndex()) {
-                    val relPath = if (folderPrefix != null) {
-                        file.path.removePrefix(folderPrefix.substringBeforeLast('/')).trim('/')
-                    } else {
-                        file.path.trim('/')
-                    }
+                    currentCoroutineContext().ensureActive()
+                    val relPath = relativePathFor(file.path)
                     val parentRel = relPath.substringBeforeLast('/', "")
                     val parentDirUri = withContext(Dispatchers.IO) {
                         SafDocumentHelper.ensureSubfolderInTree(appContext, treeUri, parentRel)
@@ -1744,13 +1857,38 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                         break
                     }
 
-                    val opMsg = "Extracting (${index + 1}/${files.size}): ${file.name}"
-                    _extractionProgress.value = opMsg
-                    updateBackgroundTaskProgress(
-                        taskId = taskId,
-                        detail = opMsg,
-                        progressFloat = (index.toFloat() / files.size.coerceAtLeast(1))
-                    )
+                    fun publishExtractPercent(doneInCurrentFile: Long) {
+                        val overallDone = completedBytesBeforeFile + doneInCurrentFile
+                        val pct = if (totalAllBytes > 0L) {
+                            ((overallDone.toDouble() / totalAllBytes.toDouble()) * 100.0).toInt().coerceIn(0, 100)
+                        } else {
+                            (((index + 1).toDouble() / files.size.coerceAtLeast(1).toDouble()) * 100.0).toInt().coerceIn(0, 100)
+                        }
+                        val now = System.currentTimeMillis()
+                        if (now - lastUiMs >= 60L || pct != lastPct) {
+                            lastUiMs = now
+                            lastPct = pct
+                            val detail = "(${index + 1}/${files.size}) ${file.name}"
+                            _extractionProgress.value = "Extracting ($pct%): $detail"
+                            _explorerTaskProgress.value = ExplorerTaskProgress(
+                                title = "Extracting $label",
+                                detail = detail,
+                                percent = pct,
+                                completedItems = index,
+                                totalItems = files.size,
+                                bytesProcessed = overallDone,
+                                totalBytes = totalAllBytes,
+                                isRunning = true
+                            )
+                            updateBackgroundTaskProgress(
+                                taskId = taskId,
+                                detail = "($pct%) $detail",
+                                progressFloat = pct / 100f
+                            )
+                        }
+                    }
+
+                    publishExtractPercent(0L)
 
                     val outStream = withContext(Dispatchers.IO) {
                         when {
@@ -1782,14 +1920,28 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                         }
                     }
                     outStream.use { out ->
-                        imageReader.extractEntryToStream(source, file, out)
+                        imageReader.extractEntryToStream(source, file, out) { done, _ ->
+                            publishExtractPercent(done)
+                        }
                     }
+                    completedBytesBeforeFile += file.sizeBytes.coerceAtLeast(0L)
                     extractedCount++
                 }
 
                 if (cancelledFile != null) {
                     val cancelMsg = "Extraction cancelled: '$cancelledFile' already exists ($extractedCount/${files.size} written)"
                     _extractionProgress.value = cancelMsg
+                    _explorerTaskProgress.value = ExplorerTaskProgress(
+                        title = "Extraction Cancelled",
+                        detail = cancelMsg,
+                        percent = 0,
+                        completedItems = extractedCount,
+                        totalItems = files.size,
+                        bytesProcessed = completedBytesBeforeFile,
+                        totalBytes = totalAllBytes,
+                        isRunning = false,
+                        isError = true
+                    )
                     finishBackgroundTask(
                         taskId = taskId,
                         title = "Extraction Cancelled",
@@ -1797,8 +1949,19 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                         isSuccess = false
                     )
                 } else {
-                    val doneMsg = "Extracted $extractedCount file(s) successfully"
+                    val doneMsg = "Extracted $extractedCount file(s) successfully (100%)"
                     _extractionProgress.value = doneMsg
+                    _explorerTaskProgress.value = ExplorerTaskProgress(
+                        title = "Extraction Completed",
+                        detail = doneMsg,
+                        percent = 100,
+                        completedItems = extractedCount,
+                        totalItems = files.size,
+                        bytesProcessed = totalAllBytes,
+                        totalBytes = totalAllBytes,
+                        isRunning = false,
+                        isCompleted = true
+                    )
                     finishBackgroundTask(
                         taskId = taskId,
                         title = "Extraction Completed",
@@ -1806,16 +1969,165 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                         isSuccess = true
                     )
                 }
+            } catch (e: CancellationException) {
+                val cancelMsg = "Extraction cancelled by user"
+                _extractionProgress.value = cancelMsg
+                _explorerTaskProgress.value = ExplorerTaskProgress(
+                    title = "Extraction Cancelled",
+                    detail = cancelMsg,
+                    percent = 0,
+                    isRunning = false,
+                    isError = true
+                )
+                finishBackgroundTask(
+                    taskId = taskId,
+                    title = "Extraction Cancelled",
+                    message = cancelMsg,
+                    isSuccess = false
+                )
             } catch (e: Exception) {
                 Log.e(TAG, "Batch extraction failed", e)
                 val err = e.localizedMessage ?: "Extraction error"
                 _extractionProgress.value = "Extraction error: $err"
+                _explorerTaskProgress.value = ExplorerTaskProgress(
+                    title = "Extraction Failed",
+                    detail = err,
+                    percent = 0,
+                    isRunning = false,
+                    isError = true
+                )
                 finishBackgroundTask(
                     taskId = taskId,
                     title = "Extraction Failed",
                     message = err,
                     isSuccess = false
                 )
+            }
+        }
+    }
+
+    fun extractEntriesToZip(
+        destUri: Uri,
+        folderPrefix: String? = null,
+        selectedPaths: Set<String>? = null
+    ) {
+        val source = activeSectorSource ?: return
+        val inspected = _inspectedImage.value ?: return
+        activeExplorerTaskJob?.cancel()
+        activeExplorerTaskJob = viewModelScope.launch {
+            val taskId = "extract_zip_${System.currentTimeMillis()}"
+            val label = when {
+                !selectedPaths.isNullOrEmpty() -> "${selectedPaths.size} selected item(s)"
+                folderPrefix != null -> folderPrefix
+                else -> inspected.filename
+            }
+            beginBackgroundTask(
+                taskId = taskId,
+                title = "Archiving $label to .ZIP",
+                message = "Compressing disc files (0%)..."
+            )
+            _explorerTaskProgress.value = ExplorerTaskProgress(
+                title = "Creating .ZIP Archive",
+                detail = "Preparing $label...",
+                percent = 0,
+                isRunning = true
+            )
+            try {
+                val targetEntries = when {
+                    !selectedPaths.isNullOrEmpty() ->
+                        imageReader.resolveSelectedEntries(inspected.entries, selectedPaths)
+                    folderPrefix != null ->
+                        inspected.entries.filter { entry ->
+                            entry.path == folderPrefix || entry.path.startsWith("$folderPrefix/")
+                        }
+                    else -> inspected.entries
+                }
+                if (targetEntries.isEmpty()) {
+                    throw IllegalStateException("No matching files or folders selected.")
+                }
+                val fileCountTotal = targetEntries.count { !it.isDirectory }
+                val totalBytesAll = targetEntries.filter { !it.isDirectory }.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+                var lastUiMs = 0L
+                var lastPct = -1
+
+                val compressedCount = withContext(Dispatchers.IO) {
+                    appContext.contentResolver.openOutputStream(destUri, "wt")?.use { out ->
+                        imageReader.extractEntriesToZipStream(
+                            source = source,
+                            entries = targetEntries,
+                            output = out
+                        ) { idx, totalFiles, currentName, doneBytes, totalBytes ->
+                            val pct = if (totalBytes > 0L) {
+                                ((doneBytes.toDouble() / totalBytes.toDouble()) * 100.0).toInt().coerceIn(0, 100)
+                            } else {
+                                ((idx.toDouble() / totalFiles.coerceAtLeast(1).toDouble()) * 100.0).toInt().coerceIn(0, 100)
+                            }
+                            val now = System.currentTimeMillis()
+                            if (now - lastUiMs >= 60L || pct != lastPct || idx >= totalFiles) {
+                                lastUiMs = now
+                                lastPct = pct
+                                val detail = "($idx/$totalFiles) $currentName"
+                                _extractionProgress.value = "Compressing to .ZIP ($pct%): $detail"
+                                _explorerTaskProgress.value = ExplorerTaskProgress(
+                                    title = "Creating .ZIP Archive",
+                                    detail = detail,
+                                    percent = pct,
+                                    completedItems = idx,
+                                    totalItems = totalFiles,
+                                    bytesProcessed = doneBytes,
+                                    totalBytes = totalBytes,
+                                    isRunning = true
+                                )
+                                updateBackgroundTaskProgress(taskId, "($pct%) $detail", pct / 100f)
+                            }
+                        }
+                    } ?: throw IllegalStateException("Cannot open destination .ZIP file")
+                }
+
+                val doneMsg = "Compressed $compressedCount file(s) into .ZIP (100%)"
+                _extractionProgress.value = doneMsg
+                _explorerTaskProgress.value = ExplorerTaskProgress(
+                    title = "ZIP Archive Completed",
+                    detail = doneMsg,
+                    percent = 100,
+                    completedItems = fileCountTotal,
+                    totalItems = fileCountTotal,
+                    bytesProcessed = totalBytesAll,
+                    totalBytes = totalBytesAll,
+                    isRunning = false,
+                    isCompleted = true
+                )
+                finishBackgroundTask(
+                    taskId = taskId,
+                    title = "ZIP Archive Completed",
+                    message = doneMsg,
+                    isSuccess = true
+                )
+            } catch (e: CancellationException) {
+                SafDocumentHelper.deleteDocumentSilently(appContext, destUri)
+                val cancelMsg = "ZIP extraction cancelled"
+                _extractionProgress.value = cancelMsg
+                _explorerTaskProgress.value = ExplorerTaskProgress(
+                    title = "ZIP Extraction Cancelled",
+                    detail = cancelMsg,
+                    percent = 0,
+                    isRunning = false,
+                    isError = true
+                )
+                finishBackgroundTask(taskId, "ZIP Extraction Cancelled", cancelMsg, isSuccess = false)
+            } catch (e: Exception) {
+                Log.e(TAG, "ZIP extraction failed", e)
+                SafDocumentHelper.deleteDocumentSilently(appContext, destUri)
+                val err = e.localizedMessage ?: "ZIP extraction failed"
+                _extractionProgress.value = "ZIP extraction error: $err"
+                _explorerTaskProgress.value = ExplorerTaskProgress(
+                    title = "ZIP Extraction Failed",
+                    detail = err,
+                    percent = 0,
+                    isRunning = false,
+                    isError = true
+                )
+                finishBackgroundTask(taskId, "ZIP Extraction Failed", err, isSuccess = false)
             }
         }
     }
@@ -2062,10 +2374,24 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
             _extractionProgress.value = "Please tap 'Locate .BIN' first to link the CD-DA .bin image."
             return
         }
-        viewModelScope.launch {
+        activeExplorerTaskJob?.cancel()
+        activeExplorerTaskJob = viewModelScope.launch {
             val taskId = "rip_single_${System.currentTimeMillis()}"
             val trackLabel = "Track %02d (%s)".format(track.trackNumber, track.title)
-            _processingMessage.value = "Processing..... Ripping $trackLabel to ${format.extension.uppercase()}..."
+            val trackPcmTotal = (track.sectorCount.coerceAtLeast(1L) * AudioCdEngine.CD_SECTOR_SIZE.toLong())
+            var lastUiMs = 0L
+            var lastPct = -1
+
+            _explorerTaskProgress.value = ExplorerTaskProgress(
+                title = "Ripping $trackLabel",
+                detail = "Encoding ${format.label} (0%)...",
+                percent = 0,
+                completedItems = 0,
+                totalItems = 1,
+                bytesProcessed = 0L,
+                totalBytes = trackPcmTotal,
+                isRunning = true
+            )
             beginBackgroundTask(
                 taskId = taskId,
                 title = "Ripping $trackLabel",
@@ -2095,37 +2421,87 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                                 track = track,
                                 format = format,
                                 albumTitle = albumTitle,
-                                output = countingOut
+                                output = countingOut,
+                                onProgress = { donePcm, totalPcm ->
+                                    val pct = ((donePcm.toDouble() / totalPcm.coerceAtLeast(1L).toDouble()) * 100.0)
+                                        .toInt().coerceIn(0, 100)
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastUiMs >= 60L || pct != lastPct) {
+                                        lastUiMs = now
+                                        lastPct = pct
+                                        val detail = "$trackLabel • ${format.extension.uppercase()} ($pct%)"
+                                        _extractionProgress.value = "Ripping ($pct%): $trackLabel"
+                                        _explorerTaskProgress.value = ExplorerTaskProgress(
+                                            title = "Ripping $trackLabel",
+                                            detail = detail,
+                                            percent = pct,
+                                            completedItems = if (pct >= 100) 1 else 0,
+                                            totalItems = 1,
+                                            bytesProcessed = donePcm,
+                                            totalBytes = totalPcm,
+                                            isRunning = true
+                                        )
+                                        updateBackgroundTaskProgress(taskId, detail, pct / 100f)
+                                    }
+                                }
                             )
                         } ?: throw IllegalStateException("Cannot open destination URI")
                     }
                     totalBytesOut
                 }
-                val doneMsg = "Ripped Track %02d as %s (%s)".format(
+                val doneMsg = "Ripped Track %02d as %s (%s, 100%%)".format(
                     track.trackNumber,
                     format.extension.uppercase(),
                     CapacityCalculator.formatBytes(writtenBytes)
                 )
                 _extractionProgress.value = doneMsg
+                _explorerTaskProgress.value = ExplorerTaskProgress(
+                    title = "Audio Track Ripped",
+                    detail = doneMsg,
+                    percent = 100,
+                    completedItems = 1,
+                    totalItems = 1,
+                    bytesProcessed = trackPcmTotal,
+                    totalBytes = trackPcmTotal,
+                    isRunning = false,
+                    isCompleted = true
+                )
                 finishBackgroundTask(
                     taskId = taskId,
                     title = "Audio CD Track Ripped",
                     message = doneMsg,
                     isSuccess = true
                 )
+            } catch (e: CancellationException) {
+                SafDocumentHelper.deleteDocumentSilently(appContext, destUri)
+                val cancelMsg = "Rip cancelled for $trackLabel"
+                _extractionProgress.value = cancelMsg
+                _explorerTaskProgress.value = ExplorerTaskProgress(
+                    title = "Audio Rip Cancelled",
+                    detail = cancelMsg,
+                    percent = 0,
+                    isRunning = false,
+                    isError = true
+                )
+                finishBackgroundTask(taskId, "Audio Rip Cancelled", cancelMsg, isSuccess = false)
             } catch (e: Exception) {
                 Log.e(TAG, "Audio CD rip failed", e)
                 SafDocumentHelper.deleteDocumentSilently(appContext, destUri)
                 val err = e.localizedMessage ?: "Audio rip failed"
                 _extractionProgress.value = "Rip failed: $err"
+                _explorerTaskProgress.value = ExplorerTaskProgress(
+                    title = "Audio Rip Failed",
+                    detail = err,
+                    percent = 0,
+                    isRunning = false,
+                    isError = true
+                )
                 finishBackgroundTask(
                     taskId = taskId,
                     title = "Audio Rip Failed",
                     message = err,
                     isSuccess = false
                 )
-            } finally {
-                _processingMessage.value = null
             }
         }
     }
@@ -2133,18 +2509,37 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
     fun ripAllAudioTracksToTree(
         format: AudioRipFormat,
         treeUri: Uri,
-        createM3uPlaylist: Boolean = true
+        createM3uPlaylist: Boolean = true,
+        selectedTrackNumbers: Set<Int>? = null
     ) {
         stopAudioTrackPreview()
         val inspected = _inspectedImage.value ?: return
-        val tracks = inspected.audioTracks.filter { it.binUriString.isNotBlank() }
+        val baseTracks = inspected.audioTracks.filter { it.binUriString.isNotBlank() }
+        val tracks = if (!selectedTrackNumbers.isNullOrEmpty()) {
+            baseTracks.filter { it.trackNumber in selectedTrackNumbers }
+        } else baseTracks
         if (tracks.isEmpty()) {
-            _extractionProgress.value = "Please tap 'Locate .BIN' first to link audio tracks."
+            _extractionProgress.value = "Please tap 'Locate .BIN' and select at least 1 audio track."
             return
         }
-        viewModelScope.launch {
+        activeExplorerTaskJob?.cancel()
+        activeExplorerTaskJob = viewModelScope.launch {
             val taskId = "rip_all_${System.currentTimeMillis()}"
-            _processingMessage.value = "Processing..... Ripping ${tracks.size} tracks to ${format.extension.uppercase()}..."
+            val totalAllPcmBytes = tracks.sumOf { it.sectorCount.coerceAtLeast(1L) * AudioCdEngine.CD_SECTOR_SIZE.toLong() }.coerceAtLeast(1L)
+            var completedPcmBytesBeforeTrack = 0L
+            var lastUiMs = 0L
+            var lastPct = -1
+
+            _explorerTaskProgress.value = ExplorerTaskProgress(
+                title = "Ripping ${tracks.size} Audio Track(s)",
+                detail = "Output format: ${format.label} (0%)",
+                percent = 0,
+                completedItems = 0,
+                totalItems = tracks.size,
+                bytesProcessed = 0L,
+                totalBytes = totalAllPcmBytes,
+                isRunning = true
+            )
             beginBackgroundTask(
                 taskId = taskId,
                 title = "Ripping ${tracks.size} Audio CD Tracks",
@@ -2166,6 +2561,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 binSource.use { src ->
                     for ((idx, track) in tracks.withIndex()) {
+                        currentCoroutineContext().ensureActive()
                         val cleanTitle = track.title.replace(Regex("[/\\\\:*?\"<>|]"), "_").ifBlank {
                             "Track_%02d".format(track.trackNumber)
                         }
@@ -2191,18 +2587,32 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                             break
                         }
 
-                        val stepMsg = "Ripping (%d/%d): %s.%s".format(
-                            idx + 1,
-                            tracks.size,
-                            track.title,
-                            format.extension
-                        )
-                        _extractionProgress.value = stepMsg
-                        updateBackgroundTaskProgress(
-                            taskId = taskId,
-                            detail = stepMsg,
-                            progressFloat = idx.toFloat() / tracks.size.coerceAtLeast(1)
-                        )
+                        val trackPcmBytes = track.sectorCount.coerceAtLeast(1L) * AudioCdEngine.CD_SECTOR_SIZE.toLong()
+                        fun publishRipPercent(doneInTrack: Long) {
+                            val overallDone = (completedPcmBytesBeforeTrack + minOf(doneInTrack, trackPcmBytes))
+                                .coerceIn(0L, totalAllPcmBytes)
+                            val pct = ((overallDone.toDouble() / totalAllPcmBytes.toDouble()) * 100.0).toInt().coerceIn(0, 100)
+                            val now = System.currentTimeMillis()
+                            if (now - lastUiMs >= 60L || pct != lastPct) {
+                                lastUiMs = now
+                                lastPct = pct
+                                val stepMsg = "Ripping ($pct%) • (${idx + 1}/${tracks.size}): ${track.title}.${format.extension}"
+                                _extractionProgress.value = stepMsg
+                                _explorerTaskProgress.value = ExplorerTaskProgress(
+                                    title = "Ripping ${tracks.size} Audio Track(s)",
+                                    detail = "(${idx + 1}/${tracks.size}) ${track.title}.${format.extension}",
+                                    percent = pct,
+                                    completedItems = idx,
+                                    totalItems = tracks.size,
+                                    bytesProcessed = overallDone,
+                                    totalBytes = totalAllPcmBytes,
+                                    isRunning = true
+                                )
+                                updateBackgroundTaskProgress(taskId, stepMsg, pct / 100f)
+                            }
+                        }
+
+                        publishRipPercent(0L)
 
                         var actualSavedName = outName
                         withContext(Dispatchers.IO) {
@@ -2251,10 +2661,12 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                                     track = track,
                                     format = format,
                                     albumTitle = albumTitle,
-                                    output = out
+                                    output = out,
+                                    onProgress = { doneInTrack, _ -> publishRipPercent(doneInTrack) }
                                 )
                             }
                         }
+                        completedPcmBytesBeforeTrack += trackPcmBytes
                         rippedCount++
                         rippedTracksList.add(track)
                         rippedFilenames.add(actualSavedName)
@@ -2336,6 +2748,17 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 if (cancelledTrack != null) {
                     val cancelMsg = "Audio rip cancelled: '$cancelledTrack' already exists ($rippedCount/${tracks.size} ripped)"
                     _extractionProgress.value = cancelMsg
+                    _explorerTaskProgress.value = ExplorerTaskProgress(
+                        title = "Audio CD Rip Cancelled",
+                        detail = cancelMsg,
+                        percent = 0,
+                        completedItems = rippedCount,
+                        totalItems = tracks.size,
+                        bytesProcessed = completedPcmBytesBeforeTrack,
+                        totalBytes = totalAllPcmBytes,
+                        isRunning = false,
+                        isError = true
+                    )
                     finishBackgroundTask(
                         taskId = taskId,
                         title = "Audio CD Rip Cancelled",
@@ -2344,8 +2767,19 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                     )
                 } else {
                     val playlistNote = if (m3uSavedName != null) " + $m3uSavedName" else ""
-                    val doneMsg = "Ripped $rippedCount Audio CD track(s) as ${format.extension.uppercase()}$playlistNote"
+                    val doneMsg = "Ripped $rippedCount Audio CD track(s) as ${format.extension.uppercase()}$playlistNote (100%)"
                     _extractionProgress.value = doneMsg
+                    _explorerTaskProgress.value = ExplorerTaskProgress(
+                        title = "Audio CD Rip Completed",
+                        detail = doneMsg,
+                        percent = 100,
+                        completedItems = tracks.size,
+                        totalItems = tracks.size,
+                        bytesProcessed = totalAllPcmBytes,
+                        totalBytes = totalAllPcmBytes,
+                        isRunning = false,
+                        isCompleted = true
+                    )
                     finishBackgroundTask(
                         taskId = taskId,
                         title = "Audio CD Rip Completed",
@@ -2353,18 +2787,164 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                         isSuccess = true
                     )
                 }
+            } catch (e: CancellationException) {
+                val cancelMsg = "Audio CD rip cancelled by user"
+                _extractionProgress.value = cancelMsg
+                _explorerTaskProgress.value = ExplorerTaskProgress(
+                    title = "Audio CD Rip Cancelled",
+                    detail = cancelMsg,
+                    percent = 0,
+                    isRunning = false,
+                    isError = true
+                )
+                finishBackgroundTask(taskId, "Audio CD Rip Cancelled", cancelMsg, isSuccess = false)
             } catch (e: Exception) {
                 Log.e(TAG, "Batch rip failed", e)
                 val err = e.localizedMessage ?: "Batch rip error"
                 _extractionProgress.value = "Batch rip error: $err"
+                _explorerTaskProgress.value = ExplorerTaskProgress(
+                    title = "Audio CD Rip Failed",
+                    detail = err,
+                    percent = 0,
+                    isRunning = false,
+                    isError = true
+                )
                 finishBackgroundTask(
                     taskId = taskId,
                     title = "Audio CD Rip Failed",
                     message = err,
                     isSuccess = false
                 )
-            } finally {
-                _processingMessage.value = null
+            }
+        }
+    }
+
+    fun ripAudioTracksToZip(
+        format: AudioRipFormat,
+        destUri: Uri,
+        createM3uPlaylist: Boolean = true,
+        selectedTrackNumbers: Set<Int>? = null
+    ) {
+        stopAudioTrackPreview()
+        val inspected = _inspectedImage.value ?: return
+        val baseTracks = inspected.audioTracks.filter { it.binUriString.isNotBlank() }
+        val tracks = if (!selectedTrackNumbers.isNullOrEmpty()) {
+            baseTracks.filter { it.trackNumber in selectedTrackNumbers }
+        } else baseTracks
+        if (tracks.isEmpty()) {
+            _extractionProgress.value = "Please tap 'Locate .BIN' and select at least 1 audio track."
+            return
+        }
+        activeExplorerTaskJob?.cancel()
+        activeExplorerTaskJob = viewModelScope.launch {
+            val taskId = "rip_zip_${System.currentTimeMillis()}"
+            val totalAllPcmBytes = tracks.sumOf { it.sectorCount.coerceAtLeast(1L) * AudioCdEngine.CD_SECTOR_SIZE.toLong() }.coerceAtLeast(1L)
+            var lastUiMs = 0L
+            var lastPct = -1
+
+            _explorerTaskProgress.value = ExplorerTaskProgress(
+                title = "Ripping & Compressing ${tracks.size} Track(s) to .ZIP",
+                detail = "Encoding ${format.label} -> .ZIP (0%)",
+                percent = 0,
+                completedItems = 0,
+                totalItems = tracks.size,
+                bytesProcessed = 0L,
+                totalBytes = totalAllPcmBytes,
+                isRunning = true
+            )
+            beginBackgroundTask(
+                taskId = taskId,
+                title = "Ripping ${tracks.size} Track(s) to .ZIP",
+                message = "Compressing ${format.label} tracks..."
+            )
+            try {
+                val albumTitle = inspected.volumeLabel
+                val exportedNames = withContext(Dispatchers.IO) {
+                    imageReader.openSafUri(appContext, Uri.parse(tracks.first().binUriString)).use { src ->
+                        appContext.contentResolver.openOutputStream(destUri, "wt")?.use { out ->
+                            AudioRipperEncoder.ripTracksToZipStream(
+                                sectorSource = src,
+                                tracks = tracks,
+                                format = format,
+                                albumTitle = albumTitle,
+                                includeM3uPlaylist = createM3uPlaylist,
+                                output = out,
+                                onProgress = { trackIdx, totalTracks, trackTitle, doneBytes, totalBytes ->
+                                    val pct = ((doneBytes.toDouble() / totalBytes.coerceAtLeast(1L).toDouble()) * 100.0)
+                                        .toInt().coerceIn(0, 100)
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastUiMs >= 60L || pct != lastPct || trackIdx >= totalTracks) {
+                                        lastUiMs = now
+                                        lastPct = pct
+                                        val detail = "(${trackIdx.coerceAtMost(totalTracks)}/$totalTracks) $trackTitle (${format.extension.uppercase()})"
+                                        _extractionProgress.value = "Ripping & Zipping ($pct%): $detail"
+                                        _explorerTaskProgress.value = ExplorerTaskProgress(
+                                            title = "Ripping & Compressing to .ZIP",
+                                            detail = detail,
+                                            percent = pct,
+                                            completedItems = trackIdx,
+                                            totalItems = totalTracks,
+                                            bytesProcessed = doneBytes,
+                                            totalBytes = totalBytes,
+                                            isRunning = true
+                                        )
+                                        updateBackgroundTaskProgress(taskId, "($pct%) $detail", pct / 100f)
+                                    }
+                                }
+                            )
+                        } ?: throw IllegalStateException("Cannot open destination .ZIP file")
+                    }
+                }
+                val m3uNote = if (createM3uPlaylist) " + .m3u playlist" else ""
+                val doneMsg = "Ripped & compressed ${exportedNames.size} track(s) (${format.extension.uppercase()}$m3uNote) as .ZIP (100%)"
+                _extractionProgress.value = doneMsg
+                _explorerTaskProgress.value = ExplorerTaskProgress(
+                    title = "Audio CD ZIP Completed",
+                    detail = doneMsg,
+                    percent = 100,
+                    completedItems = tracks.size,
+                    totalItems = tracks.size,
+                    bytesProcessed = totalAllPcmBytes,
+                    totalBytes = totalAllPcmBytes,
+                    isRunning = false,
+                    isCompleted = true
+                )
+                finishBackgroundTask(
+                    taskId = taskId,
+                    title = "Audio CD ZIP Completed",
+                    message = doneMsg,
+                    isSuccess = true
+                )
+            } catch (e: CancellationException) {
+                SafDocumentHelper.deleteDocumentSilently(appContext, destUri)
+                val cancelMsg = "Audio CD ZIP rip cancelled"
+                _extractionProgress.value = cancelMsg
+                _explorerTaskProgress.value = ExplorerTaskProgress(
+                    title = "Audio CD ZIP Cancelled",
+                    detail = cancelMsg,
+                    percent = 0,
+                    isRunning = false,
+                    isError = true
+                )
+                finishBackgroundTask(taskId, "Audio CD ZIP Cancelled", cancelMsg, isSuccess = false)
+            } catch (e: Exception) {
+                Log.e(TAG, "Audio CD ZIP rip failed", e)
+                SafDocumentHelper.deleteDocumentSilently(appContext, destUri)
+                val err = e.localizedMessage ?: "Audio ZIP rip failed"
+                _extractionProgress.value = "ZIP rip error: $err"
+                _explorerTaskProgress.value = ExplorerTaskProgress(
+                    title = "Audio CD ZIP Failed",
+                    detail = err,
+                    percent = 0,
+                    isRunning = false,
+                    isError = true
+                )
+                finishBackgroundTask(
+                    taskId = taskId,
+                    title = "Audio CD ZIP Failed",
+                    message = err,
+                    isSuccess = false
+                )
             }
         }
     }
@@ -2871,6 +3451,9 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun clearExtractionMessage() {
         _extractionProgress.value = null
+        if (_explorerTaskProgress.value?.isRunning != true) {
+            _explorerTaskProgress.value = null
+        }
     }
 
     fun clearStatusBanner() {

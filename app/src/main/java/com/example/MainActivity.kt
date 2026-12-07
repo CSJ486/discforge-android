@@ -104,6 +104,7 @@ fun DiscForgeApp(
     val isInspecting by viewModel.isInspecting.collectAsStateWithLifecycle()
     val explorerStatus by viewModel.explorerStatus.collectAsStateWithLifecycle()
     val extractionProgress by viewModel.extractionProgress.collectAsStateWithLifecycle()
+    val explorerTaskProgress by viewModel.explorerTaskProgress.collectAsStateWithLifecycle()
     val checksumResult by viewModel.checksumResult.collectAsStateWithLifecycle()
     val isComputingChecksums by viewModel.isComputingChecksums.collectAsStateWithLifecycle()
     val processingMessage by viewModel.processingMessage.collectAsStateWithLifecycle()
@@ -137,11 +138,18 @@ fun DiscForgeApp(
     var pendingBinDisplayName by remember { mutableStateOf("disc_image.bin") }
     var pendingExtractEntry by remember { mutableStateOf<InspectedDiscEntry?>(null) }
     var pendingExtractFolderPrefix by remember { mutableStateOf<String?>(null) }
+    var pendingExtractSelectedPaths by remember { mutableStateOf<Set<String>?>(null) }
+    var pendingExtractZipFolderPrefix by remember { mutableStateOf<String?>(null) }
+    var pendingExtractZipSelectedPaths by remember { mutableStateOf<Set<String>?>(null) }
     var pendingWavSourceFile by remember { mutableStateOf<DiscFile?>(null) }
     var pendingRipTrack by remember { mutableStateOf<InspectedAudioTrack?>(null) }
     var pendingRipFormat by remember { mutableStateOf(AudioRipFormat.WAV) }
     var pendingRipAllFormat by remember { mutableStateOf(AudioRipFormat.WAV) }
     var pendingRipAllCreateM3u by remember { mutableStateOf(true) }
+    var pendingRipSelectedTracks by remember { mutableStateOf<Set<Int>?>(null) }
+    var pendingRipZipFormat by remember { mutableStateOf(AudioRipFormat.WAV) }
+    var pendingRipZipCreateM3u by remember { mutableStateOf(true) }
+    var pendingRipZipSelectedTracks by remember { mutableStateOf<Set<Int>?>(null) }
 
     var pendingFloppyParams by remember {
         mutableStateOf<FloppyExportRequest?>(null)
@@ -263,9 +271,23 @@ fun DiscForgeApp(
         ActivityResultContracts.OpenDocumentTree()
     ) { treeUri ->
         val prefix = pendingExtractFolderPrefix
+        val selected = pendingExtractSelectedPaths
         pendingExtractFolderPrefix = null
+        pendingExtractSelectedPaths = null
         if (treeUri != null) {
-            viewModel.extractAllToTree(treeUri, prefix)
+            viewModel.extractAllToTree(treeUri, prefix, selected)
+        }
+    }
+
+    val extractZipLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { destUri ->
+        val prefix = pendingExtractZipFolderPrefix
+        val selected = pendingExtractZipSelectedPaths
+        pendingExtractZipFolderPrefix = null
+        pendingExtractZipSelectedPaths = null
+        if (destUri != null) {
+            viewModel.extractEntriesToZip(destUri, prefix, selected)
         }
     }
 
@@ -324,8 +346,22 @@ fun DiscForgeApp(
     ) { treeUri ->
         val format = pendingRipAllFormat
         val includeM3u = pendingRipAllCreateM3u
+        val selectedTracks = pendingRipSelectedTracks
+        pendingRipSelectedTracks = null
         if (treeUri != null) {
-            viewModel.ripAllAudioTracksToTree(format, treeUri, includeM3u)
+            viewModel.ripAllAudioTracksToTree(format, treeUri, includeM3u, selectedTracks)
+        }
+    }
+
+    val ripTracksZipLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { destUri ->
+        val format = pendingRipZipFormat
+        val includeM3u = pendingRipZipCreateM3u
+        val selectedTracks = pendingRipZipSelectedTracks
+        pendingRipZipSelectedTracks = null
+        if (destUri != null) {
+            viewModel.ripAudioTracksToZip(format, destUri, includeM3u, selectedTracks)
         }
     }
 
@@ -632,6 +668,7 @@ fun DiscForgeApp(
                             isInspecting = isInspecting,
                             statusMessage = explorerStatus,
                             extractionMessage = extractionProgress,
+                            taskProgress = explorerTaskProgress,
                             audioPreviewState = audioPreviewState,
                             onOpenIsoClick = { openIsoLauncher.launch(arrayOf("*/*")) },
                             onOpenCueSheetClick = { openCueForExplorerLauncher.launch(arrayOf("*/*")) },
@@ -646,18 +683,63 @@ fun DiscForgeApp(
                                 }
                                 ripSingleTrackLauncher.launch("%02d - %s.%s".format(track.trackNumber, cleanTitle, format.extension))
                             },
-                            onRipAllAudioTracksClick = { format, includeM3u ->
-                                pendingRipAllFormat = format
-                                pendingRipAllCreateM3u = includeM3u
-                                ripAllTreeLauncher.launch(null)
+                            onRipTracksClick = { format, includeM3u, compressAsZip, selectedTrackNums ->
+                                if (compressAsZip) {
+                                    pendingRipZipFormat = format
+                                    pendingRipZipCreateM3u = includeM3u
+                                    pendingRipZipSelectedTracks = selectedTrackNums
+                                    val rawStem = inspectedImage?.volumeLabel
+                                        ?.takeIf { it.isNotBlank() && !it.equals("AUDIO_CD", ignoreCase = true) }
+                                        ?: inspectedImage?.filename?.substringBeforeLast('.')
+                                        ?: "disc_tracks"
+                                    val cleanStem = rawStem.lowercase()
+                                        .replace(Regex("[^a-z0-9_-]"), "_")
+                                        .trim('_')
+                                        .ifBlank { "disc_tracks" }
+                                    val part = if (!selectedTrackNums.isNullOrEmpty()) "_selected" else ""
+                                    ripTracksZipLauncher.launch("${cleanStem}${part}_${format.extension}.zip")
+                                } else {
+                                    pendingRipAllFormat = format
+                                    pendingRipAllCreateM3u = includeM3u
+                                    pendingRipSelectedTracks = selectedTrackNums
+                                    ripAllTreeLauncher.launch(null)
+                                }
                             },
                             onExtractAllClick = {
                                 pendingExtractFolderPrefix = null
+                                pendingExtractSelectedPaths = null
                                 extractTreeLauncher.launch(null)
                             },
                             onExtractFolderClick = { folderPath ->
                                 pendingExtractFolderPrefix = folderPath
+                                pendingExtractSelectedPaths = null
                                 extractTreeLauncher.launch(null)
+                            },
+                            onExtractSelectedClick = { selectedPaths ->
+                                pendingExtractFolderPrefix = null
+                                pendingExtractSelectedPaths = selectedPaths
+                                extractTreeLauncher.launch(null)
+                            },
+                            onExtractZipClick = { folderPrefix, selectedPaths ->
+                                pendingExtractZipFolderPrefix = folderPrefix
+                                pendingExtractZipSelectedPaths = selectedPaths
+                                val rawStem = when {
+                                    !folderPrefix.isNullOrBlank() -> folderPrefix.substringAfterLast('/')
+                                    else -> inspectedImage?.volumeLabel
+                                        ?.takeIf {
+                                            it.isNotBlank() &&
+                                                !it.equals("CDROM", ignoreCase = true) &&
+                                                !it.equals("AUDIO_CD", ignoreCase = true)
+                                        }
+                                        ?: inspectedImage?.filename?.substringBeforeLast('.')
+                                        ?: "disc_files"
+                                }
+                                val cleanStem = rawStem.lowercase()
+                                    .replace(Regex("[^a-z0-9_-]"), "_")
+                                    .trim('_')
+                                    .ifBlank { "disc_files" }
+                                val suffix = if (!selectedPaths.isNullOrEmpty()) "_selected.zip" else ".zip"
+                                extractZipLauncher.launch("$cleanStem$suffix")
                             },
                             onExtractFileClick = { entry ->
                                 pendingExtractEntry = entry
@@ -669,6 +751,7 @@ fun DiscForgeApp(
                                 }
                             },
                             onInspectPropertiesClick = { openScreen(AppDestination.PROPERTIES) },
+                            onCancelTask = viewModel::cancelExplorerTask,
                             onDismissExtraction = viewModel::clearExtractionMessage
                         )
                     }

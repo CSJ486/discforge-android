@@ -27,6 +27,7 @@ import com.example.engine.AudioRipperEncoder
 import com.example.engine.CapacityCalculator
 import com.example.model.AudioPreviewState
 import com.example.model.AudioRipFormat
+import com.example.model.ExplorerTaskProgress
 import com.example.model.ImageChecksumResult
 import com.example.model.ImageInspectionResult
 import com.example.model.InspectedAudioTrack
@@ -41,6 +42,7 @@ fun IsoExplorerScreen(
     isInspecting: Boolean,
     statusMessage: String?,
     extractionMessage: String?,
+    taskProgress: ExplorerTaskProgress? = null,
     audioPreviewState: AudioPreviewState? = null,
     onOpenIsoClick: () -> Unit,
     onOpenCueSheetClick: () -> Unit = {},
@@ -48,27 +50,35 @@ fun IsoExplorerScreen(
     onToggleAudioPreviewClick: (InspectedAudioTrack) -> Unit = {},
     onStopAudioPreviewClick: () -> Unit = {},
     onRipAudioTrackClick: (InspectedAudioTrack, AudioRipFormat) -> Unit = { _, _ -> },
-    onRipAllAudioTracksClick: (AudioRipFormat, Boolean) -> Unit = { _, _ -> },
+    onRipTracksClick: (AudioRipFormat, Boolean, Boolean, Set<Int>?) -> Unit = { _, _, _, _ -> },
     onExtractAllClick: () -> Unit,
     onExtractFolderClick: (String) -> Unit,
+    onExtractSelectedClick: (Set<String>) -> Unit = {},
+    onExtractZipClick: (String?, Set<String>?) -> Unit = { _, _ -> },
     onExtractFileClick: (InspectedDiscEntry) -> Unit,
     onEditInWorkspaceClick: () -> Unit,
     onInspectPropertiesClick: () -> Unit,
+    onCancelTask: () -> Unit = {},
     onDismissExtraction: () -> Unit
 ) {
     var currentPath by remember(inspected?.uriString, inspected?.filename) { mutableStateOf("") }
-    var searchQuery by remember { mutableStateOf("") }
+    var searchQuery by remember(inspected?.uriString, inspected?.filename) { mutableStateOf("") }
     var selectedRipFormat by remember { mutableStateOf(AudioRipFormat.WAV) }
     var includeM3uPlaylist by remember { mutableStateOf(true) }
+    var compressAsZip by remember { mutableStateOf(true) }
+    var trackSelectionMode by remember(inspected?.uriString, inspected?.filename) { mutableStateOf(false) }
+    var selectedTrackNumbers by remember(inspected?.uriString, inspected?.filename) { mutableStateOf<Set<Int>>(emptySet()) }
+    var entrySelectionMode by remember(inspected?.uriString, inspected?.filename) { mutableStateOf(false) }
+    var selectedEntryPaths by remember(inspected?.uriString, inspected?.filename) { mutableStateOf<Set<String>>(emptySet()) }
     var showCueSheetDialog by remember { mutableStateOf(false) }
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
 
-    BackHandler(enabled = searchQuery.isNotBlank() || currentPath.isNotEmpty()) {
-        if (searchQuery.isNotBlank()) {
-            searchQuery = ""
-        } else {
-            currentPath = currentPath.substringBeforeLast('/', "")
+    BackHandler(enabled = searchQuery.isNotBlank() || currentPath.isNotEmpty() || entrySelectionMode) {
+        when {
+            searchQuery.isNotBlank() -> searchQuery = ""
+            currentPath.isNotEmpty() -> currentPath = currentPath.substringBeforeLast('/', "")
+            entrySelectionMode -> entrySelectionMode = false
         }
     }
 
@@ -225,18 +235,124 @@ fun IsoExplorerScreen(
                 }
             }
 
-            extractionMessage?.let { msg ->
-                item(key = "extraction_message") {
+            if (taskProgress != null) {
+                item(key = "explorer_task_progress_card") {
+                    val containerColor = when {
+                        taskProgress.isCompleted -> LaserSuccess.copy(alpha = 0.14f)
+                        taskProgress.isError -> LaserError.copy(alpha = 0.14f)
+                        taskProgress.isRunning -> MaterialTheme.colorScheme.primaryContainer
+                        else -> MaterialTheme.colorScheme.secondaryContainer
+                    }
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("explorer_task_progress_card"),
+                        colors = CardDefaults.cardColors(containerColor = containerColor)
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier.fillMaxWidth().padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(msg, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                            TextButton(onClick = onDismissExtraction) { Text("Dismiss") }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = taskProgress.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                                    shape = MaterialTheme.shapes.small
+                                ) {
+                                    Text(
+                                        text = "${taskProgress.percent}%",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                                            .testTag("explorer_task_percent_text")
+                                    )
+                                }
+                            }
+                            LinearProgressIndicator(
+                                progress = { taskProgress.fraction },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = taskProgress.detail,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (taskProgress.totalItems > 0 || taskProgress.totalBytes > 0L) {
+                                        val statsParts = buildList {
+                                            if (taskProgress.totalItems > 0) {
+                                                add("${taskProgress.completedItems}/${taskProgress.totalItems} item(s)")
+                                            }
+                                            if (taskProgress.totalBytes > 0L) {
+                                                add(
+                                                    "${CapacityCalculator.formatBytes(taskProgress.bytesProcessed)} / " +
+                                                        CapacityCalculator.formatBytes(taskProgress.totalBytes)
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = statsParts.joinToString(" • "),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                if (taskProgress.isRunning) {
+                                    OutlinedButton(
+                                        onClick = onCancelTask,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("explorer_task_cancel_button")
+                                    ) {
+                                        Text("Cancel")
+                                    }
+                                } else {
+                                    TextButton(
+                                        onClick = onDismissExtraction,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("explorer_task_dismiss_button")
+                                    ) {
+                                        Text("Dismiss")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                extractionMessage?.let { msg ->
+                    item(key = "extraction_message") {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(msg, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                TextButton(onClick = onDismissExtraction) { Text("Dismiss") }
+                            }
                         }
                     }
                 }
@@ -315,13 +431,41 @@ fun IsoExplorerScreen(
                                             Text("Locate .BIN")
                                         }
                                     } else {
+                                        if (selectedTrackNumbers.isNotEmpty()) {
+                                            Button(
+                                                onClick = {
+                                                    onRipTracksClick(
+                                                        selectedRipFormat,
+                                                        includeM3uPlaylist,
+                                                        compressAsZip,
+                                                        selectedTrackNumbers
+                                                    )
+                                                },
+                                                modifier = Modifier.testTag("rip_selected_tracks_button")
+                                            ) {
+                                                Icon(Icons.Filled.FolderZip, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(
+                                                    "Rip Selected (${selectedTrackNumbers.size})${if (compressAsZip) " .ZIP" else ""}"
+                                                )
+                                            }
+                                        }
                                         Button(
-                                            onClick = { onRipAllAudioTracksClick(selectedRipFormat, includeM3uPlaylist) },
+                                            onClick = {
+                                                onRipTracksClick(
+                                                    selectedRipFormat,
+                                                    includeM3uPlaylist,
+                                                    compressAsZip,
+                                                    null
+                                                )
+                                            },
                                             modifier = Modifier.testTag("rip_all_tracks_button")
                                         ) {
                                             Icon(Icons.Filled.LibraryMusic, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(6.dp))
-                                            Text("Rip All (${selectedRipFormat.extension.uppercase()})")
+                                            Text(
+                                                "Rip All (${selectedRipFormat.extension.uppercase()})${if (compressAsZip) " .ZIP" else ""}"
+                                            )
                                         }
                                         if (inspected.entries.isNotEmpty()) {
                                             FilledTonalButton(
@@ -331,6 +475,22 @@ fun IsoExplorerScreen(
                                                 Icon(Icons.Filled.Unarchive, contentDescription = null, modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.width(6.dp))
                                                 Text("Extract Data")
+                                            }
+                                            FilledTonalButton(
+                                                onClick = { onExtractZipClick(null, null) },
+                                                modifier = Modifier.testTag("extract_all_zip_button")
+                                            ) {
+                                                Icon(Icons.Filled.FolderZip, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("ZIP Data")
+                                            }
+                                            FilledTonalButton(
+                                                onClick = { entrySelectionMode = !entrySelectionMode },
+                                                modifier = Modifier.testTag("explorer_select_mode_button")
+                                            ) {
+                                                Icon(Icons.Filled.Checklist, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(if (entrySelectionMode) "Done Select" else "Select")
                                             }
                                         }
                                     }
@@ -350,6 +510,22 @@ fun IsoExplorerScreen(
                                         Text("Extract All")
                                     }
                                     FilledTonalButton(
+                                        onClick = { onExtractZipClick(null, null) },
+                                        modifier = Modifier.testTag("extract_all_zip_button")
+                                    ) {
+                                        Icon(Icons.Filled.FolderZip, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Extract .ZIP")
+                                    }
+                                    FilledTonalButton(
+                                        onClick = { entrySelectionMode = !entrySelectionMode },
+                                        modifier = Modifier.testTag("explorer_select_mode_button")
+                                    ) {
+                                        Icon(Icons.Filled.Checklist, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(if (entrySelectionMode) "Done Select" else "Select")
+                                    }
+                                    FilledTonalButton(
                                         onClick = onEditInWorkspaceClick,
                                         modifier = Modifier.testTag("edit_iso_in_workspace_button")
                                     ) {
@@ -360,6 +536,9 @@ fun IsoExplorerScreen(
                                     if (currentPath.isNotEmpty()) {
                                         FilledTonalButton(onClick = { onExtractFolderClick(currentPath) }) {
                                             Text("Extract Folder")
+                                        }
+                                        OutlinedButton(onClick = { onExtractZipClick(currentPath, null) }) {
+                                            Text("ZIP Folder")
                                         }
                                     }
                                 }
@@ -481,8 +660,32 @@ fun IsoExplorerScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Compress output as .zip archive",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                        Text(
+                                            text = "Packages Rip All / Rip Selected into a single .zip file",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                                        )
+                                    }
+                                    Switch(
+                                        checked = compressAsZip,
+                                        onCheckedChange = { compressAsZip = it },
+                                        modifier = Modifier.testTag("rip_compress_zip_switch")
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
                                     Text(
-                                        text = "Generate .m3u playlist on Rip All",
+                                        text = "Generate .m3u playlist on Rip All / Selected",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                                         modifier = Modifier.weight(1f)
@@ -492,6 +695,82 @@ fun IsoExplorerScreen(
                                         onCheckedChange = { includeM3uPlaylist = it },
                                         modifier = Modifier.testTag("rip_include_m3u_switch")
                                     )
+                                }
+                                if (inspected.audioTracks.isNotEmpty()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        FilterChip(
+                                            selected = trackSelectionMode,
+                                            onClick = { trackSelectionMode = !trackSelectionMode },
+                                            leadingIcon = {
+                                                Icon(Icons.Filled.Checklist, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            },
+                                            label = { Text(if (trackSelectionMode) "Checklist On" else "Select Tracks") },
+                                            modifier = Modifier.testTag("rip_select_tracks_chip")
+                                        )
+                                        if (trackSelectionMode || selectedTrackNumbers.isNotEmpty()) {
+                                            TextButton(
+                                                onClick = {
+                                                    selectedTrackNumbers = inspected.audioTracks.map { it.trackNumber }.toSet()
+                                                },
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("rip_select_all_tracks_button")
+                                            ) {
+                                                Text("Select All")
+                                            }
+                                            TextButton(
+                                                onClick = { selectedTrackNumbers = emptySet() },
+                                                enabled = selectedTrackNumbers.isNotEmpty(),
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("rip_clear_selected_tracks_button")
+                                            ) {
+                                                Text("Clear (${selectedTrackNumbers.size})")
+                                            }
+                                        }
+                                        if (selectedTrackNumbers.isNotEmpty()) {
+                                            Button(
+                                                onClick = {
+                                                    onRipTracksClick(
+                                                        selectedRipFormat,
+                                                        includeM3uPlaylist,
+                                                        compressAsZip,
+                                                        selectedTrackNumbers
+                                                    )
+                                                },
+                                                enabled = inspected.uriString.isNotBlank(),
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("rip_card_selected_button")
+                                            ) {
+                                                Icon(Icons.Filled.FolderZip, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Rip Selected (${selectedTrackNumbers.size})${if (compressAsZip) " .ZIP" else ""}")
+                                            }
+                                        }
+                                        FilledTonalButton(
+                                            onClick = {
+                                                onRipTracksClick(
+                                                    selectedRipFormat,
+                                                    includeM3uPlaylist,
+                                                    compressAsZip,
+                                                    null
+                                                )
+                                            },
+                                            enabled = inspected.uriString.isNotBlank(),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("rip_card_all_button")
+                                        ) {
+                                            Text("Rip All (${inspected.audioTracks.size})${if (compressAsZip) " .ZIP" else ""}")
+                                        }
+                                    }
                                 }
                                 if (inspected.publisherId.isNotBlank()) {
                                     Text(
@@ -560,16 +839,45 @@ fun IsoExplorerScreen(
                         contentType = { "audio_track" }
                     ) { track ->
                         val isTrackPlaying = audioPreviewState?.trackNumber == track.trackNumber && audioPreviewState.isPlaying
+                        val isTrackChecked = track.trackNumber in selectedTrackNumbers
                         val estWavBytes = AudioRipperEncoder.estimateRippedWavSizeBytes(track)
+                        val toggleTrackSelection = {
+                            selectedTrackNumbers = if (isTrackChecked) {
+                                selectedTrackNumbers - track.trackNumber
+                            } else {
+                                selectedTrackNumbers + track.trackNumber
+                            }
+                        }
                         Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (trackSelectionMode) {
+                                        Modifier.clickable { toggleTrackSelection() }
+                                    } else {
+                                        Modifier
+                                    }
+                                ),
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (isTrackChecked) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerLow
+                                }
+                            )
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                if (trackSelectionMode) {
+                                    Checkbox(
+                                        checked = isTrackChecked,
+                                        onCheckedChange = { toggleTrackSelection() },
+                                        modifier = Modifier.testTag("audio_track_checkbox_${track.trackNumber}")
+                                    )
+                                }
                                 FilledTonalIconButton(
                                     onClick = { onToggleAudioPreviewClick(track) },
                                     enabled = inspected.uriString.isNotBlank() && track.sectorCount > 0L,
@@ -637,6 +945,102 @@ fun IsoExplorerScreen(
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
                             )
+                            FilterChip(
+                                selected = entrySelectionMode,
+                                onClick = { entrySelectionMode = !entrySelectionMode },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.Checklist, contentDescription = "Toggle checklist selection", modifier = Modifier.size(18.dp))
+                                },
+                                label = { Text("Select") },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("explorer_search_select_chip")
+                            )
+                        }
+                    }
+
+                    if (entrySelectionMode || selectedEntryPaths.isNotEmpty()) {
+                        item(key = "explorer_selection_bar") {
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("explorer_selection_bar"),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "${selectedEntryPaths.size} item(s) checked",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            TextButton(
+                                                onClick = {
+                                                    selectedEntryPaths = selectedEntryPaths + visibleEntries.map { it.path }
+                                                },
+                                                enabled = visibleEntries.isNotEmpty(),
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("explorer_select_visible_button")
+                                            ) {
+                                                Text("Select Visible")
+                                            }
+                                            TextButton(
+                                                onClick = { selectedEntryPaths = emptySet() },
+                                                enabled = selectedEntryPaths.isNotEmpty(),
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("explorer_clear_selection_button")
+                                            ) {
+                                                Text("Clear")
+                                            }
+                                            TextButton(
+                                                onClick = { entrySelectionMode = false },
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            ) {
+                                                Text("Done")
+                                            }
+                                        }
+                                    }
+                                    if (selectedEntryPaths.isNotEmpty()) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Button(
+                                                onClick = { onExtractSelectedClick(selectedEntryPaths) },
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("explorer_extract_selected_button")
+                                            ) {
+                                                Icon(Icons.Filled.Unarchive, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Extract Selected (${selectedEntryPaths.size})")
+                                            }
+                                            FilledTonalButton(
+                                                onClick = { onExtractZipClick(null, selectedEntryPaths) },
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("explorer_zip_selected_button")
+                                            ) {
+                                                Icon(Icons.Filled.FolderZip, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Compress .ZIP (${selectedEntryPaths.size})")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -645,24 +1049,47 @@ fun IsoExplorerScreen(
                         key = { it.path },
                         contentType = { if (it.isDirectory) "dir" else "file" }
                     ) { entry ->
+                        val isEntryChecked = entry.path in selectedEntryPaths
+                        val toggleEntrySelection = {
+                            selectedEntryPaths = if (isEntryChecked) {
+                                selectedEntryPaths - entry.path
+                            } else {
+                                selectedEntryPaths + entry.path
+                            }
+                        }
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    if (entry.isDirectory) {
-                                        currentPath = entry.path
-                                        searchQuery = ""
-                                    } else {
-                                        onExtractFileClick(entry)
+                                    when {
+                                        entry.isDirectory -> {
+                                            currentPath = entry.path
+                                            searchQuery = ""
+                                        }
+                                        entrySelectionMode -> toggleEntrySelection()
+                                        else -> onExtractFileClick(entry)
                                     }
                                 },
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (isEntryChecked) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerLow
+                                }
+                            )
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
+                                if (entrySelectionMode) {
+                                    Checkbox(
+                                        checked = isEntryChecked,
+                                        onCheckedChange = { toggleEntrySelection() },
+                                        modifier = Modifier.testTag("explorer_entry_checkbox_${entry.name}")
+                                    )
+                                }
                                 Icon(
                                     imageVector = if (entry.isDirectory) Icons.Filled.Folder else Icons.AutoMirrored.Filled.InsertDriveFile,
                                     contentDescription = entry.name,
@@ -679,11 +1106,17 @@ fun IsoExplorerScreen(
                                     )
                                 }
                                 if (entry.isDirectory) {
-                                    IconButton(onClick = { onExtractFolderClick(entry.path) }) {
+                                    IconButton(
+                                        onClick = { onExtractFolderClick(entry.path) },
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
                                         Icon(Icons.Filled.DriveFolderUpload, contentDescription = "Extract folder")
                                     }
                                 } else {
-                                    IconButton(onClick = { onExtractFileClick(entry) }) {
+                                    IconButton(
+                                        onClick = { onExtractFileClick(entry) },
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
                                         Icon(Icons.Filled.Download, contentDescription = "Extract file")
                                     }
                                 }

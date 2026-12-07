@@ -561,3 +561,20 @@ data class FileConflictDecision(
     val action: FileConflictAction,
     val applyToAll: Boolean = false
 )
+
+data class ExplorerTaskProgress(
+    val title: String,
+    val detail: String,
+    val percent: Int = 0,
+    val completedItems: Int = 0,
+    val totalItems: Int = 0,
+    val bytesProcessed: Long = 0L,
+    val totalBytes: Long = 0L,
+    val isRunning: Boolean = true,
+    val isCompleted: Boolean = false,
+    val isError: Boolean = false
+) {
+    val fraction: Float
+        get() = (percent.coerceIn(0, 100)) / 100f
+}
+

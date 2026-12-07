@@ -10,6 +10,8 @@ import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 object AudioRipperEncoder {
 
@@ -63,6 +65,85 @@ object AudioRipperEncoder {
         output.flush()
     }
 
+    suspend fun ripTracksToZipStream(
+        sectorSource: RandomAccessSectorSource,
+        tracks: List<InspectedAudioTrack>,
+        format: AudioRipFormat,
+        albumTitle: String,
+        includeM3uPlaylist: Boolean,
+        output: OutputStream,
+        onProgress: ((trackIndex: Int, totalTracks: Int, trackTitle: String, doneBytes: Long, totalBytes: Long) -> Unit)? = null
+    ): List<String> = withContext(Dispatchers.IO) {
+        require(tracks.isNotEmpty()) { "No audio tracks selected to rip." }
+        val totalAllPcmBytes = tracks.sumOf { (it.sectorCount.coerceAtLeast(1L) * CD_SECTOR_SIZE.toLong()) }.coerceAtLeast(1L)
+        val zipOut = ZipOutputStream(output)
+        // Use fast compression for PCM WAV and minimal deflation for already-compressed FLAC
+        zipOut.setLevel(if (format == AudioRipFormat.WAV) 4 else 1)
+
+        val usedNamesLower = HashSet<String>()
+        val exportedNames = ArrayList<String>(tracks.size)
+        var completedPcmBytes = 0L
+
+        zipOut.use { zos ->
+            tracks.forEachIndexed { idx, track ->
+                currentCoroutineContext().ensureActive()
+                val rawTitle = track.title.replace(Regex("[/\\\\:*?\"<>|]"), "_").trim().ifBlank {
+                    "Track_%02d".format(track.trackNumber)
+                }
+                val baseName = "%02d - %s.%s".format(track.trackNumber, rawTitle, format.extension)
+                val uniqueName = makeUniqueZipEntryName(usedNamesLower, baseName)
+                usedNamesLower.add(uniqueName.lowercase())
+                exportedNames.add(uniqueName)
+
+                val trackPcmBytes = (track.sectorCount.coerceAtLeast(1L) * CD_SECTOR_SIZE.toLong())
+                zos.putNextEntry(ZipEntry(uniqueName))
+                ripTrackToStream(
+                    sectorSource = sectorSource,
+                    track = track,
+                    format = format,
+                    albumTitle = albumTitle,
+                    output = zos,
+                    onProgress = { doneInTrack, trackTotal ->
+                        val overallDone = (completedPcmBytes + minOf(doneInTrack, trackTotal))
+                            .coerceIn(0L, totalAllPcmBytes)
+                        onProgress?.invoke(idx, tracks.size, track.title, overallDone, totalAllPcmBytes)
+                    }
+                )
+                zos.closeEntry()
+                completedPcmBytes += trackPcmBytes
+                onProgress?.invoke(idx + 1, tracks.size, track.title, completedPcmBytes.coerceAtMost(totalAllPcmBytes), totalAllPcmBytes)
+            }
+
+            if (includeM3uPlaylist && exportedNames.isNotEmpty()) {
+                val m3uStem = albumTitle
+                    .replace(Regex("[/\\\\:*?\"<>|]"), "_")
+                    .trim()
+                    .ifBlank { "audio_cd_playlist" }
+                val m3uName = makeUniqueZipEntryName(usedNamesLower, "$m3uStem.m3u")
+                val m3uBytes = buildM3uPlaylist(tracks, albumTitle, exportedNames)
+                    .toByteArray(StandardCharsets.UTF_8)
+                zos.putNextEntry(ZipEntry(m3uName))
+                zos.write(m3uBytes)
+                zos.closeEntry()
+            }
+            zos.finish()
+        }
+        exportedNames
+    }
+
+    private fun makeUniqueZipEntryName(existingLower: Set<String>, desired: String): String {
+        if (desired.lowercase() !in existingLower) return desired
+        val hasExt = desired.contains('.') && !desired.startsWith('.')
+        val stem = if (hasExt) desired.substringBeforeLast('.') else desired
+        val ext = if (hasExt) "." + desired.substringAfterLast('.') else ""
+        var counter = 1
+        while (true) {
+            val candidate = "$stem ($counter)$ext"
+            if (candidate.lowercase() !in existingLower) return candidate
+            counter++
+        }
+    }
+
     private suspend fun ripAsWav(
         sectorSource: RandomAccessSectorSource,
         startSector: Long,
@@ -99,7 +180,7 @@ object AudioRipperEncoder {
         val totalSamples = totalPcmBytes / 4L
         val startBytePos = track.startSector * CD_SECTOR_SIZE.toLong()
 
-        // Pass 1: Compute exact RFC 9639 STREAMINFO MD5 of unencoded signed 16-bit LE PCM
+        // Pass 1: Compute exact RFC 9639 STREAMINFO MD5 of unencoded signed 16-bit LE PCM (0..25% progress)
         val md5 = MessageDigest.getInstance("MD5")
         val scanBuf = ByteArray(64 * 1024)
         var scanned = 0L
@@ -110,6 +191,7 @@ object AudioRipperEncoder {
             if (n <= 0) break
             md5.update(scanBuf, 0, n)
             scanned += n
+            onProgress?.invoke((scanned / 4L).coerceAtMost(totalPcmBytes / 4L), totalPcmBytes)
         }
         val md5Digest = md5.digest()
 
@@ -168,7 +250,8 @@ object AudioRipperEncoder {
             output.write(frameData)
             offsetBytes += got
             frameIdx++
-            onProgress?.invoke(offsetBytes, totalPcmBytes)
+            val phase2Done = (totalPcmBytes / 4L) + ((offsetBytes * 3L) / 4L)
+            onProgress?.invoke(phase2Done.coerceIn(0L, totalPcmBytes), totalPcmBytes)
         }
     }
 

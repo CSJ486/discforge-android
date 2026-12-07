@@ -1584,6 +1584,164 @@ class DiscEngineFormatTests {
         assertTrue(inspected.hasCopyProtection)
         assertEquals("SCMS (Serial Copy Management)", inspected.copyProtectionScheme)
     }
+
+    @Test
+    fun `explorer checklist selection resolves nested folders and compresses selected entries to zip with progress`() = runBlocking {
+        val (root, payloads) = buildSampleTree()
+        val isoFile = File(tempFolder.root, "checklist_zip.iso")
+        val writer = DiscImageWriterEngine(ContentStreamResolver(null))
+        FileOutputStream(isoFile).use { os ->
+            writer.writeImage(
+                root = root,
+                fsConfig = FileSystemConfig(preset = FileSystemPreset.ISO_9660_JOLIET),
+                capacityConfig = DiscCapacityConfig(),
+                metadata = DiscMetadata(volumeLabel = "ZIP_SELECT"),
+                bootConfig = BootConfig(),
+                outputStream = os
+            ).toList()
+        }
+
+        val reader = IsoImageReader()
+        reader.openLocalFile(isoFile).use { src ->
+            val info = reader.inspectImage(src, isoFile.name, "")
+            val resolvedFolder = reader.resolveSelectedEntries(info.entries, setOf("/Documents & Media"))
+            assertEquals(2, resolvedFolder.size)
+            assertTrue(resolvedFolder.any { it.isDirectory && it.name == "Documents & Media" })
+            assertTrue(resolvedFolder.any { !it.isDirectory && it.name == "Long Mixed-Case Report (2026) — Résumé.txt" })
+
+            // Selecting both a parent folder and one of its files + a root file must deduplicate cleanly
+            val resolvedMulti = reader.resolveSelectedEntries(
+                info.entries,
+                setOf(
+                    "/Documents & Media",
+                    "/Documents & Media/Long Mixed-Case Report (2026) — Résumé.txt",
+                    "/README.TXT"
+                )
+            )
+            assertEquals(2, resolvedMulti.count { !it.isDirectory })
+
+            val zipOut = ByteArrayOutputStream()
+            val progressSnapshots = mutableListOf<Int>()
+            val count = reader.extractEntriesToZipStream(src, resolvedMulti, zipOut) { _, _, _, done, total ->
+                val pct = if (total > 0L) ((done * 100L) / total).toInt() else 100
+                progressSnapshots.add(pct)
+            }
+            assertEquals(2, count)
+            assertTrue(progressSnapshots.isNotEmpty())
+            assertEquals(100, progressSnapshots.last())
+
+            val extractedMap = linkedMapOf<String, ByteArray>()
+            java.util.zip.ZipInputStream(zipOut.toByteArray().inputStream()).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    if (!entry.isDirectory) {
+                        extractedMap[entry.name] = zis.readBytes()
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+            assertEquals(2, extractedMap.size)
+            assertArrayEquals(payloads["README.TXT"], extractedMap["README.TXT"])
+            assertArrayEquals(
+                payloads["Long Mixed-Case Report (2026) — Résumé.txt"],
+                extractedMap["Documents & Media/Long Mixed-Case Report (2026) — Résumé.txt"]
+            )
+        }
+    }
+
+    @Test
+    fun `audio cd ripper zips selected wav and flac tracks with m3u playlist and monotonic percentage progress`() = runBlocking {
+        val cueText = """
+            TITLE "Live Concert"
+            PERFORMER "Synth Band"
+            FILE "Live_Concert.bin" BINARY
+              TRACK 01 AUDIO
+                TITLE "Opening"
+                INDEX 01 00:00:00
+              TRACK 02 AUDIO
+                TITLE "Interlude"
+                INDEX 01 00:02:00
+              TRACK 03 AUDIO
+                TITLE "Finale"
+                INDEX 01 00:04:00
+        """.trimIndent()
+        val binFile = File(tempFolder.root, "Live_Concert.bin")
+        val pcmData = ByteArray(450 * 2352) { i -> ((i * 29) and 0xFF).toByte() }
+        binFile.writeBytes(pcmData)
+
+        val parsed = AudioCdEngine.parseCueSheet(cueText, binFile.length(), binFile.absolutePath)
+        assertEquals(3, parsed.tracks.size)
+        val selected = parsed.tracks.filter { it.trackNumber in setOf(1, 3) }
+
+        val reader = IsoImageReader()
+        reader.openLocalFile(binFile).use { src ->
+            // 1. Selected WAV tracks -> .zip
+            val wavZipOut = ByteArrayOutputStream()
+            val wavPct = mutableListOf<Int>()
+            val wavExported = AudioRipperEncoder.ripTracksToZipStream(
+                sectorSource = src,
+                tracks = selected,
+                format = AudioRipFormat.WAV,
+                albumTitle = "Live Concert",
+                includeM3uPlaylist = true,
+                output = wavZipOut
+            ) { _, _, _, done, total ->
+                wavPct.add(((done * 100L) / total.coerceAtLeast(1L)).toInt())
+            }
+            assertEquals(listOf("01 - Opening.wav", "03 - Finale.wav"), wavExported)
+            assertTrue(wavPct.zipWithNext().all { (a, b) -> a <= b })
+            assertEquals(100, wavPct.last())
+
+            val wavZipEntries = linkedMapOf<String, ByteArray>()
+            java.util.zip.ZipInputStream(wavZipOut.toByteArray().inputStream()).use { zis ->
+                var e = zis.nextEntry
+                while (e != null) {
+                    wavZipEntries[e.name] = zis.readBytes()
+                    zis.closeEntry()
+                    e = zis.nextEntry
+                }
+            }
+            assertTrue(wavZipEntries.containsKey("01 - Opening.wav"))
+            assertTrue(wavZipEntries.containsKey("03 - Finale.wav"))
+            assertTrue(wavZipEntries.containsKey("Live Concert.m3u"))
+            assertEquals("RIFF", String(wavZipEntries.getValue("01 - Opening.wav"), 0, 4))
+            val m3uBody = String(wavZipEntries.getValue("Live Concert.m3u"), Charsets.UTF_8)
+            assertTrue(m3uBody.contains("01 - Opening.wav"))
+            assertTrue(m3uBody.contains("03 - Finale.wav"))
+            assertFalse(m3uBody.contains("Interlude"))
+
+            // 2. Selected FLAC tracks -> .zip with smooth 2-pass intra-track progress
+            val flacZipOut = ByteArrayOutputStream()
+            val flacPct = mutableListOf<Int>()
+            val flacExported = AudioRipperEncoder.ripTracksToZipStream(
+                sectorSource = src,
+                tracks = selected,
+                format = AudioRipFormat.FLAC,
+                albumTitle = "Live Concert",
+                includeM3uPlaylist = true,
+                output = flacZipOut
+            ) { _, _, _, done, total ->
+                flacPct.add(((done * 100L) / total.coerceAtLeast(1L)).toInt())
+            }
+            assertEquals(listOf("01 - Opening.flac", "03 - Finale.flac"), flacExported)
+            assertTrue(flacPct.any { it in 1..49 })
+            assertTrue(flacPct.zipWithNext().all { (a, b) -> a <= b })
+            assertEquals(100, flacPct.last())
+
+            val flacZipEntries = linkedMapOf<String, ByteArray>()
+            java.util.zip.ZipInputStream(flacZipOut.toByteArray().inputStream()).use { zis ->
+                var e = zis.nextEntry
+                while (e != null) {
+                    flacZipEntries[e.name] = zis.readBytes()
+                    zis.closeEntry()
+                    e = zis.nextEntry
+                }
+            }
+            assertEquals("fLaC", String(flacZipEntries.getValue("03 - Finale.flac"), 0, 4))
+            assertTrue(flacZipEntries.containsKey("Live Concert.m3u"))
+        }
+    }
 }
 
 
