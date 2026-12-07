@@ -133,6 +133,10 @@ fun DiscForgeApp(
     val converterSourceFilename by viewModel.converterSourceFilename.collectAsStateWithLifecycle()
     val converterSourceBytes by viewModel.converterSourceBytes.collectAsStateWithLifecycle()
     val converterDetectedLayout by viewModel.converterDetectedLayout.collectAsStateWithLifecycle()
+    val converterDescriptorFilename by viewModel.converterDescriptorFilename.collectAsStateWithLifecycle()
+    val converterParsedSheet by viewModel.converterParsedSheet.collectAsStateWithLifecycle()
+    val converterOptions by viewModel.converterOptions.collectAsStateWithLifecycle()
+    val converterLastReport by viewModel.converterLastReport.collectAsStateWithLifecycle()
     val converterProgress by viewModel.converterProgress.collectAsStateWithLifecycle()
     val converterIsConverting by viewModel.converterIsConverting.collectAsStateWithLifecycle()
     val converterStatus by viewModel.converterStatus.collectAsStateWithLifecycle()
@@ -415,6 +419,12 @@ fun DiscForgeApp(
         if (uri != null) viewModel.pickConverterSourceUri(uri)
     }
 
+    val pickConverterDescriptorLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.pickConverterDescriptorUri(uri)
+    }
+
     val convertSidecarOutputLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain")
     ) { sidecarUri ->
@@ -422,8 +432,9 @@ fun DiscForgeApp(
         val fmt = pendingConvertFormat
         val primaryName = pendingConvertPrimaryName
         pendingConvertPrimaryUri = null
+        val sidecarName = sidecarUri?.let { SafDocumentHelper.resolveDisplayName(context, it) }
         if (primaryUri != null) {
-            viewModel.convertOpticalImage(fmt, primaryUri, sidecarUri, primaryName)
+            viewModel.convertOpticalImage(fmt, primaryUri, sidecarUri, primaryName, sidecarName)
         }
     }
 
@@ -435,14 +446,14 @@ fun DiscForgeApp(
             val resolvedPrimary = SafDocumentHelper.resolveDisplayName(context, primaryUri)
                 ?.takeIf { it.isNotBlank() }
                 ?: ("converted." + fmt.extension)
-            if (fmt == DiscConvertFormat.BIN_CUE || fmt == DiscConvertFormat.MDF_MDS) {
+            val sidecarExt = fmt.sidecarExtension
+            if (sidecarExt != null) {
                 pendingConvertPrimaryUri = primaryUri
                 pendingConvertPrimaryName = resolvedPrimary
-                val sidecarExt = if (fmt == DiscConvertFormat.BIN_CUE) "cue" else "mds"
                 val sidecarName = resolvedPrimary.substringBeforeLast('.') + ".$sidecarExt"
                 convertSidecarOutputLauncher.launch(sidecarName)
             } else {
-                viewModel.convertOpticalImage(fmt, primaryUri, null, resolvedPrimary)
+                viewModel.convertOpticalImage(fmt, primaryUri, null, resolvedPrimary, null)
             }
         }
     }
@@ -850,10 +861,24 @@ fun DiscForgeApp(
                             sourceFilename = converterSourceFilename,
                             sourceBytes = converterSourceBytes,
                             detectedLayout = converterDetectedLayout,
+                            descriptorFilename = converterDescriptorFilename,
+                            parsedSheet = converterParsedSheet,
+                            options = converterOptions,
+                            lastReport = converterLastReport,
                             isConverting = converterIsConverting,
                             conversionProgress = converterProgress,
                             statusMessage = converterStatus,
                             onPickSourceImage = { pickConverterSourceLauncher.launch(arrayOf("*/*")) },
+                            onPickDescriptorSheet = { pickConverterDescriptorLauncher.launch(arrayOf("*/*")) },
+                            onClearDescriptorSheet = viewModel::clearConverterDescriptor,
+                            onClearSource = viewModel::clearConverterSource,
+                            onUpdateOptions = viewModel::updateConverterOptions,
+                            onCancelConversion = viewModel::cancelConverterTask,
+                            onInspectInExplorer = {
+                                viewModel.inspectConverterSourceInExplorer {
+                                    switchPrimaryTab(AppDestination.EXPLORER)
+                                }
+                            },
                             onConvertClick = { targetFmt ->
                                 pendingConvertFormat = targetFmt
                                 val stem = (converterSourceFilename?.substringBeforeLast('.') ?: "converted")

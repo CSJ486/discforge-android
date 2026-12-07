@@ -1987,6 +1987,226 @@ class DiscEngineFormatTests {
             }
         }
     }
+
+    @Test
+    fun `clonecd ccd descriptor parsing generation and img roundtrip`() = runBlocking {
+        val sampleCcd = """
+            [CloneCD]
+            Version=3
+
+            [Disc]
+            TocEntries=5
+            Sessions=1
+            DataTracksScrambled=0
+
+            [Session 1]
+            PreGapMode=2
+            PreGapSubC=0
+
+            [TRACK 1]
+            MODE=2
+            INDEX 1=0
+
+            [TRACK 2]
+            MODE=0
+            INDEX 0=150
+            INDEX 1=300
+        """.trimIndent()
+
+        val parsed = CcdCueSheetParser.parseCcd(sampleCcd)
+        assertEquals(2, parsed.tracks.size)
+        assertEquals("MODE2_RAW", parsed.tracks[0].modeLabel)
+        assertTrue(parsed.tracks[0].isMode2)
+        assertEquals(0L, parsed.tracks[0].startLba)
+        assertEquals(300L, parsed.tracks[0].frameCount)
+        assertEquals("AUDIO", parsed.tracks[1].modeLabel)
+        assertTrue(parsed.tracks[1].isAudio)
+        assertEquals(300L, parsed.tracks[1].startLba)
+
+        val (root, _) = buildSampleTree()
+        val isoFile = File(tempFolder.root, "source_ccd.iso")
+        val writer = DiscImageWriterEngine(ContentStreamResolver(null))
+        FileOutputStream(isoFile).use { os ->
+            writer.writeImage(
+                root = root,
+                fsConfig = FileSystemConfig(preset = FileSystemPreset.ISO_9660_JOLIET),
+                capacityConfig = DiscCapacityConfig(),
+                metadata = DiscMetadata(volumeLabel = "CCD_ROUNDTRIP"),
+                bootConfig = BootConfig(),
+                outputStream = os
+            ).toList()
+        }
+
+        val reader = IsoImageReader()
+        // 1. ISO -> CloneCD .img (2448 B + subchannel) + .ccd descriptor
+        val ccdImgFile = File(tempFolder.root, "clonecd_2448.img")
+        val ccdOut = ByteArrayOutputStream()
+        reader.openLocalFile(isoFile).use { src ->
+            FileOutputStream(ccdImgFile).use { os ->
+                val outcome = DiscConverterEngine.convertImageWithReport(
+                    source = src,
+                    sourceFilename = isoFile.name,
+                    targetFormat = DiscConvertFormat.CCD_IMG,
+                    primaryOut = os,
+                    sidecarOut = ccdOut,
+                    primaryOutputFilename = ccdImgFile.name,
+                    sidecarOutputFilename = "clonecd_2448.ccd",
+                    options = DiscConversionOptions(ccdInclude2448Subchannel = true, verifyChecksums = true),
+                    cacheDir = tempFolder.root
+                )
+                assertEquals(2448, outcome.report.outputSectorSize)
+                assertNotNull(outcome.report.sha1Hex)
+                assertNotNull(outcome.report.crc32Hex)
+            }
+        }
+        assertEquals(0L, ccdImgFile.length() % 2448L)
+        val ccdText = ccdOut.toString(Charsets.UTF_8.name())
+        assertTrue(ccdText.contains("[CloneCD]"))
+        assertTrue(ccdText.contains("[TRACK 1]"))
+        assertTrue(ccdText.contains("MODE=1"))
+
+        val reParsedCcd = CcdCueSheetParser.parseCcd(ccdText)
+        // 2. Detect CloneCD .ccd descriptor-only input
+        val ccdDescFile = File(tempFolder.root, "clonecd_2448.ccd").apply { writeText(ccdText) }
+        reader.openLocalFile(ccdDescFile).use { descSrc ->
+            val descLayout = DiscConverterEngine.detectInputLayout(descSrc, ccdDescFile.name, reParsedCcd)
+            assertTrue(descLayout.isDescriptorOnly)
+        }
+
+        // 3. Pair CloneCD 2448 .img + .ccd -> roundtrip back to .iso and verify byte-exact equality
+        val roundtripIso = File(tempFolder.root, "from_ccd.iso")
+        reader.openLocalFile(ccdImgFile).use { src ->
+            val detected = DiscConverterEngine.detectInputLayout(src, ccdImgFile.name, reParsedCcd)
+            assertEquals(2448, detected.physicalSectorSize)
+            assertEquals(96, detected.subchannelBytes)
+            FileOutputStream(roundtripIso).use { os ->
+                DiscConverterEngine.convertImage(
+                    source = src,
+                    sourceFilename = ccdImgFile.name,
+                    targetFormat = DiscConvertFormat.ISO,
+                    primaryOut = os,
+                    sidecarOut = null,
+                    primaryOutputFilename = roundtripIso.name
+                )
+            }
+        }
+        assertArrayEquals(isoFile.readBytes(), roundtripIso.readBytes())
+    }
+
+    @Test
+    fun `chd v4 zlib and v5 uncompressed encode inspect and roundtrip cleanly`() = runBlocking {
+        val (root, _) = buildSampleTree()
+        val isoFile = File(tempFolder.root, "source_chd.iso")
+        val writer = DiscImageWriterEngine(ContentStreamResolver(null))
+        FileOutputStream(isoFile).use { os ->
+            writer.writeImage(
+                root = root,
+                fsConfig = FileSystemConfig(preset = FileSystemPreset.ISO_9660_JOLIET),
+                capacityConfig = DiscCapacityConfig(),
+                metadata = DiscMetadata(volumeLabel = "CHD_TEST"),
+                bootConfig = BootConfig(),
+                outputStream = os
+            ).toList()
+        }
+
+        val reader = IsoImageReader()
+
+        // 1. ISO -> CHD v4 (Zlib compressed)
+        val chdV4File = File(tempFolder.root, "disc_v4.chd")
+        reader.openLocalFile(isoFile).use { src ->
+            FileOutputStream(chdV4File).use { os ->
+                val outcome = DiscConverterEngine.convertImageWithReport(
+                    source = src,
+                    sourceFilename = isoFile.name,
+                    targetFormat = DiscConvertFormat.CHD,
+                    primaryOut = os,
+                    sidecarOut = null,
+                    primaryOutputFilename = chdV4File.name,
+                    options = DiscConversionOptions(
+                        chdOutputMode = ChdOutputMode.V4_ZLIB,
+                        chdZlibLevel = 6,
+                        verifyChecksums = true
+                    ),
+                    cacheDir = tempFolder.root
+                )
+                assertTrue(outcome.report.outputBytes < isoFile.length())
+                assertNotNull(outcome.report.sha1Hex)
+            }
+        }
+
+        // Inspect CHD v4 header + CHT2 metadata & convert CHD v4 -> ISO and CCD/IMG
+        val fromChdV4Iso = File(tempFolder.root, "from_chd_v4.iso")
+        val fromChdV4Img = File(tempFolder.root, "from_chd_v4.img")
+        val fromChdV4Ccd = ByteArrayOutputStream()
+        reader.openLocalFile(chdV4File).use { chdSrc ->
+            val detected = DiscConverterEngine.detectInputLayout(chdSrc, chdV4File.name)
+            assertTrue(detected.isChd)
+            assertEquals(4, detected.chdInfo?.version)
+            assertEquals(true, detected.chdInfo?.isReadableCodec)
+            assertEquals(1, detected.chdInfo?.tracks?.size)
+            assertEquals("MODE1_RAW", detected.chdInfo?.tracks?.first()?.modeLabel)
+
+            FileOutputStream(fromChdV4Iso).use { os ->
+                DiscConverterEngine.convertImage(
+                    source = chdSrc,
+                    sourceFilename = chdV4File.name,
+                    targetFormat = DiscConvertFormat.ISO,
+                    primaryOut = os,
+                    sidecarOut = null,
+                    primaryOutputFilename = fromChdV4Iso.name
+                )
+            }
+            FileOutputStream(fromChdV4Img).use { os ->
+                DiscConverterEngine.convertImage(
+                    source = chdSrc,
+                    sourceFilename = chdV4File.name,
+                    targetFormat = DiscConvertFormat.CCD_IMG,
+                    primaryOut = os,
+                    sidecarOut = fromChdV4Ccd,
+                    primaryOutputFilename = fromChdV4Img.name
+                )
+            }
+        }
+        assertArrayEquals(isoFile.readBytes(), fromChdV4Iso.readBytes())
+        assertEquals(0L, fromChdV4Img.length() % 2352L)
+        assertTrue(fromChdV4Ccd.toString().contains("[CloneCD]"))
+
+        // 2. ISO -> CHD v5 (Uncompressed 4B map) -> ISO roundtrip
+        val chdV5File = File(tempFolder.root, "disc_v5.chd")
+        reader.openLocalFile(isoFile).use { src ->
+            FileOutputStream(chdV5File).use { os ->
+                DiscConverterEngine.convertImageWithReport(
+                    source = src,
+                    sourceFilename = isoFile.name,
+                    targetFormat = DiscConvertFormat.CHD,
+                    primaryOut = os,
+                    sidecarOut = null,
+                    primaryOutputFilename = chdV5File.name,
+                    options = DiscConversionOptions(chdOutputMode = ChdOutputMode.V5_UNCOMPRESSED),
+                    cacheDir = tempFolder.root
+                )
+            }
+        }
+
+        val fromChdV5Iso = File(tempFolder.root, "from_chd_v5.iso")
+        reader.openLocalFile(chdV5File).use { chdSrc ->
+            val detected = DiscConverterEngine.detectInputLayout(chdSrc, chdV5File.name)
+            assertTrue(detected.isChd)
+            assertEquals(5, detected.chdInfo?.version)
+            assertEquals(true, detected.chdInfo?.isReadableCodec)
+            FileOutputStream(fromChdV5Iso).use { os ->
+                DiscConverterEngine.convertImage(
+                    source = chdSrc,
+                    sourceFilename = chdV5File.name,
+                    targetFormat = DiscConvertFormat.ISO,
+                    primaryOut = os,
+                    sidecarOut = null,
+                    primaryOutputFilename = fromChdV5Iso.name
+                )
+            }
+        }
+        assertArrayEquals(isoFile.readBytes(), fromChdV5Iso.readBytes())
+    }
 }
 
 

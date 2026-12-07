@@ -536,12 +536,94 @@ enum class FloppyPreset(
     val totalBytes: Long get() = totalSectors.toLong() * 512L
 }
 
-enum class DiscConvertFormat(val extension: String, val label: String, val description: String) {
+enum class DiscConvertFormat(
+    val extension: String,
+    val label: String,
+    val description: String,
+    val sidecarExtension: String? = null
+) {
     ISO("iso", "ISO (.iso)", "Standard 2048 B/sector optical disc image"),
-    BIN_CUE("bin", "BIN / CUE (.bin + .cue)", "Raw 2352 B/sector image with CUE track sheet"),
-    MDF_MDS("mdf", "MDF / MDS (.mdf + .mds)", "Alcohol 120% raw 2352 B image + Media Descriptor sidecar"),
+    BIN_CUE("bin", "BIN / CUE (.bin + .cue)", "Raw 2352 B/sector image with CUE track sheet", "cue"),
+    CCD_IMG("img", "CCD / IMG (.img + .ccd)", "CloneCD raw optical image + .ccd TOC & track descriptor", "ccd"),
+    CHD("chd", "MAME CHD (.chd)", "Compressed Hunks of Data optical archive with track metadata"),
+    MDF_MDS("mdf", "MDF / MDS (.mdf + .mds)", "Alcohol 120% raw 2352 B image + Media Descriptor sidecar", "mds"),
     IMG_RAW("img", "Raw Optical IMG (.img)", "Unpacked 2048 B/sector raw optical image")
 }
+
+enum class ChdOutputMode(val label: String, val shortLabel: String) {
+    V4_ZLIB("CHD v4 (Zlib Compressed)", "v4 Zlib"),
+    V5_UNCOMPRESSED("CHD v5 (Uncompressed 4B Map)", "v5 Uncompressed")
+}
+
+enum class ConverterSectorOverride(val label: String) {
+    AUTO("Auto (Detect from Source)"),
+    MODE_1("Force Mode 1 (2048 B Data)"),
+    MODE_2_XA("Force Mode 2 / XA (CD-ROM XA)")
+}
+
+data class DiscTrackDescriptor(
+    val trackNumber: Int,
+    val modeLabel: String, // "MODE1", "MODE1_RAW", "MODE2_RAW", "AUDIO"
+    val sectorSize: Int = 2352,
+    val startLba: Long = 0L,
+    val frameCount: Long = 0L,
+    val pregapFrames: Long = 0L,
+    val controlFlags: Int = 0x14,
+    val isAudio: Boolean = false,
+    val isMode2: Boolean = false
+)
+
+data class ParsedCueOrCcdSheet(
+    val formatLabel: String, // "CloneCD (.ccd)" or "CUE Sheet (.cue)"
+    val version: String = "3",
+    val sessions: Int = 1,
+    val tocEntries: Int = 0,
+    val dataTracksScrambled: Boolean = false,
+    val referencedImageFilename: String? = null,
+    val tracks: List<DiscTrackDescriptor> = emptyList(),
+    val rawText: String = ""
+)
+
+data class ChdImageHeaderInfo(
+    val version: Int,
+    val compressionLabel: String,
+    val isReadableCodec: Boolean,
+    val logicalBytes: Long,
+    val hunkBytes: Int,
+    val unitBytes: Int,
+    val totalHunks: Int,
+    val totalFrames: Long,
+    val rawSha1Hex: String,
+    val sha1Hex: String,
+    val tracks: List<DiscTrackDescriptor> = emptyList(),
+    val metadataTags: List<String> = emptyList(),
+    val unsupportedCodecReason: String? = null
+)
+
+data class DiscConversionOptions(
+    val sectorOverride: ConverterSectorOverride = ConverterSectorOverride.AUTO,
+    val chdOutputMode: ChdOutputMode = ChdOutputMode.V4_ZLIB,
+    val chdZlibLevel: Int = 6,
+    val ccdInclude2448Subchannel: Boolean = false,
+    val verifyChecksums: Boolean = true
+)
+
+data class DiscConversionReport(
+    val sourceFilename: String,
+    val targetFormat: DiscConvertFormat,
+    val primaryOutputFilename: String,
+    val sidecarOutputFilename: String?,
+    val inputBytes: Long,
+    val outputBytes: Long,
+    val sidecarBytes: Long,
+    val sectorCount: Long,
+    val outputSectorSize: Int,
+    val sha1Hex: String?,
+    val crc32Hex: String?,
+    val elapsedMs: Long,
+    val generatedSidecarPreview: String? = null,
+    val compressionSavedPercent: Double? = null
+)
 
 enum class FileConflictAction {
     OVERWRITE,

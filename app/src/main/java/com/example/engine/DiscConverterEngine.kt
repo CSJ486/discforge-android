@@ -4,30 +4,143 @@ import com.example.engine.BinaryPrimitives.SECTOR_SIZE
 import com.example.engine.BinaryPrimitives.intToBcd
 import com.example.engine.BinaryPrimitives.putU16LE
 import com.example.engine.BinaryPrimitives.putU32LE
+import com.example.model.ChdImageHeaderInfo
+import com.example.model.ConverterSectorOverride
+import com.example.model.DiscConversionOptions
+import com.example.model.DiscConversionReport
 import com.example.model.DiscConvertFormat
+import com.example.model.DiscTrackDescriptor
+import com.example.model.ParsedCueOrCcdSheet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FilterOutputStream
 import java.io.OutputStream
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.util.Locale
+import java.util.zip.CRC32
 
 data class DetectedOpticalImageLayout(
     val detectedFormatLabel: String,
     val physicalSectorSize: Int,
     val userDataOffset: Int,
     val isMode2: Boolean,
-    val sectorCount: Long
+    val sectorCount: Long,
+    val isChd: Boolean = false,
+    val isDescriptorOnly: Boolean = false,
+    val chdInfo: ChdImageHeaderInfo? = null,
+    val tracks: List<DiscTrackDescriptor> = emptyList(),
+    val subchannelBytes: Int = 0
 )
+
+data class DiscConversionOutcome(
+    val detectedLayout: DetectedOpticalImageLayout,
+    val report: DiscConversionReport
+)
+
+private class DigestCountingOutputStream(
+    out: OutputStream,
+    private val computeHashes: Boolean
+) : FilterOutputStream(out) {
+    var bytesWritten: Long = 0L
+        private set
+    private val sha1 = if (computeHashes) MessageDigest.getInstance("SHA-1") else null
+    private val crc32 = if (computeHashes) CRC32() else null
+
+    override fun write(b: Int) {
+        out.write(b)
+        bytesWritten++
+        if (computeHashes) {
+            val byteVal = byteArrayOf(b.toByte())
+            sha1?.update(byteVal, 0, 1)
+            crc32?.update(b)
+        }
+    }
+
+    override fun write(b: ByteArray, off: Int, len: Int) {
+        out.write(b, off, len)
+        bytesWritten += len.toLong()
+        if (computeHashes && len > 0) {
+            sha1?.update(b, off, len)
+            crc32?.update(b, off, len)
+        }
+    }
+
+    fun sha1HexOrNull(): String? = sha1?.digest()?.joinToString("") { "%02x".format(Locale.US, it.toInt() and 0xFF) }
+    fun crc32HexOrNull(): String? = crc32?.let { "%08X".format(Locale.US, it.value) }
+}
 
 object DiscConverterEngine {
 
     fun detectInputLayout(
         source: RandomAccessSectorSource,
-        filename: String
+        filename: String,
+        attachedSheet: ParsedCueOrCcdSheet? = null
     ): DetectedOpticalImageLayout {
         val totalBytes = source.totalRawBytes
-        val ext = filename.substringAfterLast('.', "").lowercase()
+        val ext = filename.substringAfterLast('.', "").lowercase(Locale.US)
+
+        if (ext in listOf("ccd", "cue", "mds") && totalBytes in 1L..(1024L * 1024L)) {
+            return DetectedOpticalImageLayout(
+                detectedFormatLabel = when (ext) {
+                    "ccd" -> "CloneCD Descriptor (.ccd)"
+                    "cue" -> "CUE Sheet Descriptor (.cue)"
+                    else -> "Media Descriptor (.mds)"
+                },
+                physicalSectorSize = 2352,
+                userDataOffset = 16,
+                isMode2 = false,
+                sectorCount = 0L,
+                isDescriptorOnly = true,
+                tracks = attachedSheet?.tracks ?: emptyList()
+            )
+        }
+
+        if (totalBytes >= 108L) {
+            val magicProbe = ByteArray(16)
+            source.readRawBytesAt(0L, magicProbe, 0, 16)
+            if (ChdCodecEngine.isChdHeader(magicProbe)) {
+                val chdInfo = ChdCodecEngine.inspectChd(source)
+                if (chdInfo != null) {
+                    val isRaw = chdInfo.unitBytes >= 2352
+                    val firstTrackMode2 = chdInfo.tracks.any { it.isMode2 }
+                    var probedOffset = if (isRaw) (if (firstTrackMode2) 24 else 16) else 0
+                    var probedMode2 = firstTrackMode2
+                    if (chdInfo.isReadableCodec && isRaw && chdInfo.totalFrames > 0L) {
+                        runCatching {
+                            ChdCodecEngine.openChdAsSectorSource(source).use { chdSrc ->
+                                val frameProbe = ByteArray(24)
+                                chdSrc.readRawBytesAt(0L, frameProbe, 0, 24)
+                                val hasSync = frameProbe[0] == 0x00.toByte() &&
+                                    (1..10).all { frameProbe[it] == 0xFF.toByte() } &&
+                                    frameProbe[11] == 0x00.toByte()
+                                if (hasSync) {
+                                    probedMode2 = frameProbe[15] == 0x02.toByte()
+                                    probedOffset = if (probedMode2) 24 else 16
+                                } else if (chdInfo.tracks.firstOrNull()?.isAudio == true) {
+                                    probedOffset = 0
+                                }
+                            }
+                        }
+                    }
+                    return DetectedOpticalImageLayout(
+                        detectedFormatLabel = "MAME CHD v${chdInfo.version} (${chdInfo.compressionLabel})",
+                        physicalSectorSize = if (isRaw) 2352 else SECTOR_SIZE,
+                        userDataOffset = probedOffset,
+                        isMode2 = probedMode2,
+                        sectorCount = chdInfo.totalFrames,
+                        isChd = true,
+                        chdInfo = chdInfo,
+                        tracks = chdInfo.tracks,
+                        subchannelBytes = if (chdInfo.unitBytes == 2448) 96 else 0
+                    )
+                }
+            }
+        }
+
         if (totalBytes < 2048L) {
             return DetectedOpticalImageLayout("Raw Small File (<2KB)", 2048, 0, false, 0L)
         }
@@ -38,40 +151,60 @@ object DiscConverterEngine {
             (1..10).all { probe[it] == 0xFF.toByte() } &&
             probe[11] == 0x00.toByte()
 
+        val sheetTracks = attachedSheet?.tracks.orEmpty()
+        val sheetMode2 = sheetTracks.firstOrNull()?.isMode2 ?: false
+
         if (hasSyncHeader) {
-            val isMode2 = probe[15] == 0x02.toByte()
-            val userOff = if (isMode2) 24 else 16
+            val isMode2 = probe[15] == 0x02.toByte() || sheetMode2
+            val userOff = if (probe[15] == 0x02.toByte()) 24 else 16
             if (totalBytes % 2448L == 0L && (totalBytes % 2352L != 0L || ext == "ccd" || ext == "img")) {
                 return DetectedOpticalImageLayout(
-                    detectedFormatLabel = if (isMode2) "RAW 2448 Mode 2 + Subchannel" else "RAW 2448 Mode 1 + Subchannel",
+                    detectedFormatLabel = if (isMode2) "CloneCD RAW 2448 Mode 2 + Subchannel" else "CloneCD RAW 2448 Mode 1 + Subchannel",
                     physicalSectorSize = 2448,
                     userDataOffset = userOff,
                     isMode2 = isMode2,
-                    sectorCount = totalBytes / 2448L
+                    sectorCount = totalBytes / 2448L,
+                    tracks = sheetTracks,
+                    subchannelBytes = 96
                 )
             }
-            if (totalBytes % 2352L == 0L || ext in listOf("bin", "mdf")) {
+            if (totalBytes % 2352L == 0L || ext in listOf("bin", "mdf", "img")) {
+                val label = when (ext) {
+                    "mdf" -> if (isMode2) "MDF Mode 2 (2352 B/sector)" else "MDF Mode 1 (2352 B/sector)"
+                    "img" -> if (isMode2) "CloneCD .IMG Mode 2 (2352 B/sector)" else "CloneCD .IMG Mode 1 (2352 B/sector)"
+                    else -> if (isMode2) "BIN Mode 2/XA (2352 B/sector)" else "BIN Mode 1 (2352 B/sector)"
+                }
                 return DetectedOpticalImageLayout(
-                    detectedFormatLabel = if (ext == "mdf") {
-                        if (isMode2) "MDF Mode 2 (2352 B/sector)" else "MDF Mode 1 (2352 B/sector)"
-                    } else {
-                        if (isMode2) "BIN Mode 2/XA (2352 B/sector)" else "BIN Mode 1 (2352 B/sector)"
-                    },
+                    detectedFormatLabel = label,
                     physicalSectorSize = 2352,
                     userDataOffset = userOff,
                     isMode2 = isMode2,
-                    sectorCount = totalBytes / 2352L
+                    sectorCount = totalBytes / 2352L,
+                    tracks = sheetTracks
                 )
             }
         }
 
-        if (ext == "bin" && totalBytes % 2352L == 0L) {
+        if ((ext == "bin" || ext == "img") && totalBytes % 2352L == 0L && (attachedSheet != null || ext == "bin")) {
+            val tracks = sheetTracks.ifEmpty {
+                listOf(
+                    DiscTrackDescriptor(
+                        trackNumber = 1,
+                        modeLabel = "AUDIO",
+                        sectorSize = 2352,
+                        startLba = 0L,
+                        frameCount = totalBytes / 2352L,
+                        isAudio = true
+                    )
+                )
+            }
             return DetectedOpticalImageLayout(
-                detectedFormatLabel = "CD-DA Audio / Raw 2352 BIN",
+                detectedFormatLabel = if (ext == "img") "CloneCD Raw 2352 .IMG (Audio/Data)" else "CD-DA Audio / Raw 2352 BIN",
                 physicalSectorSize = 2352,
                 userDataOffset = 0,
-                isMode2 = false,
-                sectorCount = totalBytes / 2352L
+                isMode2 = sheetMode2,
+                sectorCount = totalBytes / 2352L,
+                tracks = tracks
             )
         }
 
@@ -84,8 +217,9 @@ object DiscConverterEngine {
             },
             physicalSectorSize = SECTOR_SIZE,
             userDataOffset = 0,
-            isMode2 = false,
-            sectorCount = sectors
+            isMode2 = sheetMode2,
+            sectorCount = sectors,
+            tracks = sheetTracks
         )
     }
 
@@ -97,75 +231,228 @@ object DiscConverterEngine {
         sidecarOut: OutputStream?,
         primaryOutputFilename: String,
         onProgress: ((Long, Long) -> Unit)? = null
-    ): DetectedOpticalImageLayout = withContext(Dispatchers.IO) {
-        val layout = detectInputLayout(source, sourceFilename)
-        val totalSectors = layout.sectorCount.coerceAtLeast(1L)
-        val srcBuf = ByteArray(layout.physicalSectorSize)
-        val user2048 = ByteArray(SECTOR_SIZE)
+    ): DetectedOpticalImageLayout {
+        return convertImageWithReport(
+            source = source,
+            sourceFilename = sourceFilename,
+            targetFormat = targetFormat,
+            primaryOut = primaryOut,
+            sidecarOut = sidecarOut,
+            primaryOutputFilename = primaryOutputFilename,
+            onProgress = onProgress
+        ).detectedLayout
+    }
 
-        for (lba in 0L until totalSectors) {
-            currentCoroutineContext().ensureActive()
-            srcBuf.fill(0)
-            val filePos = lba * layout.physicalSectorSize.toLong()
-            val n = source.readRawBytesAt(filePos, srcBuf, 0, layout.physicalSectorSize)
-            if (n <= 0) break
+    suspend fun convertImageWithReport(
+        source: RandomAccessSectorSource,
+        sourceFilename: String,
+        targetFormat: DiscConvertFormat,
+        primaryOut: OutputStream,
+        sidecarOut: OutputStream?,
+        primaryOutputFilename: String,
+        sidecarOutputFilename: String? = null,
+        attachedSheet: ParsedCueOrCcdSheet? = null,
+        options: DiscConversionOptions = DiscConversionOptions(),
+        cacheDir: File? = null,
+        onProgress: ((Long, Long) -> Unit)? = null
+    ): DiscConversionOutcome = withContext(Dispatchers.IO) {
+        val startMs = System.currentTimeMillis()
+        val layout = detectInputLayout(source, sourceFilename, attachedSheet)
+        if (layout.isDescriptorOnly) {
+            throw IllegalStateException("'$sourceFilename' is a descriptor sheet. Select its paired .img / .bin optical data file first.")
+        }
 
-            when (targetFormat) {
-                DiscConvertFormat.ISO, DiscConvertFormat.IMG_RAW -> {
-                    val copyLen = minOf(SECTOR_SIZE, maxOf(0, n - layout.userDataOffset))
-                    user2048.fill(0)
-                    if (copyLen > 0) {
-                        System.arraycopy(srcBuf, layout.userDataOffset, user2048, 0, copyLen)
-                    }
-                    primaryOut.write(user2048)
-                }
-                DiscConvertFormat.BIN_CUE, DiscConvertFormat.MDF_MDS -> {
-                    if (layout.physicalSectorSize == 2352 && layout.userDataOffset > 0 && n == 2352) {
-                        // Already a complete Mode 1 / Mode 2 2352-byte sector frame
-                        primaryOut.write(srcBuf, 0, 2352)
-                    } else {
+        val effectiveSource: RandomAccessSectorSource = if (layout.isChd) {
+            ChdCodecEngine.openChdAsSectorSource(source)
+        } else {
+            source
+        }
+
+        try {
+            val effectiveSectorSize = if (layout.isChd) {
+                (effectiveSource as ChdCodecEngine.ChdSectorSource).exportedSectorSize
+            } else {
+                layout.physicalSectorSize
+            }
+            val effectiveIsMode2 = when (options.sectorOverride) {
+                ConverterSectorOverride.AUTO -> layout.isMode2
+                ConverterSectorOverride.MODE_1 -> false
+                ConverterSectorOverride.MODE_2_XA -> true
+            }
+            val totalSectors = layout.sectorCount.coerceAtLeast(1L)
+            val resolvedTracks = layout.tracks.ifEmpty {
+                listOf(
+                    DiscTrackDescriptor(
+                        trackNumber = 1,
+                        modeLabel = if (effectiveIsMode2) "MODE2_RAW" else "MODE1_RAW",
+                        sectorSize = 2352,
+                        startLba = 0L,
+                        frameCount = totalSectors,
+                        isAudio = false,
+                        isMode2 = effectiveIsMode2
+                    )
+                )
+            }
+
+            if (targetFormat == DiscConvertFormat.CHD) {
+                val chdResult = ChdCodecEngine.writeChd(
+                    source = effectiveSource,
+                    inputLogicalSectorSize = effectiveSectorSize,
+                    inputUserDataOffset = layout.userDataOffset,
+                    inputIsMode2 = effectiveIsMode2,
+                    totalSectors = totalSectors,
+                    tracks = resolvedTracks,
+                    options = options,
+                    primaryOut = primaryOut,
+                    cacheDir = cacheDir,
+                    onProgress = onProgress
+                )
+                val savedPct = if (source.totalRawBytes > 0L) {
+                    ((1.0 - (chdResult.chdFileBytes.toDouble() / source.totalRawBytes.toDouble())) * 100.0)
+                } else null
+                val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                return@withContext DiscConversionOutcome(
+                    detectedLayout = layout,
+                    report = DiscConversionReport(
+                        sourceFilename = sourceFilename,
+                        targetFormat = targetFormat,
+                        primaryOutputFilename = primaryOutputFilename,
+                        sidecarOutputFilename = null,
+                        inputBytes = source.totalRawBytes,
+                        outputBytes = chdResult.chdFileBytes,
+                        sidecarBytes = 0L,
+                        sectorCount = totalSectors,
+                        outputSectorSize = chdResult.headerInfo.unitBytes,
+                        sha1Hex = if (options.verifyChecksums) chdResult.sha1Hex else null,
+                        crc32Hex = if (options.verifyChecksums) chdResult.crc32Hex else null,
+                        elapsedMs = elapsed,
+                        compressionSavedPercent = savedPct
+                    )
+                )
+            }
+
+            val countingOut = DigestCountingOutputStream(primaryOut, options.verifyChecksums)
+            val srcBuf = ByteArray(effectiveSectorSize)
+            val user2048 = ByteArray(SECTOR_SIZE)
+            val subcodeBuf = ByteArray(96)
+
+            for (lba in 0L until totalSectors) {
+                currentCoroutineContext().ensureActive()
+                srcBuf.fill(0)
+                val filePos = lba * effectiveSectorSize.toLong()
+                val n = effectiveSource.readRawBytesAt(filePos, srcBuf, 0, effectiveSectorSize)
+                if (n <= 0) break
+
+                when (targetFormat) {
+                    DiscConvertFormat.ISO, DiscConvertFormat.IMG_RAW -> {
                         val copyLen = minOf(SECTOR_SIZE, maxOf(0, n - layout.userDataOffset))
                         user2048.fill(0)
                         if (copyLen > 0) {
                             System.arraycopy(srcBuf, layout.userDataOffset, user2048, 0, copyLen)
                         }
-                        val raw2352 = wrapDataSector2352(user2048, lba, layout.isMode2)
-                        primaryOut.write(raw2352)
+                        countingOut.write(user2048)
                     }
+                    DiscConvertFormat.BIN_CUE, DiscConvertFormat.MDF_MDS, DiscConvertFormat.CCD_IMG -> {
+                        val forceRebuild = options.sectorOverride != ConverterSectorOverride.AUTO &&
+                            options.sectorOverride != (if (layout.isMode2) ConverterSectorOverride.MODE_2_XA else ConverterSectorOverride.MODE_1)
+                        val trackForLba = resolvedTracks.lastOrNull { lba >= it.startLba }
+                        val frame2352 = if (!forceRebuild && effectiveSectorSize >= 2352 && (layout.userDataOffset > 0 || trackForLba?.isAudio == true) && n >= 2352) {
+                            srcBuf.copyOf(2352)
+                        } else {
+                            val copyLen = minOf(SECTOR_SIZE, maxOf(0, n - layout.userDataOffset))
+                            user2048.fill(0)
+                            if (copyLen > 0) {
+                                System.arraycopy(srcBuf, layout.userDataOffset, user2048, 0, copyLen)
+                            }
+                            wrapDataSector2352(user2048, lba, effectiveIsMode2)
+                        }
+                        countingOut.write(frame2352)
+
+                        if (targetFormat == DiscConvertFormat.CCD_IMG && options.ccdInclude2448Subchannel) {
+                            if (effectiveSectorSize == 2448 && n >= 2448) {
+                                countingOut.write(srcBuf, 2352, 96)
+                            } else {
+                                subcodeBuf.fill(0)
+                                countingOut.write(subcodeBuf, 0, 96)
+                            }
+                        }
+                    }
+                    DiscConvertFormat.CHD -> Unit
+                }
+
+                if (lba % 128L == 0L || lba == totalSectors - 1L) {
+                    onProgress?.invoke(lba + 1L, totalSectors)
                 }
             }
+            countingOut.flush()
 
-            if (lba % 128L == 0L || lba == totalSectors - 1L) {
-                onProgress?.invoke(lba + 1L, totalSectors)
+            var sidecarBytesLen = 0L
+            var sidecarPreviewText: String? = null
+            val sidecarText = when (targetFormat) {
+                DiscConvertFormat.BIN_CUE -> CcdCueSheetParser.buildCueSheet(
+                    primaryFilename = primaryOutputFilename,
+                    tracks = resolvedTracks,
+                    defaultIsMode2 = effectiveIsMode2
+                )
+                DiscConvertFormat.CCD_IMG -> CcdCueSheetParser.buildCcdDescriptor(
+                    tracks = resolvedTracks,
+                    totalSectors = totalSectors,
+                    defaultIsMode2 = effectiveIsMode2
+                )
+                else -> null
+            }
+
+            if (sidecarText != null) {
+                sidecarPreviewText = sidecarText
+                val bytes = sidecarText.toByteArray(StandardCharsets.UTF_8)
+                sidecarBytesLen = bytes.size.toLong()
+                sidecarOut?.apply {
+                    write(bytes)
+                    flush()
+                }
+            } else if (targetFormat == DiscConvertFormat.MDF_MDS) {
+                val mdsBytes = buildAlcoholMdsDescriptor(
+                    totalSectors = totalSectors,
+                    isMode2 = effectiveIsMode2
+                )
+                sidecarBytesLen = mdsBytes.size.toLong()
+                sidecarOut?.apply {
+                    write(mdsBytes)
+                    flush()
+                }
+                sidecarPreviewText = "Alcohol 120% v1.4 MDS binary descriptor (${mdsBytes.size} bytes, ${if (effectiveIsMode2) "Mode 2" else "Mode 1"}, $totalSectors sectors)"
+            }
+
+            val outSectorBytes = when (targetFormat) {
+                DiscConvertFormat.BIN_CUE, DiscConvertFormat.MDF_MDS -> 2352
+                DiscConvertFormat.CCD_IMG -> if (options.ccdInclude2448Subchannel) 2448 else 2352
+                DiscConvertFormat.ISO, DiscConvertFormat.IMG_RAW -> 2048
+                DiscConvertFormat.CHD -> 2448
+            }
+            val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+            DiscConversionOutcome(
+                detectedLayout = layout,
+                report = DiscConversionReport(
+                    sourceFilename = sourceFilename,
+                    targetFormat = targetFormat,
+                    primaryOutputFilename = primaryOutputFilename,
+                    sidecarOutputFilename = sidecarOutputFilename,
+                    inputBytes = source.totalRawBytes,
+                    outputBytes = countingOut.bytesWritten,
+                    sidecarBytes = sidecarBytesLen,
+                    sectorCount = totalSectors,
+                    outputSectorSize = outSectorBytes,
+                    sha1Hex = countingOut.sha1HexOrNull(),
+                    crc32Hex = countingOut.crc32HexOrNull(),
+                    elapsedMs = elapsed,
+                    generatedSidecarPreview = sidecarPreviewText
+                )
+            )
+        } finally {
+            if (layout.isChd && effectiveSource !== source) {
+                runCatching { effectiveSource.close() }
             }
         }
-        primaryOut.flush()
-
-        if (sidecarOut != null) {
-            when (targetFormat) {
-                DiscConvertFormat.BIN_CUE -> {
-                    val modeStr = if (layout.isMode2) "MODE2/2352" else "MODE1/2352"
-                    val cue = buildString {
-                        appendLine("FILE \"$primaryOutputFilename\" BINARY")
-                        appendLine("  TRACK 01 $modeStr")
-                        appendLine("    INDEX 01 00:00:00")
-                    }
-                    sidecarOut.write(cue.toByteArray(StandardCharsets.UTF_8))
-                    sidecarOut.flush()
-                }
-                DiscConvertFormat.MDF_MDS -> {
-                    val mdsBytes = buildAlcoholMdsDescriptor(
-                        totalSectors = totalSectors,
-                        isMode2 = layout.isMode2
-                    )
-                    sidecarOut.write(mdsBytes)
-                    sidecarOut.flush()
-                }
-                else -> {}
-            }
-        }
-
-        layout
     }
 
     private fun wrapDataSector2352(data2048: ByteArray, lba: Long, isMode2: Boolean): ByteArray {
@@ -221,45 +508,40 @@ object DiscConverterEngine {
         val totalLen = footerOffset + footerSize
 
         val mds = ByteArray(totalLen)
-        // Signature "MEDIA DESCRIPTOR" (16 bytes) + Version 1.4
         System.arraycopy("MEDIA DESCRIPTOR".toByteArray(StandardCharsets.US_ASCII), 0, mds, 0, 16)
-        mds[16] = 0x01 // Major v1
-        mds[17] = 0x04 // Minor v4
-        putU16LE(mds, 18, 0x0000) // Medium type: CD-ROM / Optical
-        putU16LE(mds, 20, 1) // Number of sessions
-        putU32LE(mds, 80, sessionOffset.toLong()) // Offset to first session block
+        mds[16] = 0x01
+        mds[17] = 0x04
+        putU16LE(mds, 18, 0x0000)
+        putU16LE(mds, 20, 1)
+        putU32LE(mds, 80, sessionOffset.toLong())
 
-        // Session Block (24 bytes)
         val leadOutStart = totalSectors
-        putU32LE(mds, sessionOffset + 0, -150L and 0xFFFFFFFFL) // Session start MSF sector
-        putU32LE(mds, sessionOffset + 4, leadOutStart) // Session end sector
-        putU16LE(mds, sessionOffset + 8, 1) // Session #1
-        mds[sessionOffset + 10] = 1 // All blocks count
-        mds[sessionOffset + 11] = 0 // Non-data blocks count
-        putU16LE(mds, sessionOffset + 12, 1) // First track #
-        putU16LE(mds, sessionOffset + 14, 1) // Last track #
-        putU32LE(mds, sessionOffset + 16, trackOffset.toLong()) // Offset to track blocks
+        putU32LE(mds, sessionOffset + 0, -150L and 0xFFFFFFFFL)
+        putU32LE(mds, sessionOffset + 4, leadOutStart)
+        putU16LE(mds, sessionOffset + 8, 1)
+        mds[sessionOffset + 10] = 1
+        mds[sessionOffset + 11] = 0
+        putU16LE(mds, sessionOffset + 12, 1)
+        putU16LE(mds, sessionOffset + 14, 1)
+        putU32LE(mds, sessionOffset + 16, trackOffset.toLong())
 
-        // Track Block #1 (80 bytes)
-        mds[trackOffset + 0] = if (isMode2) 0xEC.toByte() else 0xA9.toByte() // Mode 2 or Mode 1
-        mds[trackOffset + 1] = 0x00 // Subchannel: none
-        mds[trackOffset + 2] = 0x14 // Adr/Control (Data track)
-        mds[trackOffset + 4] = 0x01 // Point (Track 1)
-        mds[trackOffset + 9] = 0x00 // Min
-        mds[trackOffset + 10] = 0x02 // Sec (00:02:00 start)
-        mds[trackOffset + 11] = 0x00 // Frame
+        mds[trackOffset + 0] = if (isMode2) 0xEC.toByte() else 0xA9.toByte()
+        mds[trackOffset + 1] = 0x00
+        mds[trackOffset + 2] = 0x14
+        mds[trackOffset + 4] = 0x01
+        mds[trackOffset + 9] = 0x00
+        mds[trackOffset + 10] = 0x02
+        mds[trackOffset + 11] = 0x00
         putU32LE(mds, trackOffset + 12, extraOffset.toLong())
-        putU16LE(mds, trackOffset + 16, 2352) // Sector size = 2352
-        putU32LE(mds, trackOffset + 28, 0L) // Start sector
-        putU32LE(mds, trackOffset + 32, 0L) // Start offset in .mdf
-        putU32LE(mds, trackOffset + 36, 1L) // Number of files
-        putU32LE(mds, trackOffset + 40, footerOffset.toLong()) // Offset to footer
+        putU16LE(mds, trackOffset + 16, 2352)
+        putU32LE(mds, trackOffset + 28, 0L)
+        putU32LE(mds, trackOffset + 32, 0L)
+        putU32LE(mds, trackOffset + 36, 1L)
+        putU32LE(mds, trackOffset + 40, footerOffset.toLong())
 
-        // Track Extra Block (8 bytes: pregap=150, length=totalSectors)
         putU32LE(mds, extraOffset + 0, 150L)
         putU32LE(mds, extraOffset + 4, totalSectors)
 
-        // Footer Block (16 bytes: filename offset / MDF signature flag)
         putU32LE(mds, footerOffset + 0, 0L)
         putU32LE(mds, footerOffset + 4, 0L)
         return mds

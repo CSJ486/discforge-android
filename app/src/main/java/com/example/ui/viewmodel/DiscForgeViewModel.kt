@@ -238,12 +238,22 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
 
     // CDs Converter state
     private var converterSourceUri: Uri? = null
+    private var converterDescriptorUri: Uri? = null
+    private var converterJob: Job? = null
     private val _converterSourceFilename = MutableStateFlow<String?>(null)
     val converterSourceFilename: StateFlow<String?> = _converterSourceFilename.asStateFlow()
     private val _converterSourceBytes = MutableStateFlow(0L)
     val converterSourceBytes: StateFlow<Long> = _converterSourceBytes.asStateFlow()
     private val _converterDetectedLayout = MutableStateFlow<DetectedOpticalImageLayout?>(null)
     val converterDetectedLayout: StateFlow<DetectedOpticalImageLayout?> = _converterDetectedLayout.asStateFlow()
+    private val _converterDescriptorFilename = MutableStateFlow<String?>(null)
+    val converterDescriptorFilename: StateFlow<String?> = _converterDescriptorFilename.asStateFlow()
+    private val _converterParsedSheet = MutableStateFlow<ParsedCueOrCcdSheet?>(null)
+    val converterParsedSheet: StateFlow<ParsedCueOrCcdSheet?> = _converterParsedSheet.asStateFlow()
+    private val _converterOptions = MutableStateFlow(DiscConversionOptions())
+    val converterOptions: StateFlow<DiscConversionOptions> = _converterOptions.asStateFlow()
+    private val _converterLastReport = MutableStateFlow<DiscConversionReport?>(null)
+    val converterLastReport: StateFlow<DiscConversionReport?> = _converterLastReport.asStateFlow()
     private val _converterProgress = MutableStateFlow(0f)
     val converterProgress: StateFlow<Float> = _converterProgress.asStateFlow()
     private val _converterIsConverting = MutableStateFlow(false)
@@ -3136,6 +3146,47 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
 
     // ---------------- CDs & Optical Image Converter ----------------
 
+    fun updateConverterOptions(transform: (DiscConversionOptions) -> DiscConversionOptions) {
+        _converterOptions.value = transform(_converterOptions.value)
+    }
+
+    fun clearConverterSource() {
+        if (_converterIsConverting.value) return
+        converterSourceUri = null
+        converterDescriptorUri = null
+        _converterSourceFilename.value = null
+        _converterSourceBytes.value = 0L
+        _converterDetectedLayout.value = null
+        _converterDescriptorFilename.value = null
+        _converterParsedSheet.value = null
+        _converterLastReport.value = null
+        _converterProgress.value = 0f
+        _converterStatus.value = null
+    }
+
+    fun clearConverterDescriptor() {
+        if (_converterIsConverting.value) return
+        converterDescriptorUri = null
+        _converterDescriptorFilename.value = null
+        _converterParsedSheet.value = null
+        val srcUri = converterSourceUri
+        val srcName = _converterSourceFilename.value
+        if (srcUri != null && srcName != null) {
+            viewModelScope.launch {
+                val layout = withContext(Dispatchers.IO) {
+                    imageReader.openSafUri(appContext, srcUri).use { secSrc ->
+                        DiscConverterEngine.detectInputLayout(secSrc, srcName, null)
+                    }
+                }
+                _converterDetectedLayout.value = layout
+            }
+        }
+    }
+
+    fun cancelConverterTask() {
+        converterJob?.cancel()
+    }
+
     fun pickConverterSourceUri(uri: Uri) {
         viewModelScope.launch {
             _processingMessage.value = "Processing..... Detecting optical image layout..."
@@ -3146,20 +3197,75 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                         Intent.FLAG_GRANT_READ_URI_PERMISSION
                     )
                 }
-                val (name, size, layout) = withContext(Dispatchers.IO) {
-                    val doc = SafDocumentHelper.resolveDocumentFile(appContext, uri, "conv")
+                val doc = withContext(Dispatchers.IO) {
+                    SafDocumentHelper.resolveDocumentFile(appContext, uri, "conv")
+                }
+                val ext = doc.name.substringAfterLast('.', "").lowercase()
+                if ((ext == "ccd" || ext == "cue") && doc.source.sizeBytes in 1L..(1024L * 1024L)) {
+                    val sheet = withContext(Dispatchers.IO) {
+                        val text = appContext.contentResolver.openInputStream(uri)?.use {
+                            it.bufferedReader().readText()
+                        } ?: ""
+                        if (ext == "ccd") CcdCueSheetParser.parseCcd(text) else CcdCueSheetParser.parseCue(text)
+                    }
+                    converterDescriptorUri = uri
+                    _converterDescriptorFilename.value = doc.name
+                    _converterParsedSheet.value = sheet
+                    _converterLastReport.value = null
+
+                    // If a data image (.img/.bin) is already loaded, re-inspect it paired with this sheet!
+                    val existingDataUri = converterSourceUri
+                    val existingDataName = _converterSourceFilename.value
+                    if (existingDataUri != null && existingDataName != null && _converterDetectedLayout.value?.isDescriptorOnly != true) {
+                        val updatedLayout = withContext(Dispatchers.IO) {
+                            imageReader.openSafUri(appContext, existingDataUri).use { secSrc ->
+                                DiscConverterEngine.detectInputLayout(secSrc, existingDataName, sheet)
+                            }
+                        }
+                        _converterDetectedLayout.value = updatedLayout
+                        _converterStatus.value = "Paired ${doc.name} (${sheet.tracks.size} track(s)) with $existingDataName"
+                    } else {
+                        converterSourceUri = null
+                        _converterSourceFilename.value = doc.name
+                        _converterSourceBytes.value = doc.source.sizeBytes
+                        _converterDetectedLayout.value = DetectedOpticalImageLayout(
+                            detectedFormatLabel = "${sheet.formatLabel} (${sheet.tracks.size} track(s))",
+                            physicalSectorSize = 2352,
+                            userDataOffset = if (sheet.tracks.firstOrNull()?.isMode2 == true) 24 else 16,
+                            isMode2 = sheet.tracks.firstOrNull()?.isMode2 == true,
+                            sectorCount = 0L,
+                            isDescriptorOnly = true,
+                            tracks = sheet.tracks
+                        )
+                        _converterProgress.value = 0f
+                        _converterStatus.value = "Loaded ${doc.name} (${sheet.tracks.size} track(s)). Now pick the paired .img / .bin optical data file."
+                    }
+                    return@launch
+                }
+
+                // Regular image (.iso, .bin, .img, .mdf, .chd)
+                // Keep existing parsed descriptor sheet if one was previously loaded!
+                val currentSheet = _converterParsedSheet.value
+                val (size, layout) = withContext(Dispatchers.IO) {
                     imageReader.openSafUri(appContext, uri).use { secSrc ->
-                        val detected = DiscConverterEngine.detectInputLayout(secSrc, doc.name)
+                        val detected = DiscConverterEngine.detectInputLayout(secSrc, doc.name, currentSheet)
                         val exactBytes = secSrc.totalRawBytes.coerceAtLeast(doc.source.sizeBytes)
-                        Triple(doc.name, exactBytes, detected)
+                        exactBytes to detected
                     }
                 }
                 converterSourceUri = uri
-                _converterSourceFilename.value = name
+                _converterSourceFilename.value = doc.name
                 _converterSourceBytes.value = size
                 _converterDetectedLayout.value = layout
+                _converterLastReport.value = null
                 _converterProgress.value = 0f
-                _converterStatus.value = "Ready: ${layout.detectedFormatLabel}"
+                _converterStatus.value = if (layout.isChd && layout.chdInfo?.isReadableCodec == false) {
+                    layout.chdInfo.unsupportedCodecReason
+                } else if (currentSheet != null) {
+                    "Ready: ${layout.detectedFormatLabel} + ${ _converterDescriptorFilename.value }"
+                } else {
+                    "Ready: ${layout.detectedFormatLabel}"
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to inspect converter source", e)
                 _converterStatus.value = "Failed to open source image: ${e.localizedMessage}"
@@ -3169,18 +3275,71 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun pickConverterDescriptorUri(uri: Uri) {
+        viewModelScope.launch {
+            _processingMessage.value = "Processing..... Parsing .ccd / .cue descriptor..."
+            try {
+                val (name, sheet) = withContext(Dispatchers.IO) {
+                    val doc = SafDocumentHelper.resolveDocumentFile(appContext, uri, "desc")
+                    val text = appContext.contentResolver.openInputStream(uri)?.use {
+                        it.bufferedReader().readText()
+                    } ?: throw IllegalStateException("Cannot read descriptor file")
+                    val ext = doc.name.substringAfterLast('.', "").lowercase()
+                    val parsed = if (ext == "ccd" || text.contains("[CloneCD]", ignoreCase = true)) {
+                        CcdCueSheetParser.parseCcd(text)
+                    } else {
+                        CcdCueSheetParser.parseCue(text)
+                    }
+                    doc.name to parsed
+                }
+                converterDescriptorUri = uri
+                _converterDescriptorFilename.value = name
+                _converterParsedSheet.value = sheet
+
+                val srcUri = converterSourceUri
+                val srcName = _converterSourceFilename.value
+                if (srcUri != null && srcName != null) {
+                    val updated = withContext(Dispatchers.IO) {
+                        imageReader.openSafUri(appContext, srcUri).use { secSrc ->
+                            DiscConverterEngine.detectInputLayout(secSrc, srcName, sheet)
+                        }
+                    }
+                    _converterDetectedLayout.value = updated
+                    _converterStatus.value = "Attached $name (${sheet.tracks.size} track(s))"
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to parse descriptor", e)
+                _converterStatus.value = "Failed to parse descriptor: ${e.localizedMessage}"
+            } finally {
+                _processingMessage.value = null
+            }
+        }
+    }
+
+    fun inspectConverterSourceInExplorer(onReady: () -> Unit) {
+        val srcUri = converterSourceUri ?: return
+        if (_converterDetectedLayout.value?.isDescriptorOnly == true || _converterDetectedLayout.value?.isChd == true) return
+        openAndInspectIso(srcUri)
+        onReady()
+    }
+
     fun convertOpticalImage(
         targetFormat: DiscConvertFormat,
         primaryOutUri: Uri,
         sidecarOutUri: Uri?,
-        primaryDisplayName: String
+        primaryDisplayName: String,
+        sidecarDisplayName: String? = null
     ) {
         val srcUri = converterSourceUri ?: return
         val srcName = _converterSourceFilename.value ?: "disc.iso"
-        viewModelScope.launch {
+        val currentSheet = _converterParsedSheet.value
+        val currentOptions = _converterOptions.value
+        converterJob?.cancel()
+        converterJob = viewModelScope.launch {
             val taskId = "conv_${System.currentTimeMillis()}"
             _converterIsConverting.value = true
             _converterProgress.value = 0f
+            _converterLastReport.value = null
             _converterStatus.value = "Converting to ${targetFormat.label}..."
             beginBackgroundTask(
                 taskId = taskId,
@@ -3188,20 +3347,24 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 message = "Converting to ${targetFormat.label}..."
             )
             try {
-                val resultMsg = withContext(Dispatchers.IO) {
+                val outcome = withContext(Dispatchers.IO) {
                     val outStream = appContext.contentResolver.openOutputStream(primaryOutUri, "wt")
                         ?: throw IllegalStateException("Cannot open primary output destination")
                     val sidecarStream = sidecarOutUri?.let { appContext.contentResolver.openOutputStream(it, "wt") }
                     outStream.use { os ->
                         sidecarStream.use { ss ->
                             imageReader.openSafUri(appContext, srcUri).use { src ->
-                                val resLayout = DiscConverterEngine.convertImage(
+                                DiscConverterEngine.convertImageWithReport(
                                     source = src,
                                     sourceFilename = srcName,
                                     targetFormat = targetFormat,
                                     primaryOut = os,
                                     sidecarOut = ss,
                                     primaryOutputFilename = primaryDisplayName,
+                                    sidecarOutputFilename = sidecarDisplayName,
+                                    attachedSheet = currentSheet,
+                                    options = currentOptions,
+                                    cacheDir = appContext.cacheDir,
                                     onProgress = { done, total ->
                                         val frac = (done.toFloat() / total.coerceAtLeast(1L)).coerceIn(0f, 1f)
                                         _converterProgress.value = frac
@@ -3212,16 +3375,21 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                                         )
                                     }
                                 )
-                                val outSectorBytes = when (targetFormat) {
-                                    DiscConvertFormat.BIN_CUE, DiscConvertFormat.MDF_MDS -> 2352L
-                                    DiscConvertFormat.ISO, DiscConvertFormat.IMG_RAW -> 2048L
-                                }
-                                "Converted ${resLayout.sectorCount} sectors (${CapacityCalculator.formatBytes(resLayout.sectorCount * outSectorBytes)}) to ${targetFormat.label}"
                             }
                         }
                     }
                 }
+                val report = outcome.report
+                val resultMsg = buildString {
+                    append("Converted ${report.sectorCount} sectors (${CapacityCalculator.formatBytes(report.outputBytes)}) to ${targetFormat.label}")
+                    report.compressionSavedPercent?.let { saved ->
+                        if (saved > 0.0) {
+                            append(" • Saved ${"%.1f".format(saved)}%")
+                        }
+                    }
+                }
                 _converterProgress.value = 1f
+                _converterLastReport.value = report
                 _converterStatus.value = resultMsg
                 finishBackgroundTask(
                     taskId = taskId,
@@ -3229,6 +3397,17 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                     message = resultMsg,
                     isSuccess = true
                 )
+            } catch (ce: CancellationException) {
+                SafDocumentHelper.deleteDocumentSilently(appContext, primaryOutUri)
+                if (sidecarOutUri != null) SafDocumentHelper.deleteDocumentSilently(appContext, sidecarOutUri)
+                _converterStatus.value = "Conversion cancelled."
+                finishBackgroundTask(
+                    taskId = taskId,
+                    title = "Disc Conversion Cancelled",
+                    message = "Cancelled by user.",
+                    isSuccess = false
+                )
+                throw ce
             } catch (e: Exception) {
                 Log.e(TAG, "Optical image conversion failed", e)
                 SafDocumentHelper.deleteDocumentSilently(appContext, primaryOutUri)
