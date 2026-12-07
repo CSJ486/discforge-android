@@ -427,32 +427,6 @@ fun IsoExplorerScreen(
                                 Spacer(Modifier.height(8.dp))
                                 Text(it, style = MaterialTheme.typography.bodySmall, color = LaserError)
                             }
-                            Spacer(Modifier.height(16.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
-                            ) {
-                                OutlinedButton(
-                                    onClick = onOpenCueSheetClick,
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("empty_explorer_open_cue_button")
-                                ) {
-                                    Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Open .CUE", maxLines = 1, softWrap = false)
-                                }
-                                Button(
-                                    onClick = onOpenIsoClick,
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("empty_explorer_open_iso_button")
-                                ) {
-                                    Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Open Disc Image", maxLines = 1, softWrap = false)
-                                }
-                            }
                         }
                     }
                 }
