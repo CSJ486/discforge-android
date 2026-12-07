@@ -47,6 +47,7 @@ fun IsoExplorerScreen(
     audioPreviewState: AudioPreviewState? = null,
     onOpenIsoClick: () -> Unit,
     onOpenCueSheetClick: () -> Unit = {},
+    onClearImageClick: () -> Unit = {},
     onLocateAudioBinClick: () -> Unit = {},
     onToggleAudioPreviewClick: (InspectedAudioTrack) -> Unit = {},
     onStopAudioPreviewClick: () -> Unit = {},
@@ -71,15 +72,27 @@ fun IsoExplorerScreen(
     var selectedTrackNumbers by remember(inspected?.uriString, inspected?.filename) { mutableStateOf<Set<Int>>(emptySet()) }
     var entrySelectionMode by remember(inspected?.uriString, inspected?.filename) { mutableStateOf(false) }
     var selectedEntryPaths by remember(inspected?.uriString, inspected?.filename) { mutableStateOf<Set<String>>(emptySet()) }
-    var showCueSheetDialog by remember { mutableStateOf(false) }
+    var showCueSheetDialog by remember(inspected?.uriString, inspected?.filename) { mutableStateOf(false) }
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
 
-    BackHandler(enabled = searchQuery.isNotBlank() || currentPath.isNotEmpty() || entrySelectionMode) {
+    val clearExplorerAndResetLocalState = {
+        currentPath = ""
+        searchQuery = ""
+        trackSelectionMode = false
+        selectedTrackNumbers = emptySet()
+        entrySelectionMode = false
+        selectedEntryPaths = emptySet()
+        showCueSheetDialog = false
+        onClearImageClick()
+    }
+
+    BackHandler(enabled = searchQuery.isNotBlank() || currentPath.isNotEmpty() || entrySelectionMode || trackSelectionMode) {
         when {
             searchQuery.isNotBlank() -> searchQuery = ""
             currentPath.isNotEmpty() -> currentPath = currentPath.substringBeforeLast('/', "")
             entrySelectionMode -> entrySelectionMode = false
+            trackSelectionMode -> trackSelectionMode = false
         }
     }
 
@@ -113,6 +126,18 @@ fun IsoExplorerScreen(
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (inspected != null || statusMessage != null) {
+                            OutlinedButton(
+                                onClick = clearExplorerAndResetLocalState,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("explorer_clear_button")
+                            ) {
+                                Icon(Icons.Filled.Clear, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Clear", maxLines = 1, softWrap = false)
+                            }
+                        }
                         OutlinedButton(
                             onClick = onOpenCueSheetClick,
                             modifier = Modifier
@@ -121,7 +146,7 @@ fun IsoExplorerScreen(
                         ) {
                             Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Open .CUE", maxLines = 1)
+                            Text("Open .CUE", maxLines = 1, softWrap = false)
                         }
                         Button(
                             onClick = onOpenIsoClick,
@@ -131,7 +156,7 @@ fun IsoExplorerScreen(
                         ) {
                             Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Open Image", maxLines = 1)
+                            Text("Open Image", maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -159,30 +184,45 @@ fun IsoExplorerScreen(
                         )
                     }
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        if (inspected != null || statusMessage != null) {
+                            OutlinedButton(
+                                onClick = clearExplorerAndResetLocalState,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("explorer_clear_button")
+                            ) {
+                                Icon(Icons.Filled.Clear, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Clear", maxLines = 1, softWrap = false)
+                            }
+                        }
                         OutlinedButton(
                             onClick = onOpenCueSheetClick,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                             modifier = Modifier
-                                .weight(1f)
                                 .heightIn(min = 48.dp)
                                 .testTag("explorer_open_cue_button")
                         ) {
                             Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Open .CUE", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("Open .CUE", maxLines = 1, softWrap = false)
                         }
                         Button(
                             onClick = onOpenIsoClick,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                             modifier = Modifier
-                                .weight(1f)
                                 .heightIn(min = 48.dp)
                                 .testTag("explorer_open_iso_button")
                         ) {
                             Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Open Image", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("Open Image", maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -387,6 +427,32 @@ fun IsoExplorerScreen(
                                 Spacer(Modifier.height(8.dp))
                                 Text(it, style = MaterialTheme.typography.bodySmall, color = LaserError)
                             }
+                            Spacer(Modifier.height(16.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+                            ) {
+                                OutlinedButton(
+                                    onClick = onOpenCueSheetClick,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("empty_explorer_open_cue_button")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Open .CUE", maxLines = 1, softWrap = false)
+                                }
+                                Button(
+                                    onClick = onOpenIsoClick,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("empty_explorer_open_iso_button")
+                                ) {
+                                    Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Open Disc Image", maxLines = 1, softWrap = false)
+                                }
+                            }
                         }
                     }
                 }
@@ -558,6 +624,14 @@ fun IsoExplorerScreen(
                                     modifier = Modifier.testTag("view_properties_button")
                                 ) {
                                     Text("Disc Details")
+                                }
+                                OutlinedButton(
+                                    onClick = clearExplorerAndResetLocalState,
+                                    modifier = Modifier.testTag("explorer_clear_disc_button")
+                                ) {
+                                    Icon(Icons.Filled.Clear, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Clear Disc")
                                 }
                             }
                         }
@@ -943,6 +1017,16 @@ fun IsoExplorerScreen(
                                 onValueChange = { searchQuery = it },
                                 placeholder = { Text("Filter in ${currentPath.ifEmpty { "/" }}...") },
                                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                                trailingIcon = if (searchQuery.isNotEmpty()) {
+                                    {
+                                        IconButton(
+                                            onClick = { searchQuery = "" },
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(Icons.Filled.Clear, contentDescription = "Clear search")
+                                        }
+                                    }
+                                } else null,
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
                             )

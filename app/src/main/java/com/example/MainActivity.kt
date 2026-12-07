@@ -673,6 +673,7 @@ fun DiscForgeApp(
                             audioPreviewState = audioPreviewState,
                             onOpenIsoClick = { openIsoLauncher.launch(arrayOf("*/*")) },
                             onOpenCueSheetClick = { openCueForExplorerLauncher.launch(arrayOf("*/*")) },
+                            onClearImageClick = viewModel::clearExplorerImage,
                             onLocateAudioBinClick = { locateBinForCueLauncher.launch(arrayOf("*/*")) },
                             onToggleAudioPreviewClick = viewModel::toggleAudioTrackPreview,
                             onStopAudioPreviewClick = viewModel::stopAudioTrackPreview,

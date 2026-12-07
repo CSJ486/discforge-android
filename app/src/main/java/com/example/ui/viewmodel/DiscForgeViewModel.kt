@@ -1378,14 +1378,14 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                     return@launch
                 }
 
+                val newSource = withContext(Dispatchers.IO) {
+                    imageReader.openSafUri(appContext, uri)
+                }
+                val result = imageReader.inspectImage(newSource, resolvedName, uri.toString())
                 pendingCueText = null
                 pendingCueFilename = null
                 activeSectorSource?.close()
-                val source = withContext(Dispatchers.IO) {
-                    imageReader.openSafUri(appContext, uri)
-                }
-                activeSectorSource = source
-                val result = imageReader.inspectImage(source, resolvedName, uri.toString())
+                activeSectorSource = newSource
                 _inspectedImage.value = result
                 _explorerStatus.value = result.integrity.summary
             } catch (e: Exception) {
@@ -2226,13 +2226,11 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                         Intent.FLAG_GRANT_READ_URI_PERMISSION
                     )
                 }
-                activeSectorSource?.close()
                 val (binName, source) = withContext(Dispatchers.IO) {
                     val name = SafDocumentHelper.resolveDisplayName(appContext, binUri) ?: "disc_image.bin"
                     val src = imageReader.openSafUri(appContext, binUri)
                     name to src
                 }
-                activeSectorSource = source
                 val cueText = pendingCueText ?: _inspectedImage.value?.cueSheetSource
                 val cueName = pendingCueFilename
                     ?: _inspectedImage.value?.filename?.takeIf { it.endsWith(".cue", ignoreCase = true) }
@@ -2248,6 +2246,8 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 } else {
                     imageReader.inspectImage(source, binName, binUri.toString())
                 }
+                activeSectorSource?.close()
+                activeSectorSource = source
                 _inspectedImage.value = result
                 _explorerStatus.value = "Linked $binName (${result.audioTracks.size} audio track(s) ready to rip)"
             } catch (e: Exception) {
@@ -3447,6 +3447,23 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
             isSuccess = isSuccess,
             playDefaultSound = settings.value.notifyWithDefaultSound
         )
+    }
+
+    fun clearExplorerImage() {
+        stopAudioTrackPreview()
+        activeExplorerTaskJob?.cancel()
+        activeExplorerTaskJob = null
+        activeSectorSource?.close()
+        activeSectorSource = null
+        pendingCueText = null
+        pendingCueFilename = null
+        _inspectedImage.value = null
+        _explorerStatus.value = null
+        _extractionProgress.value = null
+        _explorerTaskProgress.value = null
+        _checksumResult.value = null
+        _isInspecting.value = false
+        _isComputingChecksums.value = false
     }
 
     fun clearExtractionMessage() {
