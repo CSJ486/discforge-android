@@ -1052,17 +1052,96 @@ val ThaiStrings = EnglishStrings.copy(
     titleTemplates = "เทมเพลต",
     titleCapacity = "ความจุ",
     titleDiscDetails = "รายละเอียดแผ่น",
+    titleFloppyCreator = "สร้างแผ่นดิสก์",
+    titleConverter = "แปลงแผ่น CD",
+    titleDiscUtils = "DiscUtils",
     titleSettings = "ตั้งค่า",
     titleAbout = "เกี่ยวกับ",
+    titleLicense = "สัญญาอนุญาตแอป",
+    titleOssLicenses = "โอเพนซอร์ส",
+    titlePrivacyPolicy = "ความเป็นส่วนตัว",
+    heroBadge = "สร้างแผ่นออปติคัลแบบออฟไลน์",
     openWorkspace = "เปิดพื้นที่ทำงาน",
     sectionProjectStorage = "การใช้พื้นที่โปรเจกต์",
     sectionDiscDetails = "รายละเอียดแผ่น",
     sectionTools = "เครื่องมือสร้างและอิมเมจ",
-    clearButton = "ล้าง",
-    clearDiscButton = "ล้างแผ่น",
+    dashNewDiscTitle = "อิมเมจแผ่นใหม่",
+    dashNewDiscSub = "สร้าง ISO / UDF เปล่า",
+    dashOpenIsoTitle = "เปิด ISO ที่มีอยู่",
+    dashOpenIsoSub = "โหลดและตรวจ .iso/.bin",
+    dashExtractIsoTitle = "แตกไฟล์จาก ISO",
+    dashExtractIsoSub = "แยกไฟล์ลงพื้นที่เก็บ",
+    dashBrowseContentsTitle = "เรียกดูเนื้อหา",
+    dashBrowseContentsSub = "จัดการโครงสร้างแผ่น",
+    dashTemplatesTitle = "เทมเพลตแผ่น",
+    dashTemplatesSub = "CD, DVD, เสียง, บูต",
+    dashFloppyTitle = "สร้างแผ่นดิสก์",
+    dashFloppySub = "เปล่า / FAT12 .img/.ima",
+    dashConverterTitle = "แปลงแผ่น CD",
+    dashConverterSub = "ISO / BIN+CUE / MDF+MDS",
+    dashDiscUtilsTitle = "ชุดเครื่องมือ DiscUtils",
+    dashDiscUtilsSub = "Hex, MBR/ISO/UDF & VHD",
+    dashCustomCapacityTitle = "กำหนดความจุเอง",
+    dashCustomCapacitySub = "ขนาดและเซกเตอร์ CD/DVD",
+    dashDiscDetailsTitle = "รายละเอียดแผ่น",
+    dashDiscDetailsSub = "ประเภท ความจุ และพื้นที่ว่าง",
+    dashSettingsTitle = "ตั้งค่า",
+    dashSettingsSub = "ภาษา ธีม และค่าเริ่มต้น",
+    dashAboutTitle = "เกี่ยวกับ",
+    dashAboutSub = "ผู้สร้าง ลิงก์ และกฎหมาย",
+    targetMedia = "สื่อเป้าหมาย",
+    filesAdded = "เพิ่มแล้ว",
+    fsOverhead = "ส่วนเกินระบบไฟล์",
+    remaining = "คงเหลือ",
+    overLimit = "เกินความจุ",
+    estImage = "ขนาดโดยประมาณ",
+    capacity = "ความจุ",
+    targetDisc = "แผ่นเป้าหมาย",
+    discDetailsEmptyHint = "โหลดไฟล์ .iso, .bin หรือ .cue เพื่อดูประเภทแผ่น ความจุ และพื้นที่ว่าง",
+    loadOpticalDisc = "โหลดแผ่นออปติคัล",
+    autoDetect = "ตรวจอัตโนมัติ",
+    discType = "ประเภทแผ่น",
+    discCapacity = "ความจุแผ่น",
+    remainingFreeSpace = "พื้นที่ว่างคงเหลือ",
+    imageFormat = "รูปแบบอิมเมจ",
+    browseFiles = "ดูไฟล์",
+    fullDiscDetails = "รายละเอียดทั้งหมด",
+    openAnother = "เปิดแผ่นอื่น",
+    tabDiscContent = "เนื้อหาแผ่น",
+    tabFilesystemInfo = "ระบบไฟล์ & ข้อมูล",
+    tabBootOutput = "บูต & ส่งออก",
+    capacityButton = "ความจุ",
+    createButton = "สร้าง",
+    addFiles = "เพิ่มไฟล์",
+    addAudioTracks = "เพิ่มแทร็กเสียง",
+    addFolder = "เพิ่มโฟลเดอร์",
+    newFolder = "โฟลเดอร์ใหม่",
+    clearAll = "ล้างทั้งหมด",
+    albumAndSubcodes = "อัลบั้ม & ซับโค้ด",
+    editCue = "แก้ไข .CUE",
+    explorerTitle = "ตัวสำรวจ ISO / UDF",
+    explorerSubtitle = "เปิดอิมเมจ .iso, .bin หรือ .cue เพื่อสำรวจและแตกไฟล์",
     openCue = "เปิด .CUE",
     openImage = "เปิดอิมเมจ",
+    clearButton = "ล้าง",
+    clearDiscButton = "ล้างแผ่น",
     noImageLoaded = "ยังไม่ได้โหลดอิมเมจแผ่น",
+    noImageDesc = "แตะเปิดอิมเมจเพื่อตรวจสอบ ISO 9660, Joliet, Rock Ridge, UDF, El Torito หรือ BIN",
+    extractAll = "แตกไฟล์ทั้งหมด",
+    extractZip = "แตกเป็น .ZIP",
+    selectButton = "เลือก",
+    doneSelect = "เสร็จสิ้น",
+    editInAuthor = "แก้ไข",
+    viewCue = "ดู .CUE",
+    copyProtectionDetected = "ตรวจพบการป้องกันการคัดลอก",
+    audioCdRipperTitle = "ตัวดึงเพลง Audio CD แบบไม่สูญเสีย",
+    discDetailsDashboardTitle = "แดชบอร์ดรายละเอียดแผ่น",
+    openIso = "เปิด ISO",
+    templatesHeader = "เทมเพลตแผ่นออปติคัล",
+    templatesDesc = "เลือกโครงสร้างสำเร็จรูปสำหรับ CD, Audio CD, VCD/SVCD, DVD-Video, แผ่นบูต หรือ Blu-ray",
+    allCategories = "ทั้งหมด",
+    legacyVcdTitle = "คลัง VCD: เก็บไฟล์ Autorun เดิม",
+    activeChip = "กำลังใช้งาน",
     appearance = "ธีม",
     themeSystem = "ตามระบบ",
     themeLight = "สว่าง",
@@ -1072,6 +1151,19 @@ val ThaiStrings = EnglishStrings.copy(
     selectLanguageTitle = "เลือกภาษาแอป",
     searchLanguagesHint = "ค้นหาภาษา...",
     systemDefault = "ค่าเริ่มต้นระบบ",
+    authoringDefaults = "ค่าเริ่มต้นการสร้าง",
+    preserveLegacyVcdTitle = "เก็บไฟล์ Autorun VCD เดิม",
+    preserveLegacyVcdDesc = "รวม AUTORUN.INF, VCD_PLAY.EXE และ desktop.ini ใน VCD 2.0",
+    verifyIntegrityTitle = "ตรวจสอบความสมบูรณ์ ISO หลังสร้าง",
+    verifyIntegrityDesc = "ตรวจสอบตัวระบุโวลุ่มอัตโนมัติหลังเขียนไฟล์ ISO",
+    aboutButton = "เกี่ยวกับ DiscForge, ผู้พัฒนา & ลิงก์",
+    legalSectionTitle = "กฎหมายและความเป็นส่วนตัว",
+    appLicense = "สัญญาอนุญาตแอป",
+    ossLicenses = "สัญญาอนุญาตโอเพนซอร์ส",
+    privacyPolicy = "นโยบายความเป็นส่วนตัว",
+    aboutTitle = "เกี่ยวกับ DiscForge",
+    creatorTitle = "ผู้พัฒนา",
+    followSocial = "ติดตามโซเชียลมีเดีย",
     close = "ปิด"
 )
 
@@ -1088,14 +1180,96 @@ val FilipinoStrings = EnglishStrings.copy(
     titleTemplates = "Mga Template",
     titleCapacity = "Kapasidad",
     titleDiscDetails = "Detalye ng Disc",
+    titleFloppyCreator = "Tagagawa ng Floppy",
+    titleConverter = "CD Converter",
+    titleDiscUtils = "DiscUtils",
     titleSettings = "Mga Setting",
     titleAbout = "Tungkol sa App",
+    titleLicense = "Lisensya ng App",
+    titleOssLicenses = "Mga Open Source License",
+    titlePrivacyPolicy = "Patakaran sa Privacy",
+    heroBadge = "OFFLINE OPTICAL AUTHORING",
     openWorkspace = "Buksan ang Workspace",
-    clearButton = "I-clear",
-    clearDiscButton = "I-clear ang Disc",
+    sectionProjectStorage = "Paggamit ng Espasyo ng Proyekto",
+    sectionDiscDetails = "Mga Detalye ng Disc",
+    sectionTools = "Mga Tool sa Disc Image",
+    dashNewDiscTitle = "Bagong Disc Image",
+    dashNewDiscSub = "Gumawa ng blangkong ISO / UDF",
+    dashOpenIsoTitle = "Buksan ang ISO",
+    dashOpenIsoSub = "Mag-load ng .iso / .bin",
+    dashExtractIsoTitle = "I-extract ang ISO",
+    dashExtractIsoSub = "Kunin ang mga file",
+    dashBrowseContentsTitle = "Tingnan ang Laman",
+    dashBrowseContentsSub = "Pamahalaan ang folder tree",
+    dashTemplatesTitle = "Mga Template",
+    dashTemplatesSub = "CD, DVD, Audio, Boot",
+    dashFloppyTitle = "Tagagawa ng Floppy",
+    dashFloppySub = "Blank / FAT12 .img/.ima",
+    dashConverterTitle = "CD Converter",
+    dashConverterSub = "ISO / BIN+CUE / MDF+MDS",
+    dashDiscUtilsTitle = "Mga Tool ng DiscUtils",
+    dashDiscUtilsSub = "Hex, MBR/ISO/UDF at VHD",
+    dashCustomCapacityTitle = "Custom na Kapasidad",
+    dashCustomCapacitySub = "Laki at sektor ng CD/DVD",
+    dashDiscDetailsTitle = "Detalye ng Disc",
+    dashDiscDetailsSub = "Uri, kapasidad at espasyo",
+    dashSettingsTitle = "Mga Setting",
+    dashSettingsSub = "Wika, tema at mga default",
+    dashAboutTitle = "Tungkol sa App",
+    dashAboutSub = "May-akda, mga link at legal",
+    targetMedia = "Target na Media",
+    filesAdded = "Naidagdag",
+    fsOverhead = "FS Overhead",
+    remaining = "Natitira",
+    overLimit = "Lampas sa Limitasyon",
+    estImage = "Tinantyang Image",
+    capacity = "Kapasidad",
+    targetDisc = "Target na Disc",
+    discDetailsEmptyHint = "Mag-load ng .iso, .bin, o .cue upang makita ang uri ng disc, kapasidad, at natitirang espasyo.",
+    loadOpticalDisc = "Mag-load ng Optical Disc",
+    autoDetect = "Auto-Detect",
+    discType = "Uri ng Disc",
+    discCapacity = "Kapasidad ng Disc",
+    remainingFreeSpace = "Natitirang Espasyo",
+    imageFormat = "Format ng Image",
+    browseFiles = "Tingnan ang mga File",
+    fullDiscDetails = "Buong Detalye",
+    openAnother = "Magbukas ng Iba",
+    tabDiscContent = "Nilalaman ng Disc",
+    tabFilesystemInfo = "Filesystem at Info",
+    tabBootOutput = "Boot at Output",
+    capacityButton = "Kapasidad",
+    createButton = "Gumawa",
+    addFiles = "Magdagdag ng File",
+    addAudioTracks = "Magdagdag ng Audio",
+    addFolder = "Magdagdag ng Folder",
+    newFolder = "Bagong Folder",
+    clearAll = "I-clear Lahat",
+    albumAndSubcodes = "Album at Subcodes",
+    editCue = "I-edit ang .CUE",
+    explorerTitle = "ISO / UDF Explorer",
+    explorerSubtitle = "Magbukas ng .iso, .bin, o .cue upang mag-browse at mag-extract",
     openCue = "Buksan ang .CUE",
     openImage = "Buksan ang Image",
+    clearButton = "I-clear",
+    clearDiscButton = "I-clear ang Disc",
     noImageLoaded = "Walang Naka-load na Disc",
+    noImageDesc = "I-tap ang Buksan ang Image upang suriin ang ISO 9660, Joliet, Rock Ridge, UDF, El Torito, o BIN.",
+    extractAll = "I-extract Lahat",
+    extractZip = "I-extract .ZIP",
+    selectButton = "Piliin",
+    doneSelect = "Tapos",
+    editInAuthor = "I-edit",
+    viewCue = "Tingnan ang .CUE",
+    copyProtectionDetected = "May Proteksyon sa Kopya",
+    audioCdRipperTitle = "Lossless Audio CD Ripper",
+    discDetailsDashboardTitle = "Dashboard ng Detalye ng Disc",
+    openIso = "Buksan ang ISO",
+    templatesHeader = "Mga Template ng Optical Disc",
+    templatesDesc = "Pumili ng layout ng CD, Audio CD, VCD/SVCD, DVD-Video, Bootable, o Blu-ray.",
+    allCategories = "Lahat",
+    legacyVcdTitle = "VCD Archive: Panatilihin ang Autorun",
+    activeChip = "Aktibo",
     appearance = "Hitsura",
     themeSystem = "Sistema",
     themeLight = "Maliwanag",
@@ -1105,38 +1279,86 @@ val FilipinoStrings = EnglishStrings.copy(
     selectLanguageTitle = "Pumili ng Wika",
     searchLanguagesHint = "Maghanap ng wika...",
     systemDefault = "Default ng Sistema",
+    authoringDefaults = "Mga Default sa Paggawa",
+    preserveLegacyVcdTitle = "Panatilihin ang Lumang VCD Autorun Files",
+    preserveLegacyVcdDesc = "Isama ang AUTORUN.INF, VCD_PLAY.EXE, at desktop.ini sa VCD 2.0.",
+    verifyIntegrityTitle = "Suriin ang Integridad ng ISO Pagkatapos Gawin",
+    verifyIntegrityDesc = "Awtomatikong suriin ang mga volume descriptor pagkatapos magsulat ng ISO.",
+    aboutButton = "Tungkol sa DiscForge, May-akda at Mga Link",
+    legalSectionTitle = "Legal at Privacy",
+    appLicense = "Lisensya ng App",
+    ossLicenses = "Mga Open Source License",
+    privacyPolicy = "Patakaran sa Privacy",
+    aboutTitle = "Tungkol sa DiscForge",
+    creatorTitle = "May-akda",
+    followSocial = "I-follow sa Social Media",
     close = "Isara"
 )
 
 object AppLocalization {
-    fun stringsFor(language: AppLanguage): AppStrings = when (language) {
-        AppLanguage.SYSTEM -> stringsFor(AppLanguage.fromDeviceLocale(Locale.getDefault()))
-        AppLanguage.ARABIC -> ArabicStrings
-        AppLanguage.CHINESE_SIMPLIFIED -> ChineseSimplifiedStrings
-        AppLanguage.CHINESE_TRADITIONAL -> ChineseTraditionalStrings
-        AppLanguage.CZECH -> CzechStrings
-        AppLanguage.DUTCH -> DutchStrings
-        AppLanguage.ENGLISH -> EnglishStrings
-        AppLanguage.FILIPINO -> FilipinoStrings
-        AppLanguage.FINNISH -> FinnishStrings
-        AppLanguage.FRENCH -> FrenchStrings
-        AppLanguage.GERMAN -> GermanStrings
-        AppLanguage.GREEK -> GreekStrings
-        AppLanguage.HINDI -> HindiStrings
-        AppLanguage.INDONESIAN -> IndonesianStrings
-        AppLanguage.ITALIAN -> ItalianStrings
-        AppLanguage.JAPANESE -> JapaneseStrings
-        AppLanguage.KOREAN -> KoreanStrings
-        AppLanguage.MALAY -> MalayStrings
-        AppLanguage.POLISH -> PolishStrings
-        AppLanguage.PORTUGUESE -> PortugueseStrings
-        AppLanguage.RUSSIAN -> RussianStrings
-        AppLanguage.SPANISH -> SpanishStrings
-        AppLanguage.SWEDISH -> SwedishStrings
-        AppLanguage.THAI -> ThaiStrings
-        AppLanguage.TURKISH -> TurkishStrings
-        AppLanguage.UKRAINIAN -> UkrainianStrings
-        AppLanguage.VIETNAMESE -> VietnameseStrings
+    private val resolvedCache: Map<AppLanguage, AppStrings> by lazy {
+        AppLanguage.entries
+            .filter { it != AppLanguage.SYSTEM }
+            .associateWith { lang ->
+                val base = when (lang) {
+                    AppLanguage.ARABIC -> ArabicStrings
+                    AppLanguage.CHINESE_SIMPLIFIED -> ChineseSimplifiedStrings
+                    AppLanguage.CHINESE_TRADITIONAL -> ChineseTraditionalStrings
+                    AppLanguage.CZECH -> CzechStrings
+                    AppLanguage.DUTCH -> DutchStrings
+                    AppLanguage.ENGLISH -> EnglishStrings
+                    AppLanguage.FILIPINO -> FilipinoStrings
+                    AppLanguage.FINNISH -> FinnishStrings
+                    AppLanguage.FRENCH -> FrenchStrings
+                    AppLanguage.GERMAN -> GermanStrings
+                    AppLanguage.GREEK -> GreekStrings
+                    AppLanguage.HINDI -> HindiStrings
+                    AppLanguage.INDONESIAN -> IndonesianStrings
+                    AppLanguage.ITALIAN -> ItalianStrings
+                    AppLanguage.JAPANESE -> JapaneseStrings
+                    AppLanguage.KOREAN -> KoreanStrings
+                    AppLanguage.MALAY -> MalayStrings
+                    AppLanguage.POLISH -> PolishStrings
+                    AppLanguage.PORTUGUESE -> PortugueseStrings
+                    AppLanguage.RUSSIAN -> RussianStrings
+                    AppLanguage.SPANISH -> SpanishStrings
+                    AppLanguage.SWEDISH -> SwedishStrings
+                    AppLanguage.THAI -> ThaiStrings
+                    AppLanguage.TURKISH -> TurkishStrings
+                    AppLanguage.UKRAINIAN -> UkrainianStrings
+                    AppLanguage.VIETNAMESE -> VietnameseStrings
+                    AppLanguage.SYSTEM -> EnglishStrings
+                }
+                val isAsianOrRtl = lang in setOf(
+                    AppLanguage.ARABIC,
+                    AppLanguage.CHINESE_SIMPLIFIED,
+                    AppLanguage.CHINESE_TRADITIONAL,
+                    AppLanguage.HINDI,
+                    AppLanguage.INDONESIAN,
+                    AppLanguage.MALAY,
+                    AppLanguage.JAPANESE,
+                    AppLanguage.KOREAN,
+                    AppLanguage.VIETNAMESE,
+                    AppLanguage.THAI,
+                    AppLanguage.FILIPINO
+                )
+                base.copy(
+                    author = if (isAsianOrRtl) asianAuthorStringsFor(lang) else europeanAuthorStringsFor(lang),
+                    templates = if (isAsianOrRtl) asianTemplateStringsFor(lang) else europeanTemplateStringsFor(lang)
+                )
+            }
+    }
+
+    fun stringsFor(language: AppLanguage): AppStrings {
+        val target = if (language == AppLanguage.SYSTEM) {
+            AppLanguage.fromDeviceLocale(Locale.getDefault())
+        } else {
+            language
+        }
+        return resolvedCache[target] ?: EnglishStrings.copy(
+            author = europeanAuthorStringsFor(AppLanguage.ENGLISH),
+            templates = EnglishTemplateStrings
+        )
     }
 
     fun resolve(

@@ -1909,6 +1909,84 @@ class DiscEngineFormatTests {
         assertFalse(effectiveSystemJa.isRtl)
         assertEquals(JapaneseStrings.navHome, jaStrings.navHome)
     }
+
+    @Test
+    fun `author iso and templates strings are localized across all 26 languages`() {
+        val concreteLanguages = AppLanguage.entries.filter { it != AppLanguage.SYSTEM }
+        val en = AppLocalization.stringsFor(AppLanguage.ENGLISH)
+
+        assertEquals("Untitled Optical Disc", en.author.untitledDisc)
+        assertEquals("Compression Ratio", en.author.compressionRatioTitle)
+        assertEquals("Copy Protection", en.author.copyProtectionTitle)
+        assertEquals("CD Templates", en.templates.categoryCd)
+        assertEquals("DVD Templates", en.templates.categoryDvd)
+        assertEquals("Boot & High-Capacity", en.templates.categorySpecial)
+
+        val expectedTemplateIds = DiscTemplateId.entries.toSet()
+
+        concreteLanguages.forEach { lang ->
+            val s = AppLocalization.stringsFor(lang)
+
+            // Author extended pack completeness
+            assertTrue("${lang.name} untitledDisc blank", s.author.untitledDisc.isNotBlank())
+            assertTrue("${lang.name} compressionRatioTitle blank", s.author.compressionRatioTitle.isNotBlank())
+            assertTrue("${lang.name} copyProtectionTitle blank", s.author.copyProtectionTitle.isNotBlank())
+            assertTrue("${lang.name} directoryTree blank", s.author.directoryTree.isNotBlank())
+            assertTrue("${lang.name} emptyFolderTitle blank", s.author.emptyFolderTitle.isNotBlank())
+            assertTrue("${lang.name} volumeProjectMetadata blank", s.author.volumeProjectMetadata.isNotBlank())
+            assertTrue("${lang.name} outputContainerFormat blank", s.author.outputContainerFormat.isNotBlank())
+            assertTrue("${lang.name} elToritoBootableDisc blank", s.author.elToritoBootableDisc.isNotBlank())
+            assertEquals(
+                "${lang.name} missing FileSystemPreset descriptions",
+                FileSystemPreset.entries.toSet(),
+                s.author.presetDescriptions.keys
+            )
+            assertTrue(s.author.presetDescriptions.values.all { it.isNotBlank() })
+
+            // Templates pack completeness for all 16 templates and 3 categories
+            assertTrue("${lang.name} categoryCd blank", s.templates.categoryCd.isNotBlank())
+            assertTrue("${lang.name} categoryDvd blank", s.templates.categoryDvd.isNotBlank())
+            assertTrue("${lang.name} categorySpecial blank", s.templates.categorySpecial.isNotBlank())
+            assertEquals(
+                "${lang.name} missing template localizations",
+                expectedTemplateIds,
+                s.templates.items.keys
+            )
+            s.templates.items.forEach { (id, text) ->
+                assertTrue("${lang.name} ${id.name} title blank", text.title.isNotBlank())
+                assertTrue("${lang.name} ${id.name} subtitle blank", text.subtitle.isNotBlank())
+                assertTrue("${lang.name} ${id.name} description blank", text.description.isNotBlank())
+            }
+
+            if (lang != AppLanguage.ENGLISH) {
+                assertNotEquals("${lang.name} untitledDisc still English", en.author.untitledDisc, s.author.untitledDisc)
+                assertNotEquals("${lang.name} compressionRatioTitle still English", en.author.compressionRatioTitle, s.author.compressionRatioTitle)
+                assertNotEquals("${lang.name} copyProtectionTitle still English", en.author.copyProtectionTitle, s.author.copyProtectionTitle)
+                assertNotEquals("${lang.name} directoryTree still English", en.author.directoryTree, s.author.directoryTree)
+                assertNotEquals("${lang.name} categoryCd still English", en.templates.categoryCd, s.templates.categoryCd)
+                assertNotEquals(
+                    "${lang.name} BLANK_DATA_CD description still English",
+                    en.templates.templateFor(DiscTemplateId.BLANK_DATA_CD)?.description,
+                    s.templates.templateFor(DiscTemplateId.BLANK_DATA_CD)?.description
+                )
+                assertNotEquals(
+                    "${lang.name} VCD_2_0 description still English",
+                    en.templates.templateFor(DiscTemplateId.VCD_2_0)?.description,
+                    s.templates.templateFor(DiscTemplateId.VCD_2_0)?.description
+                )
+                assertNotEquals(
+                    "${lang.name} BLANK_DATA_CD title still English",
+                    en.templates.templateFor(DiscTemplateId.BLANK_DATA_CD)?.title,
+                    s.templates.templateFor(DiscTemplateId.BLANK_DATA_CD)?.title
+                )
+                assertNotEquals(
+                    "${lang.name} AUDIO_CD description still English",
+                    en.templates.templateFor(DiscTemplateId.AUDIO_CD)?.description,
+                    s.templates.templateFor(DiscTemplateId.AUDIO_CD)?.description
+                )
+            }
+        }
+    }
 }
 
 

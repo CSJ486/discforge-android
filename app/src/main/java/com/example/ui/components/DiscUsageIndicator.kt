@@ -194,7 +194,7 @@ fun DiscUsageIndicator(
             ) {
                 val infoText = buildList {
                     if (fileCount > 0 || folderCount > 0) {
-                        add("$fileCount files • $folderCount folders")
+                        add("$fileCount ${strings.author.filesUnit} • $folderCount ${strings.author.foldersUnit}")
                     }
                     if (!sectorSummary.isNullOrBlank()) {
                         add(sectorSummary)
@@ -235,7 +235,7 @@ fun DiscUsageIndicator(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "Added files exceed selected $targetCategory capacity by ${CapacityCalculator.formatBytes(overageBytes)}. Switch to DVD, Blu-ray, or Custom Capacity.",
+                        text = "${strings.author.overCapacityWarningPrefix} $targetCategory ${strings.author.overCapacityWarningMid} ${CapacityCalculator.formatBytes(overageBytes)}. ${strings.author.overCapacityWarningSuffix}",
                         style = MaterialTheme.typography.bodySmall,
                         color = LaserError,
                         modifier = Modifier.padding(10.dp)
@@ -265,7 +265,7 @@ fun DiscUsageIndicator(
         estimatedImageBytes = stats.estimatedImageBytes,
         fileCount = stats.fileCount,
         folderCount = stats.folderCount,
-        sectorSummary = "${stats.totalSectorsRequired} / ${stats.discTotalSectors} sectors (${capacityConfig.sectorMode.userDataBytes} B)",
+        sectorSummary = "${stats.totalSectorsRequired} / ${stats.discTotalSectors} ${LocalAppStrings.current.author.sectorsUnit} (${capacityConfig.sectorMode.userDataBytes} B)",
         exceedsCapacity = stats.exceedsCapacity,
         modifier = modifier,
         onChangeCapacityClick = onChangeCapacityClick

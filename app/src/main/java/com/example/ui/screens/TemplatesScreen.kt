@@ -63,7 +63,7 @@ fun TemplatesScreen(
                     FilterChip(
                         selected = selectedCategory == cat,
                         onClick = { selectedCategory = cat },
-                        label = { Text(cat.label) }
+                        label = { Text(strings.templates.categoryLabel(cat)) }
                     )
                 }
             }
@@ -97,6 +97,11 @@ fun TemplatesScreen(
 
         items(filtered, key = { it.id.name }) { tpl ->
             val isActive = tpl.id == activeTemplateId
+            val loc = strings.templates.templateFor(tpl.id)
+            val displayTitle = loc?.title ?: tpl.title
+            val displaySubtitle = loc?.subtitle ?: tpl.subtitle
+            val displayDescription = loc?.description ?: tpl.description
+            val displayCompliance = loc?.complianceNote ?: tpl.complianceNote
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -118,7 +123,7 @@ fun TemplatesScreen(
                     ) {
                         Icon(
                             imageVector = templateIcon(tpl.id),
-                            contentDescription = tpl.title,
+                            contentDescription = displayTitle,
                             tint = MaterialTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.padding(12.dp).size(26.dp)
                         )
@@ -129,18 +134,18 @@ fun TemplatesScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(tpl.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                            Text(displayTitle, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                             if (isActive) {
                                 AssistChip(onClick = {}, label = { Text(strings.activeChip) })
                             }
                         }
                         Text(
-                            tpl.subtitle,
+                            displaySubtitle,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary
                         )
-                        Text(tpl.description, style = MaterialTheme.typography.bodySmall)
-                        tpl.complianceNote?.let { note ->
+                        Text(displayDescription, style = MaterialTheme.typography.bodySmall)
+                        displayCompliance?.let { note ->
                             Surface(
                                 color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f),
                                 shape = MaterialTheme.shapes.small

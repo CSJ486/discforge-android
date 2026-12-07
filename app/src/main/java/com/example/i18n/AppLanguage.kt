@@ -1,6 +1,9 @@
 package com.example.i18n
 
 import androidx.compose.runtime.staticCompositionLocalOf
+import com.example.model.DiscTemplateCategory
+import com.example.model.DiscTemplateId
+import com.example.model.FileSystemPreset
 import java.util.Locale
 
 enum class AppLanguage(
@@ -86,6 +89,154 @@ enum class AppLanguage(
         }
     }
 }
+
+data class LocalizedTemplateText(
+    val title: String,
+    val subtitle: String,
+    val description: String,
+    val complianceNote: String? = null
+)
+
+data class TemplatesStrings(
+    val categoryCd: String = "CD Templates",
+    val categoryDvd: String = "DVD Templates",
+    val categorySpecial: String = "Boot & High-Capacity",
+    val items: Map<DiscTemplateId, LocalizedTemplateText> = emptyMap()
+) {
+    fun categoryLabel(category: DiscTemplateCategory): String = when (category) {
+        DiscTemplateCategory.CD -> categoryCd
+        DiscTemplateCategory.DVD -> categoryDvd
+        DiscTemplateCategory.SPECIAL -> categorySpecial
+    }
+
+    fun templateFor(id: DiscTemplateId): LocalizedTemplateText? = items[id]
+}
+
+data class AuthorExtendedStrings(
+    val untitledDisc: String = "Untitled Optical Disc",
+    val filesUnit: String = "files",
+    val foldersUnit: String = "folders",
+    val sectorsUnit: String = "sectors",
+    val overCapacityWarningPrefix: String = "Added files exceed selected",
+    val overCapacityWarningMid: String = "capacity by",
+    val overCapacityWarningSuffix: String = "Switch to DVD, Blu-ray, or Custom Capacity.",
+
+    // Compression Ratio Card
+    val compressionRatioTitle: String = "Compression Ratio",
+    val autoContentBased: String = "Auto (Content-Based)",
+    val manualTargetOverride: String = "Manual Target Override",
+    val autoChip: String = "Auto",
+    val autoAddFilesBadge: String = "Auto (Add files)",
+    val manualBadgeSuffix: String = "Manual",
+    val savedSuffix: String = "saved",
+    val ratioPercentLabel: String = "Ratio %",
+    val payloadLabel: String = "Payload",
+    val estArchiveLabel: String = "Est. Archive (.zip/.7z)",
+    val compressibleLabel: String = "Compressible",
+    val preCompressedLabel: String = "Pre-compressed",
+    val compressionEmptyNote: String = "Depends heavily on what is inside the disc image rather than the .ISO format itself — add files to estimate.",
+    val compressionHighNote: String = "High compressibility — payload is mostly text, scripts, executables, disk images, or uncompressed PCM.",
+    val compressionMixedNote: String = "Mixed payload — contains both compressible data and pre-compressed media/archives.",
+    val compressionLowNote: String = "Low compressibility — payload is mostly pre-compressed video, audio, images, or ZIP/7z archives (near 1:1 inside .ISO).",
+    val compressionManualPrefix: String = "Manual compression ratio set to",
+    val compressionManualTargetApplied: String = "target size reduction applied to payload.",
+    val compressionManualAddFilesSuffix: String = "reduction — add files to apply to disc payload.",
+    val compressionFooterNote: String = "Note: Compression ratio depends heavily on what files are inside the disc image rather than the .ISO format itself.",
+
+    // Content Tab Search / Sort / Empty / Tree / Menus / Dialogs
+    val directoryTree: String = "Directory Tree",
+    val bootImageMissingTitle: String = "El Torito Boot Image Missing",
+    val bootImageMissingDesc: String = "Select a .img/.ima/.imz/.bin/.efi boot image (or build a DOS floppy in Floppy Creator) so VMs can boot this disc.",
+    val bootSetupButton: String = "Boot Setup",
+    val searchFilesHint: String = "Search disc files...",
+    val sortLabel: String = "Sort:",
+    val sortName: String = "Name",
+    val sortSize: String = "Size",
+    val sortType: String = "Type",
+    val itemsUnit: String = "items",
+    val emptyFolderTitle: String = "Folder is empty",
+    val emptyAudioTitle: String = "No audio tracks yet",
+    val dropFilesTitle: String = "Drop files here to add to disc",
+    val dropAudioTitle: String = "Drop audio tracks here",
+    val emptyFolderDesc: String = "Tap Add Files, Add Folder, or drag and drop files directly into this workspace.",
+    val emptyAudioDesc: String = "Tap Add Audio Tracks or drag & drop .wav (16-bit), .mp3, .aiff/.aif, .m4a, .wma, .flac, or .ogg tracks. Audio CDs use sequential tracks without folders.",
+    val clearWorkspaceTitle: String = "Clear Workspace",
+    val clearWorkspaceDesc: String = "Remove all files and folders from this authoring session?",
+    val clearVerb: String = "Clear",
+    val cancelVerb: String = "Cancel",
+    val createVerb: String = "Create",
+    val saveVerb: String = "Save",
+    val applyVerb: String = "Apply",
+    val okVerb: String = "OK",
+    val createFolderTitle: String = "Create Folder",
+    val folderNameLabel: String = "Folder name",
+    val renameItemTitle: String = "Rename Item",
+    val newNameLabel: String = "New name",
+    val moveToTitle: String = "Move to",
+    val menuRename: String = "Rename",
+    val menuMoveToFolder: String = "Move to Folder",
+    val menuFileInfo: String = "File Info",
+    val menuRemove: String = "Remove",
+    val menuConvertWav: String = "Convert & Export 16-bit WAV",
+    val menuMetadataSubcodes: String = "Metadata & Subcodes",
+
+    // Filesystem & Info Tab + Copy Protection
+    val volumeProjectMetadata: String = "Volume & Project Metadata",
+    val changeTemplate: String = "Change Template",
+    val projectNameLabel: String = "Project Name",
+    val volumeLabelField: String = "Disc Volume Label",
+    val systemIdLabel: String = "System Identifier",
+    val publisherIdLabel: String = "Publisher Identifier",
+    val applicationIdLabel: String = "Application Identifier",
+    val filesystemArchitecture: String = "Filesystem Architecture",
+    val isoLevelExtensions: String = "ISO 9660 Level & Extensions",
+    val jolietExtensionToggle: String = "Joliet Unicode Extension (64 chars)",
+    val rockRidgeExtensionToggle: String = "Rock Ridge POSIX Extension (SUSP/NM)",
+    val includeUdfToggle: String = "Include UDF Bridge / Volume",
+    val udfRevisionTitle: String = "UDF Revision",
+    val copyProtectionTitle: String = "Copy Protection",
+    val onWord: String = "On",
+    val offWord: String = "Off",
+    val copyProtectionActiveSub: String = "ECMA-119 PVD Copyright Marker & Protection Flag Active",
+    val copyProtectionInactiveSub: String = "Standard unprotected optical data sectors",
+    val copyProtectionDesc: String = "Optical discs (CD, DVD, or console discs) can include anti-copying mechanisms in their data structure, file layout, or encryption. Standard .ISO files only capture plain 2048-byte data sectors, so they often fail to preserve physical/low-level protections without raw formats like BIN/CUE or MDF/MDS.",
+    val copyProtectionIsoModeNote: String = "Plain .ISO mode: DiscForge will stamp the ECMA-119 PVD Copyright/Protection identifier (COPY_PROTECTED_MEDIA;1), but 2048-byte .ISO sectors cannot hold raw subchannel or EDC/ECC protection rings.",
+    val copyProtectionBinCueNote: String = "Raw BIN/CUE (2352 B/sector) active: Sync headers, EDC fields, PVD protection identifier, and CUE protection remarks (REM COPY_PROTECTION ON) will be written.",
+    val switchToBinCueButton: String = "Switch to BIN/CUE (2352 B/sector)",
+    val preserveLegacyAutorunTitle: String = "Preserve Legacy Windows Autorun Files",
+    val preserveLegacyAutorunDesc: String = "Includes AUTORUN.INF, VCD_PLAY.EXE, and desktop.ini from the VCD archive (never executed).",
+
+    // Boot & Output Tab
+    val outputContainerFormat: String = "Output Container Format",
+    val isoOutputDesc: String = "Single 2048 B/sector optical image for data CD/DVD/BD.",
+    val binCueOutputDesc: String = "Raw 2352 B/sector image + CUE sheet for Audio CD (CD-DA 16-bit PCM) & VCD Mode 2 XA.",
+    val binCueTrackMode: String = "BIN/CUE Track Mode",
+    val cueSheetEditorTitle: String = ".CUE Sheet Editor",
+    val cueSyntaxValid: String = "Syntax valid • Ready for .BIN+.CUE export",
+    val syncTracks: String = "Sync Tracks",
+    val loadCue: String = "Load .CUE",
+    val saveCue: String = "Save .CUE",
+    val cueSheetScriptLabel: String = "CUE Sheet Script (.cue)",
+    val audioCdNoBootNotice: String = "Audio CD (Red Book CD-DA) outputs 16-bit 44.1 kHz PCM tracks as .BIN + .CUE. El Torito bootable disc options are disabled for Audio CDs.",
+    val audioCdMetadataSubcodesTitle: String = "Audio CD Disc Metadata & Subcodes",
+    val editMetadataButton: String = "Edit Metadata",
+    val elToritoBootableDisc: String = "El Torito Bootable Disc",
+    val elToritoDesc: String = "Generates a Boot Record Volume Descriptor and Validation Boot Catalog (requires ISO 9660).",
+    val selectBootImage: String = "Select Boot Image (.img / .ima / .imz / .bin / .bif / .efi)",
+    val noBootImageAttached: String = "No boot image attached yet. VMs (MS-DOS, Windows 9x/ME, Linux) require an El Torito floppy (.img/.ima/.imz) or bootloader (.bin/.bif) to boot.",
+    val openFloppyCreator: String = "Open Floppy Creator",
+    val bootPlatformTitle: String = "Boot Platform",
+    val emulationModeTitle: String = "Emulation Mode",
+    val patchBootInfoTable: String = "Patch Boot Info Table",
+    val patchBootInfoDesc: String = "Required for ISOLINUX, SYSLINUX & GRUB2 (cdboot/eltorito.img).",
+    val sectorsToLoadLabel: String = "Sectors to Load (512B)",
+    val loadSegmentLabel: String = "Load Segment (Hex)",
+    val dualBiosUefiTitle: String = "Dual BIOS + UEFI Boot (Optional)",
+    val addSecondaryEfi: String = "Add Secondary UEFI Boot Image (efisys.bin)",
+    val configureCapacityPadding: String = "Configure Disc Capacity & Padding",
+
+    val presetDescriptions: Map<FileSystemPreset, String> = emptyMap()
+)
 
 data class AppStrings(
     // Navigation & Destination Titles
@@ -225,7 +376,11 @@ data class AppStrings(
     val aboutTitle: String,
     val creatorTitle: String,
     val followSocial: String,
-    val close: String
+    val close: String,
+
+    // Extended Author ISO & Templates Packs
+    val author: AuthorExtendedStrings = AuthorExtendedStrings(),
+    val templates: TemplatesStrings = TemplatesStrings()
 )
 
 val LocalAppStrings = staticCompositionLocalOf { EnglishStrings }

@@ -147,8 +147,13 @@ fun DashboardScreen(
                             style = MaterialTheme.typography.headlineMedium,
                             color = Color.White
                         )
+                        val displayProjectName = if (projectState.projectName.isBlank() || projectState.projectName == "Untitled Optical Disc") {
+                            strings.author.untitledDisc
+                        } else {
+                            projectState.projectName
+                        }
                         Text(
-                            text = "${projectState.projectName} • ${projectState.fsConfig.summaryLabel()}",
+                            text = "$displayProjectName • ${projectState.fsConfig.summaryLabel()}",
                             style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFFCBD5E1),
                             maxLines = 1,

@@ -137,8 +137,13 @@ fun AuthoringScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
+                        val displayProjectName = if (state.projectName.isBlank() || state.projectName == "Untitled Optical Disc") {
+                            strings.author.untitledDisc
+                        } else {
+                            state.projectName
+                        }
                         Text(
-                            text = state.projectName.ifBlank { "Untitled Disc" },
+                            text = displayProjectName,
                             style = MaterialTheme.typography.titleMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -186,8 +191,13 @@ fun AuthoringScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
+                        val displayProjectName = if (state.projectName.isBlank() || state.projectName == "Untitled Optical Disc") {
+                            strings.author.untitledDisc
+                        } else {
+                            state.projectName
+                        }
                         Text(
-                            text = state.projectName.ifBlank { "Untitled Disc" },
+                            text = displayProjectName,
                             style = MaterialTheme.typography.titleMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -318,10 +328,11 @@ fun AuthoringScreen(
     }
 
     if (showClearConfirmDialog) {
+        val a = strings.author
         AlertDialog(
             onDismissRequest = { showClearConfirmDialog = false },
-            title = { Text("Clear Workspace") },
-            text = { Text("Remove all files and folders from this authoring session?") },
+            title = { Text(a.clearWorkspaceTitle) },
+            text = { Text(a.clearWorkspaceDesc) },
             confirmButton = {
                 Button(
                     onClick = {
@@ -329,24 +340,25 @@ fun AuthoringScreen(
                         showClearConfirmDialog = false
                     },
                     modifier = Modifier.testTag("confirm_clear_workspace_button")
-                ) { Text("Clear") }
+                ) { Text(a.clearVerb) }
             },
             dismissButton = {
-                TextButton(onClick = { showClearConfirmDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showClearConfirmDialog = false }) { Text(a.cancelVerb) }
             }
         )
     }
 
     if (showNewFolderDialog) {
+        val a = strings.author
         var folderName by remember { mutableStateOf("NewFolder") }
         AlertDialog(
             onDismissRequest = { showNewFolderDialog = false },
-            title = { Text("Create Folder") },
+            title = { Text(a.createFolderTitle) },
             text = {
                 OutlinedTextField(
                     value = folderName,
                     onValueChange = { folderName = it },
-                    label = { Text("Folder name") },
+                    label = { Text(a.folderNameLabel) },
                     singleLine = true,
                     modifier = Modifier.testTag("new_folder_name_input")
                 )
@@ -358,24 +370,25 @@ fun AuthoringScreen(
                         showNewFolderDialog = false
                     },
                     modifier = Modifier.testTag("confirm_new_folder_button")
-                ) { Text("Create") }
+                ) { Text(a.createVerb) }
             },
             dismissButton = {
-                TextButton(onClick = { showNewFolderDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showNewFolderDialog = false }) { Text(a.cancelVerb) }
             }
         )
     }
 
     renameTarget?.let { entry ->
+        val a = strings.author
         var newName by remember(entry.id) { mutableStateOf(entry.name) }
         AlertDialog(
             onDismissRequest = { renameTarget = null },
-            title = { Text("Rename Item") },
+            title = { Text(a.renameItemTitle) },
             text = {
                 OutlinedTextField(
                     value = newName,
                     onValueChange = { newName = it },
-                    label = { Text("New name") },
+                    label = { Text(a.newNameLabel) },
                     singleLine = true
                 )
             },
@@ -383,19 +396,20 @@ fun AuthoringScreen(
                 Button(onClick = {
                     onRenameEntry(entry.id, newName)
                     renameTarget = null
-                }) { Text("Save") }
+                }) { Text(a.saveVerb) }
             },
             dismissButton = {
-                TextButton(onClick = { renameTarget = null }) { Text("Cancel") }
+                TextButton(onClick = { renameTarget = null }) { Text(a.cancelVerb) }
             }
         )
     }
 
     moveTarget?.let { entry ->
+        val a = strings.author
         val allFolders = remember(state.rootFolder) { DiscTreeManager.getAllFolders(state.rootFolder) }
         AlertDialog(
             onDismissRequest = { moveTarget = null },
-            title = { Text("Move '${entry.name}' to...") },
+            title = { Text("${a.moveToTitle}: ${entry.name}") },
             text = {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     for ((folder, path) in allFolders) {
@@ -414,30 +428,31 @@ fun AuthoringScreen(
             },
             confirmButton = {},
             dismissButton = {
-                TextButton(onClick = { moveTarget = null }) { Text("Close") }
+                TextButton(onClick = { moveTarget = null }) { Text(strings.close) }
             }
         )
     }
 
     infoTarget?.let { entry ->
+        val a = strings.author
         AlertDialog(
             onDismissRequest = { infoTarget = null },
             title = { Text(entry.name) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Type: ${if (entry is DiscFolder) "Folder" else "${(entry as DiscFile).extension.ifBlank { "BIN" }} File"}")
+                    Text("${a.sortType}: ${if (entry is DiscFolder) a.foldersUnit else "${(entry as DiscFile).extension.ifBlank { "BIN" }}"}")
                     val size = when (entry) {
                         is DiscFile -> entry.source.sizeBytes
                         is DiscFolder -> DiscTreeManager.computeFolderSize(entry)
                     }
-                    Text("Size: ${CapacityCalculator.formatBytes(size)} ($size bytes)")
+                    Text("${a.sortSize}: ${CapacityCalculator.formatBytes(size)} ($size B)")
                     if (entry is DiscFolder) {
-                        Text("Items: ${entry.children.size}")
+                        Text("${a.itemsUnit}: ${entry.children.size}")
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { infoTarget = null }) { Text("OK") }
+                TextButton(onClick = { infoTarget = null }) { Text(a.okVerb) }
             }
         )
     }
@@ -544,7 +559,7 @@ private fun DiscContentTab(
                 ) {
                     item {
                         Text(
-                            "Directory Tree",
+                            strings.author.directoryTree,
                             style = MaterialTheme.typography.titleSmall,
                             modifier = Modifier.padding(bottom = 6.dp)
                         )
@@ -641,6 +656,11 @@ private fun DiscContentTab(
             }
 
             state.vcdComplianceNote?.let { note ->
+                val localizedNote = if (state.activeTemplate != null && state.activeTemplate.id != DiscTemplateId.VCD_2_0) {
+                    strings.templates.templateFor(state.activeTemplate.id)?.complianceNote ?: note
+                } else {
+                    note
+                }
                 item(key = "vcd_compliance_note") {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
@@ -657,7 +677,7 @@ private fun DiscContentTab(
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = note,
+                                text = localizedNote,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onTertiaryContainer
                             )
@@ -680,14 +700,14 @@ private fun DiscContentTab(
                         ) {
                             Icon(Icons.Filled.Warning, contentDescription = null, tint = LaserWarning, modifier = Modifier.size(18.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("El Torito Boot Image Missing", style = MaterialTheme.typography.titleSmall)
+                                Text(strings.author.bootImageMissingTitle, style = MaterialTheme.typography.titleSmall)
                                 Text(
-                                    "Select a .img/.ima/.imz/.bin/.efi boot image (or build a DOS floppy in Floppy Creator) so VMs can boot this disc.",
+                                    strings.author.bootImageMissingDesc,
                                     style = MaterialTheme.typography.bodySmall
                                 )
                             }
                             TextButton(onClick = onOpenBootTab) {
-                                Text("Boot Setup")
+                                Text(strings.author.bootSetupButton)
                             }
                         }
                     }
@@ -765,6 +785,7 @@ private fun DiscContentTab(
 
             // Full-width Search input + Sort chips stacked cleanly below (prevents narrow-screen squishing)
             item(key = "search_sort_row") {
+                val a = strings.author
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -772,12 +793,12 @@ private fun DiscContentTab(
                     OutlinedTextField(
                         value = state.searchQuery,
                         onValueChange = onSearchChange,
-                        placeholder = { Text("Search disc files...") },
+                        placeholder = { Text(a.searchFilesHint) },
                         leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                         trailingIcon = {
                             if (state.searchQuery.isNotEmpty()) {
                                 IconButton(onClick = { onSearchChange("") }) {
-                                    Icon(Icons.Filled.Clear, contentDescription = "Clear search")
+                                    Icon(Icons.Filled.Clear, contentDescription = a.clearVerb)
                                 }
                             }
                         },
@@ -794,14 +815,14 @@ private fun DiscContentTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Sort:",
+                            text = a.sortLabel,
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         listOf(
-                            DiscSortField.NAME to "Name",
-                            DiscSortField.SIZE to "Size",
-                            DiscSortField.TYPE to "Type"
+                            DiscSortField.NAME to a.sortName,
+                            DiscSortField.SIZE to a.sortSize,
+                            DiscSortField.TYPE to a.sortType
                         ).forEach { (field, label) ->
                             val isSelected = state.sortField == field
                             FilterChip(
@@ -848,7 +869,7 @@ private fun DiscContentTab(
                         }
                     }
                     Text(
-                        text = "${entriesToShow.size} items",
+                        text = "${entriesToShow.size} ${strings.author.itemsUnit}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(end = 4.dp)
@@ -916,20 +937,17 @@ private fun DiscContentTab(
                                 modifier = Modifier.size(40.dp)
                             )
                             Spacer(Modifier.height(8.dp))
+                            val a = strings.author
                             Text(
                                 text = when {
-                                    isDragHover -> if (isAudioCd) "Drop audio tracks here" else "Drop files here to add to disc"
-                                    isAudioCd -> "No audio tracks yet"
-                                    else -> "Folder is empty"
+                                    isDragHover -> if (isAudioCd) a.dropAudioTitle else a.dropFilesTitle
+                                    isAudioCd -> a.emptyAudioTitle
+                                    else -> a.emptyFolderTitle
                                 },
                                 style = MaterialTheme.typography.titleMedium
                             )
                             Text(
-                                text = if (isAudioCd) {
-                                    "Tap Add Audio Tracks or drag & drop .wav (16-bit), .mp3, .aiff/.aif, .m4a, .wma, .flac, or .ogg tracks. Audio CDs use sequential tracks without folders."
-                                } else {
-                                    "Tap Add Files, Add Folder, or drag and drop files directly into this workspace."
-                                },
+                                text = if (isAudioCd) a.emptyAudioDesc else a.emptyFolderDesc,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -987,6 +1005,8 @@ private fun DiscEntryRow(
     onInfo: () -> Unit,
     onRemove: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
+    val a = strings.author
     var menuExpanded by remember { mutableStateOf(false) }
 
     Card(
@@ -1020,7 +1040,7 @@ private fun DiscEntryRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 val subtitle = when (entry) {
-                    is DiscFolder -> "${entry.children.size} items • ${CapacityCalculator.formatBytes(DiscTreeManager.computeFolderSize(entry))}"
+                    is DiscFolder -> "${entry.children.size} ${a.itemsUnit} • ${CapacityCalculator.formatBytes(DiscTreeManager.computeFolderSize(entry))}"
                     is DiscFile -> {
                         val extLabel = entry.extension.ifBlank { "FILE" }
                         val audioTag = when {
@@ -1061,37 +1081,37 @@ private fun DiscEntryRow(
                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                     onEditTrackMeta?.let { editMeta ->
                         DropdownMenuItem(
-                            text = { Text("Metadata & Subcodes") },
+                            text = { Text(a.menuMetadataSubcodes) },
                             leadingIcon = { Icon(Icons.Filled.EditNote, contentDescription = null) },
                             onClick = { menuExpanded = false; editMeta() }
                         )
                     }
                     onExportWav?.let { exportAction ->
                         DropdownMenuItem(
-                            text = { Text("Convert & Export 16-bit WAV") },
+                            text = { Text(a.menuConvertWav) },
                             leadingIcon = { Icon(Icons.Filled.Transform, contentDescription = null) },
                             onClick = { menuExpanded = false; exportAction() }
                         )
                     }
                     DropdownMenuItem(
-                        text = { Text("Rename") },
+                        text = { Text(a.menuRename) },
                         leadingIcon = { Icon(Icons.Filled.DriveFileRenameOutline, contentDescription = null) },
                         onClick = { menuExpanded = false; onRename() }
                     )
                     if (!isAudioCd) {
                         DropdownMenuItem(
-                            text = { Text("Move to Folder") },
+                            text = { Text(a.menuMoveToFolder) },
                             leadingIcon = { Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = null) },
                             onClick = { menuExpanded = false; onMove() }
                         )
                     }
                     DropdownMenuItem(
-                        text = { Text("File Info") },
+                        text = { Text(a.menuFileInfo) },
                         leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null) },
                         onClick = { menuExpanded = false; onInfo() }
                     )
                     DropdownMenuItem(
-                        text = { Text("Remove") },
+                        text = { Text(a.menuRemove) },
                         leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null) },
                         onClick = { menuExpanded = false; onRemove() }
                     )
@@ -1121,6 +1141,7 @@ private fun FilesystemMetadataTab(
     onOpenAudioDiscMetadata: () -> Unit,
     onNavigateTemplates: () -> Unit
 ) {
+    val a = LocalAppStrings.current.author
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1141,12 +1162,12 @@ private fun FilesystemMetadataTab(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Audio CD Disc Metadata & Subcodes", style = MaterialTheme.typography.titleMedium)
+                        Text(a.audioCdMetadataSubcodesTitle, style = MaterialTheme.typography.titleMedium)
                         FilledTonalButton(
                             onClick = onOpenAudioDiscMetadata,
                             modifier = Modifier.testTag("edit_audio_disc_metadata_button")
                         ) {
-                            Text("Edit Metadata")
+                            Text(a.editMetadataButton)
                         }
                     }
                     Text(
@@ -1167,16 +1188,16 @@ private fun FilesystemMetadataTab(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Volume & Project Metadata", style = MaterialTheme.typography.titleMedium)
+            Text(a.volumeProjectMetadata, style = MaterialTheme.typography.titleMedium)
             TextButton(onClick = onNavigateTemplates) {
-                Text("Change Template")
+                Text(a.changeTemplate)
             }
         }
 
         OutlinedTextField(
             value = state.projectName,
             onValueChange = onProjectNameChange,
-            label = { Text("Project Name") },
+            label = { Text(a.projectNameLabel) },
             modifier = Modifier.fillMaxWidth().testTag("project_name_input"),
             singleLine = true
         )
@@ -1184,7 +1205,7 @@ private fun FilesystemMetadataTab(
         OutlinedTextField(
             value = state.metadata.volumeLabel,
             onValueChange = onVolumeLabelChange,
-            label = { Text("Disc Volume Label") },
+            label = { Text(a.volumeLabelField) },
             modifier = Modifier.fillMaxWidth().testTag("volume_label_input"),
             singleLine = true
         )
@@ -1192,27 +1213,27 @@ private fun FilesystemMetadataTab(
         OutlinedTextField(
             value = state.metadata.systemId,
             onValueChange = onSystemIdChange,
-            label = { Text("System Identifier") },
+            label = { Text(a.systemIdLabel) },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true
         )
         OutlinedTextField(
             value = state.metadata.publisherId,
             onValueChange = onPublisherIdChange,
-            label = { Text("Publisher Identifier") },
+            label = { Text(a.publisherIdLabel) },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true
         )
         OutlinedTextField(
             value = state.metadata.applicationId,
             onValueChange = onApplicationIdChange,
-            label = { Text("Application Identifier") },
+            label = { Text(a.applicationIdLabel) },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true
         )
 
         HorizontalDivider()
-        Text("Filesystem Architecture", style = MaterialTheme.typography.titleMedium)
+        Text(a.filesystemArchitecture, style = MaterialTheme.typography.titleMedium)
 
         FileSystemPreset.entries.forEach { preset ->
             val selected = state.fsConfig.preset == preset
@@ -1234,14 +1255,14 @@ private fun FilesystemMetadataTab(
                     RadioButton(selected = selected, onClick = { onSelectFsPreset(preset) })
                     Column {
                         Text(preset.displayName, style = MaterialTheme.typography.titleSmall)
-                        Text(preset.description, style = MaterialTheme.typography.bodySmall)
+                        Text(a.presetDescriptions[preset] ?: preset.description, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
         }
 
         if (state.fsConfig.usesIso9660) {
-            Text("ISO 9660 Level & Extensions", style = MaterialTheme.typography.titleSmall)
+            Text(a.isoLevelExtensions, style = MaterialTheme.typography.titleSmall)
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1259,7 +1280,7 @@ private fun FilesystemMetadataTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Joliet Unicode Extension (64 chars)", style = MaterialTheme.typography.bodyMedium)
+                Text(a.jolietExtensionToggle, style = MaterialTheme.typography.bodyMedium)
                 Switch(checked = state.fsConfig.usesJoliet, onCheckedChange = onToggleJoliet)
             }
             Row(
@@ -1267,7 +1288,7 @@ private fun FilesystemMetadataTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Rock Ridge POSIX Extension (SUSP/NM)", style = MaterialTheme.typography.bodyMedium)
+                Text(a.rockRidgeExtensionToggle, style = MaterialTheme.typography.bodyMedium)
                 Switch(checked = state.fsConfig.includeRockRidge, onCheckedChange = onToggleRockRidge)
             }
         }
@@ -1277,12 +1298,12 @@ private fun FilesystemMetadataTab(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Include UDF Bridge / Volume", style = MaterialTheme.typography.bodyMedium)
+            Text(a.includeUdfToggle, style = MaterialTheme.typography.bodyMedium)
             Switch(checked = state.fsConfig.usesUdf, onCheckedChange = onToggleUdf)
         }
 
         if (state.fsConfig.usesUdf) {
-            Text("UDF Revision", style = MaterialTheme.typography.titleSmall)
+            Text(a.udfRevisionTitle, style = MaterialTheme.typography.titleSmall)
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1316,9 +1337,9 @@ private fun FilesystemMetadataTab(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Preserve Legacy Windows Autorun Files", style = MaterialTheme.typography.titleSmall)
+                    Text(a.preserveLegacyAutorunTitle, style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "Includes AUTORUN.INF, VCD_PLAY.EXE, and desktop.ini from the VCD archive (never executed).",
+                        a.preserveLegacyAutorunDesc,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1355,6 +1376,7 @@ private fun BootAndOutputTab(
     onAttachWorkspaceFileAsBoot: (DiscFile) -> Unit,
     onNavigateCapacity: () -> Unit
 ) {
+    val a = LocalAppStrings.current.author
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1362,7 +1384,7 @@ private fun BootAndOutputTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text("Output Container Format", style = MaterialTheme.typography.titleMedium)
+        Text(a.outputContainerFormat, style = MaterialTheme.typography.titleMedium)
         OutputImageFormat.entries.forEach { fmt ->
             val selected = state.fsConfig.outputFormat == fmt
             Card(
@@ -1377,8 +1399,8 @@ private fun BootAndOutputTab(
                     Column {
                         Text(fmt.label, style = MaterialTheme.typography.titleSmall)
                         Text(
-                            if (fmt == OutputImageFormat.ISO) "Single 2048 B/sector optical image for data CD/DVD/BD."
-                            else "Raw 2352 B/sector image + CUE sheet for Audio CD (CD-DA 16-bit PCM) & VCD Mode 2 XA.",
+                            if (fmt == OutputImageFormat.ISO) a.isoOutputDesc
+                            else a.binCueOutputDesc,
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
@@ -1398,7 +1420,7 @@ private fun BootAndOutputTab(
 
         AnimatedVisibility(visible = state.fsConfig.outputFormat == OutputImageFormat.BIN_CUE) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("BIN/CUE Track Mode", style = MaterialTheme.typography.titleSmall)
+                Text(a.binCueTrackMode, style = MaterialTheme.typography.titleSmall)
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1431,10 +1453,10 @@ private fun BootAndOutputTab(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(".CUE Sheet Editor", style = MaterialTheme.typography.titleMedium)
+                                Text(a.cueSheetEditorTitle, style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    if (cueIssues.isEmpty()) "Syntax valid • Ready for .BIN+.CUE export"
-                                    else "${cueIssues.size} issue(s): ${cueIssues.first()}",
+                                    if (cueIssues.isEmpty()) a.cueSyntaxValid
+                                    else "${cueIssues.size}: ${cueIssues.first()}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (cueIssues.isEmpty()) LaserSuccess else LaserWarning
                                 )
@@ -1456,7 +1478,7 @@ private fun BootAndOutputTab(
                             ) {
                                 Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Sync Tracks")
+                                Text(a.syncTracks)
                             }
                             OutlinedButton(
                                 onClick = onLoadCueFile,
@@ -1464,7 +1486,7 @@ private fun BootAndOutputTab(
                             ) {
                                 Icon(Icons.Filled.FileOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Load .CUE")
+                                Text(a.loadCue)
                             }
                             OutlinedButton(
                                 onClick = onSaveCueFile,
@@ -1472,14 +1494,14 @@ private fun BootAndOutputTab(
                             ) {
                                 Icon(Icons.Filled.SaveAs, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Save .CUE")
+                                Text(a.saveCue)
                             }
                         }
 
                         OutlinedTextField(
                             value = state.cueSheetText,
                             onValueChange = onCueSheetChange,
-                            label = { Text("CUE Sheet Script (.cue)") },
+                            label = { Text(a.cueSheetScriptLabel) },
                             placeholder = { Text("FILE \"disc_image.bin\" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00") },
                             minLines = 6,
                             maxLines = 14,
@@ -1513,7 +1535,7 @@ private fun BootAndOutputTab(
                         tint = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        "Audio CD (Red Book CD-DA) outputs 16-bit 44.1 kHz PCM tracks as .BIN + .CUE. El Torito bootable disc options are disabled for Audio CDs.",
+                        a.audioCdNoBootNotice,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1527,9 +1549,9 @@ private fun BootAndOutputTab(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("El Torito Bootable Disc", style = MaterialTheme.typography.titleMedium)
+                    Text(a.elToritoBootableDisc, style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Generates a Boot Record Volume Descriptor and Validation Boot Catalog (requires ISO 9660).",
+                        a.elToritoDesc,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1551,9 +1573,9 @@ private fun BootAndOutputTab(
                         Spacer(Modifier.width(8.dp))
                         Text(
                             if (state.bootConfig.bootImageSource != null) {
-                                "Boot Image: ${state.bootConfig.bootImageName} (${CapacityCalculator.formatBytes(state.bootConfig.bootImageSize)})"
+                                "${state.bootConfig.bootImageName} (${CapacityCalculator.formatBytes(state.bootConfig.bootImageSize)})"
                             } else {
-                                "Select Boot Image (.img / .ima / .imz / .bin / .bif / .efi)"
+                                a.selectBootImage
                             }
                         )
                     }
@@ -1582,7 +1604,7 @@ private fun BootAndOutputTab(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    "No boot image attached yet. VMs (MS-DOS, Windows 9x/ME, Linux) require an El Torito floppy (.img/.ima/.imz) or bootloader (.bin/.bif) to boot.",
+                                    a.noBootImageAttached,
                                     style = MaterialTheme.typography.bodySmall
                                 )
                                 Row(
@@ -1595,11 +1617,11 @@ private fun BootAndOutputTab(
                                     ) {
                                         Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Open Floppy Creator")
+                                        Text(a.openFloppyCreator)
                                     }
                                     candidateBootFiles.forEach { cand ->
                                         OutlinedButton(onClick = { onAttachWorkspaceFileAsBoot(cand) }) {
-                                            Text("Use ${cand.name}")
+                                            Text(cand.name)
                                         }
                                     }
                                 }
@@ -1607,7 +1629,7 @@ private fun BootAndOutputTab(
                         }
                     }
 
-                Text("Boot Platform", style = MaterialTheme.typography.titleSmall)
+                Text(a.bootPlatformTitle, style = MaterialTheme.typography.titleSmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     BootPlatform.entries.forEach { platform ->
                         FilterChip(
@@ -1618,7 +1640,7 @@ private fun BootAndOutputTab(
                     }
                 }
 
-                Text("Emulation Mode", style = MaterialTheme.typography.titleSmall)
+                Text(a.emulationModeTitle, style = MaterialTheme.typography.titleSmall)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1642,9 +1664,9 @@ private fun BootAndOutputTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Patch Boot Info Table", style = MaterialTheme.typography.bodyMedium)
+                            Text(a.patchBootInfoTable, style = MaterialTheme.typography.bodyMedium)
                             Text(
-                                "Required for ISOLINUX, SYSLINUX & GRUB2 (cdboot/eltorito.img).",
+                                a.patchBootInfoDesc,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1677,7 +1699,7 @@ private fun BootAndOutputTab(
                                     if (v in 1..65535) onSectorsToLoadChange(v)
                                 }
                             },
-                            label = { Text("Sectors to Load (512B)") },
+                            label = { Text(a.sectorsToLoadLabel) },
                             singleLine = true,
                             modifier = Modifier.weight(1f).testTag("boot_sectors_input")
                         )
@@ -1688,7 +1710,7 @@ private fun BootAndOutputTab(
                                 segInput = filtered
                                 filtered.toIntOrNull(16)?.let { onLoadSegmentChange(it) }
                             },
-                            label = { Text("Load Segment (Hex)") },
+                            label = { Text(a.loadSegmentLabel) },
                             singleLine = true,
                             modifier = Modifier.weight(1f).testTag("boot_segment_input")
                         )
@@ -1710,7 +1732,7 @@ private fun BootAndOutputTab(
 
                 if (state.bootConfig.platform == BootPlatform.X86_BIOS) {
                     HorizontalDivider()
-                    Text("Dual BIOS + UEFI Boot (Optional)", style = MaterialTheme.typography.titleSmall)
+                    Text(a.dualBiosUefiTitle, style = MaterialTheme.typography.titleSmall)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1726,7 +1748,7 @@ private fun BootAndOutputTab(
                                 if (state.bootConfig.secondaryEfiSource != null) {
                                     "UEFI: ${state.bootConfig.secondaryEfiName} (${CapacityCalculator.formatBytes(state.bootConfig.secondaryEfiSize)})"
                                 } else {
-                                    "Add Secondary UEFI Boot Image (efisys.bin)"
+                                    a.addSecondaryEfi
                                 },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -1734,7 +1756,7 @@ private fun BootAndOutputTab(
                         }
                         if (state.bootConfig.secondaryEfiSource != null) {
                             IconButton(onClick = onClearSecondaryEfiImage) {
-                                Icon(Icons.Filled.Clear, contentDescription = "Remove UEFI boot image")
+                                Icon(Icons.Filled.Clear, contentDescription = a.menuRemove)
                             }
                         }
                     }
@@ -1747,7 +1769,7 @@ private fun BootAndOutputTab(
         OutlinedButton(onClick = onNavigateCapacity, modifier = Modifier.fillMaxWidth()) {
             Icon(Icons.Filled.Tune, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text("Configure Disc Capacity & Padding (${state.capacityConfig.mediaPreset.displayName})")
+            Text("${a.configureCapacityPadding} (${state.capacityConfig.mediaPreset.displayName})")
         }
     }
 }
@@ -1836,6 +1858,7 @@ private fun AudioCdDiscMetadataDialog(
             }
         },
         confirmButton = {
+            val a = LocalAppStrings.current.author
             Button(
                 onClick = {
                     onSave(
@@ -1852,10 +1875,10 @@ private fun AudioCdDiscMetadataDialog(
                     )
                 },
                 modifier = Modifier.testTag("save_audio_disc_metadata_button")
-            ) { Text("Save") }
+            ) { Text(a.saveVerb) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) { Text(LocalAppStrings.current.author.cancelVerb) }
         }
     )
 }
@@ -1961,6 +1984,7 @@ private fun AudioTrackMetadataDialog(
             }
         },
         confirmButton = {
+            val a = LocalAppStrings.current.author
             Button(
                 onClick = {
                     onSave(
@@ -1977,10 +2001,10 @@ private fun AudioTrackMetadataDialog(
                     )
                 },
                 modifier = Modifier.testTag("save_track_metadata_button")
-            ) { Text("Apply") }
+            ) { Text(a.applyVerb) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) { Text(LocalAppStrings.current.author.cancelVerb) }
         }
     )
 }
@@ -1990,6 +2014,7 @@ private fun AuthorCompressionRatioCard(
     estimate: DiscCompressionEstimate,
     onSetManualRatio: (Int?) -> Unit
 ) {
+    val a = LocalAppStrings.current.author
     var manualInputText by remember(estimate.isManualOverride, estimate.manualRatioPercent) {
         mutableStateOf(
             (estimate.manualRatioPercent ?: estimate.compressionRatioPercent.roundToInt().coerceIn(1, 100)).toString()
@@ -2020,18 +2045,18 @@ private fun AuthorCompressionRatioCard(
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Compress,
-                        contentDescription = "Compression ratio",
+                        contentDescription = a.compressionRatioTitle,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(20.dp)
                     )
                     Column {
                         Text(
-                            text = "Compression Ratio",
+                            text = a.compressionRatioTitle,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = if (estimate.isManualOverride) "Manual Target Override" else "Auto (Content-Based)",
+                            text = if (estimate.isManualOverride) a.manualTargetOverride else a.autoContentBased,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -2039,10 +2064,10 @@ private fun AuthorCompressionRatioCard(
                 }
                 val badgeText = when {
                     estimate.isManualOverride ->
-                        "${estimate.manualRatioPercent ?: estimate.compressionRatioPercent.roundToInt()}% (Manual)"
+                        "${estimate.manualRatioPercent ?: estimate.compressionRatioPercent.roundToInt()}% (${a.manualBadgeSuffix})"
                     estimate.originalBytes > 0L ->
-                        "${"%.0f".format(estimate.compressionRatioPercent)}% (${"%.0f".format(estimate.spaceSavingsPercent)}% saved)"
-                    else -> "Auto (Add files)"
+                        "${"%.0f".format(estimate.compressionRatioPercent)}% (${"%.0f".format(estimate.spaceSavingsPercent)}% ${a.savedSuffix})"
+                    else -> a.autoAddFilesBadge
                 }
                 Surface(
                     color = if (estimate.isManualOverride) MaterialTheme.colorScheme.tertiaryContainer
@@ -2073,7 +2098,7 @@ private fun AuthorCompressionRatioCard(
                 FilterChip(
                     selected = !estimate.isManualOverride,
                     onClick = { onSetManualRatio(null) },
-                    label = { Text("Auto") },
+                    label = { Text(a.autoChip) },
                     modifier = Modifier.testTag("compression_ratio_auto_chip")
                 )
                 listOf(15, 35, 50, 75, 95).forEach { presetPct ->
@@ -2118,7 +2143,7 @@ private fun AuthorCompressionRatioCard(
                             }
                         }
                     },
-                    label = { Text("Ratio %") },
+                    label = { Text(a.ratioPercentLabel) },
                     suffix = { Text("%") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -2143,12 +2168,12 @@ private fun AuthorCompressionRatioCard(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Payload: ${CapacityCalculator.formatBytes(estimate.originalBytes)}",
+                        text = "${a.payloadLabel}: ${CapacityCalculator.formatBytes(estimate.originalBytes)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = "Est. Archive (.zip/.7z): ${CapacityCalculator.formatBytes(estimate.estimatedCompressedBytes)}",
+                        text = "${a.estArchiveLabel}: ${CapacityCalculator.formatBytes(estimate.estimatedCompressedBytes)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Medium
@@ -2159,25 +2184,40 @@ private fun AuthorCompressionRatioCard(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Compressible: ${CapacityCalculator.formatBytes(estimate.compressibleBytes)}",
+                        text = "${a.compressibleLabel}: ${CapacityCalculator.formatBytes(estimate.compressibleBytes)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = LaserSuccess
                     )
                     Text(
-                        text = "Pre-compressed: ${CapacityCalculator.formatBytes(estimate.incompressibleBytes)}",
+                        text = "${a.preCompressedLabel}: ${CapacityCalculator.formatBytes(estimate.incompressibleBytes)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
+            val localizedNote = when {
+                estimate.isManualOverride -> {
+                    val pct = estimate.manualRatioPercent ?: estimate.compressionRatioPercent.roundToInt()
+                    if (estimate.originalBytes > 0L) {
+                        "${a.compressionManualPrefix} $pct% (${"%.0f".format(estimate.spaceSavingsPercent)}% ${a.compressionManualTargetApplied})"
+                    } else {
+                        "${a.compressionManualPrefix} $pct% (${(100 - pct).coerceAtLeast(0)}% ${a.compressionManualAddFilesSuffix})"
+                    }
+                }
+                estimate.originalBytes == 0L -> a.compressionEmptyNote
+                estimate.spaceSavingsPercent >= 45f -> a.compressionHighNote
+                estimate.spaceSavingsPercent >= 15f -> a.compressionMixedNote
+                else -> a.compressionLowNote
+            }
+
             Text(
-                text = estimate.dominantContentNote,
+                text = localizedNote,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
-                text = "Note: Compression ratio depends heavily on what files are inside the disc image rather than the .ISO format itself.",
+                text = a.compressionFooterNote,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -2193,6 +2233,7 @@ private fun CopyProtectionCard(
     onSwitchToBinCue: () -> Unit,
     testTagPrefix: String
 ) {
+    val a = LocalAppStrings.current.author
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -2220,19 +2261,18 @@ private fun CopyProtectionCard(
                 ) {
                     Icon(
                         imageVector = if (enabled) Icons.Filled.Lock else Icons.Filled.LockOpen,
-                        contentDescription = "Copy Protection",
+                        contentDescription = a.copyProtectionTitle,
                         tint = if (enabled) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp)
                     )
                     Column {
                         Text(
-                            text = "Copy Protection (${if (enabled) "On" else "Off"})",
+                            text = "${a.copyProtectionTitle} (${if (enabled) a.onWord else a.offWord})",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = if (enabled) "ECMA-119 PVD Copyright Marker & Protection Flag Active"
-                            else "Standard unprotected optical data sectors",
+                            text = if (enabled) a.copyProtectionActiveSub else a.copyProtectionInactiveSub,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -2246,7 +2286,7 @@ private fun CopyProtectionCard(
             }
 
             Text(
-                text = "Optical discs (CD, DVD, or console discs) can include anti-copying mechanisms in their data structure, file layout, or encryption. Standard .ISO files only capture plain 2048-byte data sectors, so they often fail to preserve physical/low-level protections without raw formats like BIN/CUE or MDF/MDS.",
+                text = a.copyProtectionDesc,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -2265,9 +2305,9 @@ private fun CopyProtectionCard(
                     ) {
                         Text(
                             text = if (outputFormat == OutputImageFormat.ISO) {
-                                "Plain .ISO mode: DiscForge will stamp the ECMA-119 PVD Copyright/Protection identifier (COPY_PROTECTED_MEDIA;1), but 2048-byte .ISO sectors cannot hold raw subchannel or EDC/ECC protection rings."
+                                a.copyProtectionIsoModeNote
                             } else {
-                                "Raw BIN/CUE (2352 B/sector) active: Sync headers, EDC fields, PVD protection identifier, and CUE protection remarks (REM COPY_PROTECTION ON) will be written."
+                                a.copyProtectionBinCueNote
                             },
                             style = MaterialTheme.typography.labelSmall
                         )
@@ -2276,7 +2316,7 @@ private fun CopyProtectionCard(
                                 onClick = onSwitchToBinCue,
                                 modifier = Modifier.testTag("${testTagPrefix}_switch_bincue_button")
                             ) {
-                                Text("Switch to BIN/CUE (2352 B/sector)")
+                                Text(a.switchToBinCueButton)
                             }
                         }
                     }
