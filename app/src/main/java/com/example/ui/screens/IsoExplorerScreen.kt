@@ -32,6 +32,7 @@ import com.example.model.ImageChecksumResult
 import com.example.model.ImageInspectionResult
 import com.example.model.InspectedAudioTrack
 import com.example.model.InspectedDiscEntry
+import com.example.ui.components.DiscDetailsDashboardCard
 import com.example.ui.theme.LaserError
 import com.example.ui.theme.LaserSuccess
 import com.example.ui.theme.LaserWarning
@@ -556,7 +557,7 @@ fun IsoExplorerScreen(
                                     onClick = onInspectPropertiesClick,
                                     modifier = Modifier.testTag("view_properties_button")
                                 ) {
-                                    Text("Properties")
+                                    Text("Disc Details")
                                 }
                             }
                         }
@@ -1192,7 +1193,7 @@ fun ImagePropertiesScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Image Properties & Integrity",
+                text = "Disc Details Dashboard",
                 style = MaterialTheme.typography.headlineSmall,
                 modifier = Modifier.weight(1f)
             )
@@ -1205,6 +1206,10 @@ fun ImagePropertiesScreen(
         }
 
         if (inspected == null) {
+            DiscDetailsDashboardCard(
+                inspected = null,
+                onOpenDiscClick = onOpenIsoClick
+            )
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
                 Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("No image selected", style = MaterialTheme.typography.titleMedium)
@@ -1216,6 +1221,11 @@ fun ImagePropertiesScreen(
                 }
             }
         } else {
+            DiscDetailsDashboardCard(
+                inspected = inspected,
+                onOpenDiscClick = onOpenIsoClick
+            )
+
             // Integrity Banner
             Card(
                 colors = CardDefaults.cardColors(

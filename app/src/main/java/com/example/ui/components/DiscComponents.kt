@@ -28,106 +28,15 @@ import com.example.ui.theme.LaserWarning
 fun DiscCapacityMeterCard(
     stats: DiscCapacityStats,
     capacityConfig: DiscCapacityConfig,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onChangeCapacityClick: (() -> Unit)? = null
 ) {
-    val barColor = when {
-        stats.exceedsCapacity -> LaserError
-        stats.percentConsumed > 85f -> LaserWarning
-        else -> MaterialTheme.colorScheme.primary
-    }
-
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
-    ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(
-                        imageVector = Icons.Filled.Album,
-                        contentDescription = "Disc capacity",
-                        tint = barColor
-                    )
-                    Text(
-                        text = capacityConfig.mediaPreset.displayName,
-                        style = MaterialTheme.typography.titleSmall
-                    )
-                }
-                Text(
-                    text = "%.1f%%".format(stats.percentConsumed),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = barColor
-                )
-            }
-
-            LinearProgressIndicator(
-                progress = { (stats.percentConsumed / 100f).coerceIn(0f, 1f) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(8.dp)
-                    .clip(RoundedCornerShape(4.dp)),
-                color = barColor,
-                trackColor = MaterialTheme.colorScheme.surfaceVariant
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                MetricMiniLabel("Payload", CapacityCalculator.formatBytes(stats.usedDataBytes))
-                MetricMiniLabel("Metadata", CapacityCalculator.formatBytes(stats.metadataOverheadBytes))
-                MetricMiniLabel("Available", CapacityCalculator.formatBytes(stats.availableCapacityBytes))
-                MetricMiniLabel(
-                    if (capacityConfig.fullCapacityPadding) "Padded Image" else "Est. Image",
-                    CapacityCalculator.formatBytes(stats.estimatedImageBytes)
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "${stats.fileCount} files • ${stats.folderCount} folders",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = "${stats.totalSectorsRequired} / ${stats.discTotalSectors} sectors (${capacityConfig.sectorMode.userDataBytes} B)",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            AnimatedVisibility(visible = stats.exceedsCapacity) {
-                Text(
-                    text = "Payload exceeds selected disc capacity. Switch to DVD/Blu-ray or Custom Capacity.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = LaserError
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun MetricMiniLabel(title: String, value: String) {
-    Column {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodySmall,
-            fontWeight = FontWeight.SemiBold
-        )
-    }
+    DiscUsageIndicator(
+        stats = stats,
+        capacityConfig = capacityConfig,
+        modifier = modifier,
+        onChangeCapacityClick = onChangeCapacityClick
+    )
 }
 
 @Composable

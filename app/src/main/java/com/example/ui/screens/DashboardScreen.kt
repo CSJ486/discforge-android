@@ -24,6 +24,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.model.ImageInspectionResult
+import com.example.ui.components.DiscDetailsDashboardCard
+import com.example.ui.components.DiscUsageIndicator
 import com.example.ui.viewmodel.AppDestination
 import com.example.ui.viewmodel.DiscProjectUiState
 
@@ -38,6 +41,7 @@ private data class DashboardAction(
 @Composable
 fun DashboardScreen(
     projectState: DiscProjectUiState,
+    inspectedImage: ImageInspectionResult? = null,
     isWideScreen: Boolean,
     onNewDiscImage: () -> Unit,
     onOpenExistingIso: () -> Unit,
@@ -72,7 +76,7 @@ fun DashboardScreen(
         DashboardAction("Custom Capacity", "CD/DVD size & sectors", Icons.Filled.Tune, "dash_custom_capacity") {
             onNavigate(AppDestination.CAPACITY)
         },
-        DashboardAction("Image Properties", "Metadata & integrity", Icons.Filled.Verified, "dash_image_properties") {
+        DashboardAction("Disc Details", "Type, capacity & free space", Icons.Filled.Verified, "dash_image_properties") {
             onNavigate(AppDestination.PROPERTIES)
         },
         DashboardAction("Settings", "Theme, defaults & VCD", Icons.Filled.Settings, "dash_settings") {
@@ -160,6 +164,37 @@ fun DashboardScreen(
                     }
                 }
             }
+        }
+
+        item {
+            Text(
+                text = "Project Storage Usage",
+                style = MaterialTheme.typography.titleMedium
+            )
+        }
+
+        item {
+            DiscUsageIndicator(
+                stats = projectState.capacityStats,
+                capacityConfig = projectState.capacityConfig,
+                onChangeCapacityClick = { onNavigate(AppDestination.CAPACITY) }
+            )
+        }
+
+        item {
+            Text(
+                text = "Disc Details",
+                style = MaterialTheme.typography.titleMedium
+            )
+        }
+
+        item {
+            DiscDetailsDashboardCard(
+                inspected = inspectedImage,
+                onOpenDiscClick = onOpenExistingIso,
+                onOpenExplorerClick = { onNavigate(AppDestination.EXPLORER) },
+                onOpenFullDetailsClick = { onNavigate(AppDestination.PROPERTIES) }
+            )
         }
 
         item {

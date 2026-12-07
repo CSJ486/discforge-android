@@ -40,7 +40,7 @@ import com.example.engine.CapacityCalculator
 import com.example.engine.DiscFormatRules
 import com.example.engine.DiscTreeManager
 import com.example.model.*
-import com.example.ui.components.DiscCapacityMeterCard
+import com.example.ui.components.DiscUsageIndicator
 import com.example.ui.theme.LaserError
 import com.example.ui.theme.LaserSuccess
 import com.example.ui.theme.LaserWarning
@@ -268,6 +268,7 @@ fun AuthoringScreen(
                 onExportWav = onExportAudioAsWav,
                 onInfo = { infoTarget = it },
                 onRemove = { onRemoveEntry(it.id) },
+                onOpenCapacity = { onNavigate(AppDestination.CAPACITY) },
                 onSetManualCompressionRatio = onSetManualCompressionRatio
             )
             1 -> FilesystemMetadataTab(
@@ -487,6 +488,7 @@ private fun DiscContentTab(
     onExportWav: (DiscFile) -> Unit,
     onInfo: (DiscEntry) -> Unit,
     onRemove: (DiscEntry) -> Unit,
+    onOpenCapacity: () -> Unit = {},
     onSetManualCompressionRatio: (Int?) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -586,7 +588,11 @@ private fun DiscContentTab(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item(key = "capacity_meter") {
-                DiscCapacityMeterCard(stats = state.capacityStats, capacityConfig = state.capacityConfig)
+                DiscUsageIndicator(
+                    stats = state.capacityStats,
+                    capacityConfig = state.capacityConfig,
+                    onChangeCapacityClick = onOpenCapacity
+                )
             }
 
             item(key = "compression_ratio_card") {

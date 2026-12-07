@@ -578,3 +578,35 @@ data class ExplorerTaskProgress(
         get() = (percent.coerceIn(0, 100)) / 100f
 }
 
+enum class OpticalDiscType(
+    val label: String,
+    val shortCode: String,
+    val standardPreset: DiscMediaPreset
+) {
+    CD_R("CD-R / CD-RW (700 MB)", "CD-R/RW", DiscMediaPreset.CD_R_700),
+    CD_ROM("CD-ROM (650 MB)", "CD-ROM", DiscMediaPreset.CD_ROM_650),
+    AUDIO_CD("Audio CD-DA (80 min)", "Audio CD", DiscMediaPreset.CD_R_700),
+    DVD("DVD (DVD-R / DVD+R / DVD-RW)", "DVD", DiscMediaPreset.DVD_5),
+    DVD_DL("DVD-9 Dual Layer (8.5 GB)", "DVD-9 DL", DiscMediaPreset.DVD_9),
+    BLURAY("Blu-ray (BD-R / BD-RE)", "Blu-ray", DiscMediaPreset.BLURAY_25),
+    CUSTOM("Custom Optical Disc", "Custom", DiscMediaPreset.CUSTOM)
+}
+
+data class LoadedDiscDetailsSummary(
+    val discType: OpticalDiscType,
+    val discTypeDisplay: String,
+    val standardCapacityBytes: Long,
+    val totalSectorsCapacity: Long,
+    val usedSpaceBytes: Long,
+    val payloadContentBytes: Long,
+    val remainingFreeBytes: Long,
+    val percentUsed: Float,
+    val exceedsStandardCapacity: Boolean,
+    val isFullCapacityDump: Boolean,
+    val volumeLabel: String,
+    val filesystemSummary: String,
+    val sectorSize: Int,
+    val imageFormat: String
+)
+
+

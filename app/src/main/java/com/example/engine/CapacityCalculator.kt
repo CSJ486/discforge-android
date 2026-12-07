@@ -237,6 +237,88 @@ object CapacityCalculator {
         )
     }
 
+    fun calculateLoadedDiscDetails(
+        inspected: ImageInspectionResult,
+        targetDiscOverride: OpticalDiscType? = null
+    ): LoadedDiscDetailsSummary {
+        val hasBdTree = inspected.entries.any {
+            it.path.startsWith("/BDMV", ignoreCase = true) ||
+                it.path.startsWith("/AACS", ignoreCase = true)
+        }
+        val hasDvdTree = inspected.entries.any {
+            it.path.startsWith("/VIDEO_TS", ignoreCase = true) ||
+                it.path.startsWith("/AUDIO_TS", ignoreCase = true)
+        }
+        val detectedType = when {
+            inspected.isAudioCd && inspected.entries.isEmpty() -> OpticalDiscType.AUDIO_CD
+            hasBdTree || inspected.totalImageBytes > 8_600_000_000L -> OpticalDiscType.BLURAY
+            inspected.totalImageBytes > 4_800_000_000L -> OpticalDiscType.DVD_DL
+            hasDvdTree ||
+                inspected.totalImageBytes > 750_000_000L ||
+                (inspected.udfRevision != null && !inspected.hasJoliet && inspected.iso9660Level == null) -> OpticalDiscType.DVD
+            inspected.totalImageBytes in 660_000_000L..682_000_000L -> OpticalDiscType.CD_ROM
+            else -> OpticalDiscType.CD_R
+        }
+
+        val effectiveType = targetDiscOverride ?: detectedType
+        val userSectorBytes = if (effectiveType == OpticalDiscType.AUDIO_CD || inspected.sectorSize == 2352 && inspected.isAudioCd) {
+            2352L
+        } else {
+            2048L
+        }
+        val presetSectors = effectiveType.standardPreset.defaultSectors
+        val nominalCapacityBytes = presetSectors * userSectorBytes
+
+        val actualImageBytes = inspected.totalImageBytes.coerceAtLeast(0L)
+        val payloadBytes = if (inspected.isAudioCd && inspected.audioTracks.isNotEmpty()) {
+            inspected.audioTracks.sumOf { it.sectorCount.coerceAtLeast(0L) * 2352L } +
+                inspected.entries.filter { !it.isDirectory }.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+        } else {
+            inspected.entries.filter { !it.isDirectory }.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+        }
+
+        val isFullCapacityDump = actualImageBytes in (nominalCapacityBytes * 0.95).toLong()..(nominalCapacityBytes * 1.05).toLong() &&
+            payloadBytes > 0L &&
+            payloadBytes < (actualImageBytes * 0.95).toLong()
+
+        val usedBytes = if (isFullCapacityDump) payloadBytes else actualImageBytes
+
+        val finalCapacityBytes: Long
+        val finalCapacitySectors: Long
+        val exceeds: Boolean
+        if (actualImageBytes > nominalCapacityBytes && targetDiscOverride == null) {
+            finalCapacityBytes = actualImageBytes
+            finalCapacitySectors = inspected.sectorCount.coerceAtLeast(actualImageBytes / userSectorBytes)
+            exceeds = false
+        } else {
+            finalCapacityBytes = nominalCapacityBytes
+            finalCapacitySectors = presetSectors
+            exceeds = usedBytes > nominalCapacityBytes
+        }
+
+        val remainingBytes = (finalCapacityBytes - usedBytes).coerceAtLeast(0L)
+        val percentUsed = if (finalCapacityBytes > 0L) {
+            ((usedBytes.toDouble() / finalCapacityBytes.toDouble()) * 100.0).toFloat().coerceIn(0f, 100f)
+        } else 0f
+
+        return LoadedDiscDetailsSummary(
+            discType = effectiveType,
+            discTypeDisplay = effectiveType.label,
+            standardCapacityBytes = finalCapacityBytes,
+            totalSectorsCapacity = finalCapacitySectors,
+            usedSpaceBytes = usedBytes,
+            payloadContentBytes = payloadBytes,
+            remainingFreeBytes = remainingBytes,
+            percentUsed = percentUsed,
+            exceedsStandardCapacity = exceeds,
+            isFullCapacityDump = isFullCapacityDump,
+            volumeLabel = inspected.volumeLabel,
+            filesystemSummary = inspected.filesystemSummary,
+            sectorSize = inspected.sectorSize,
+            imageFormat = inspected.imageFormat
+        )
+    }
+
     fun formatBytes(bytes: Long): String {
         if (bytes < 1024L) return "$bytes B"
         val kb = bytes / 1024.0

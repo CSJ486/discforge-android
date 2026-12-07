@@ -39,7 +39,7 @@ enum class AppDestination(val route: String, val label: String) {
     EXPLORER("explorer", "Explorer"),
     TEMPLATES("templates", "Templates"),
     CAPACITY("capacity", "Capacity"),
-    PROPERTIES("properties", "Properties"),
+    PROPERTIES("properties", "Disc Details"),
     FLOPPY_CREATOR("floppy_creator", "Floppy Creator"),
     CONVERTER("converter", "CDs Converter"),
     DISCUTILS("discutils", "DiscUtils"),

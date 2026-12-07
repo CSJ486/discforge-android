@@ -560,6 +560,7 @@ fun DiscForgeApp(
                     composable(AppDestination.DASHBOARD.route) {
                         DashboardScreen(
                             projectState = projectState,
+                            inspectedImage = inspectedImage,
                             isWideScreen = isWideScreen,
                             onNewDiscImage = {
                                 viewModel.createNewBlankProject()

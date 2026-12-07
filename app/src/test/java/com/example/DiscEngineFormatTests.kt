@@ -1742,6 +1742,137 @@ class DiscEngineFormatTests {
             assertTrue(flacZipEntries.containsKey("Live Concert.m3u"))
         }
     }
+
+    @Test
+    fun `loaded disc details dashboard calculates type capacity and remaining free space across optical media`() {
+        fun makeInspected(
+            filename: String,
+            sectorSize: Int = 2048,
+            sectorCount: Long,
+            entries: List<InspectedDiscEntry> = emptyList(),
+            filesystemSummary: String = "ISO 9660 + Joliet",
+            udfRevision: String? = null,
+            isAudioCd: Boolean = false
+        ): ImageInspectionResult {
+            return ImageInspectionResult(
+                filename = filename,
+                uriString = "file:///$filename",
+                imageFormat = if (sectorSize == 2352) "BIN/CUE Raw 2352" else "ISO 2048",
+                filesystemSummary = filesystemSummary,
+                iso9660Level = if (isAudioCd) null else "Level 2",
+                hasJoliet = !isAudioCd,
+                hasRockRidge = false,
+                udfRevision = udfRevision,
+                volumeLabel = "DISC_TEST",
+                systemId = "",
+                publisherId = "",
+                applicationId = "",
+                totalImageBytes = sectorCount * sectorSize,
+                sectorCount = sectorCount,
+                sectorSize = sectorSize,
+                fileCount = entries.count { !it.isDirectory },
+                directoryCount = entries.count { it.isDirectory },
+                creationTimestamp = "2026-12-06",
+                discCapacityProfile = "Auto",
+                isBootable = false,
+                bootDetails = null,
+                entries = entries,
+                integrity = IntegrityCheckResult(
+                    isValid = true,
+                    summary = "OK",
+                    checks = listOf("Valid"),
+                    warnings = emptyList()
+                ),
+                isAudioCd = isAudioCd
+            )
+        }
+
+        // 1. Standard CD-R/RW image (250 MB payload in unpadded ISO -> 700 MB CD-R/RW capacity, ~450 MB free)
+        val cdFileSize = 250L * 1024L * 1024L
+        val cdInspected = makeInspected(
+            filename = "game_cd.iso",
+            sectorCount = cdFileSize / 2048L + 100L,
+            entries = listOf(InspectedDiscEntry("/DATA.BIN", "DATA.BIN", false, cdFileSize, 20L, "", null))
+        )
+        val cdDetails = CapacityCalculator.calculateLoadedDiscDetails(cdInspected)
+        assertEquals(OpticalDiscType.CD_R, cdDetails.discType)
+        assertEquals(DiscMediaPreset.CD_R_700.defaultSectors * 2048L, cdDetails.standardCapacityBytes)
+        assertEquals(cdInspected.totalImageBytes, cdDetails.usedSpaceBytes)
+        assertEquals(cdDetails.standardCapacityBytes - cdInspected.totalImageBytes, cdDetails.remainingFreeBytes)
+        assertFalse(cdDetails.exceedsStandardCapacity)
+
+        // 2. Audio CD-DA BIN (2352 B/sector, 4500 sectors -> 1 minute)
+        val audioInspected = makeInspected(
+            filename = "album.bin",
+            sectorSize = 2352,
+            sectorCount = 4500L,
+            filesystemSummary = "CD-DA Audio (16-bit PCM)",
+            isAudioCd = true
+        )
+        val audioDetails = CapacityCalculator.calculateLoadedDiscDetails(audioInspected)
+        assertEquals(OpticalDiscType.AUDIO_CD, audioDetails.discType)
+        assertEquals(DiscMediaPreset.CD_R_700.defaultSectors * 2352L, audioDetails.standardCapacityBytes)
+        assertEquals((DiscMediaPreset.CD_R_700.defaultSectors - 4500L) * 2352L, audioDetails.remainingFreeBytes)
+
+        // 3. DVD Video (VIDEO_TS directory -> DVD-5 even if small test payload)
+        val dvdInspected = makeInspected(
+            filename = "movie.iso",
+            sectorCount = 50_000L,
+            filesystemSummary = "ISO 9660 + UDF 1.02",
+            udfRevision = "UDF 1.02",
+            entries = listOf(
+                InspectedDiscEntry("/VIDEO_TS", "VIDEO_TS", true, 0L, 30L, "", null),
+                InspectedDiscEntry("/VIDEO_TS/VTS_01_1.VOB", "VTS_01_1.VOB", false, 90L * 1024L * 1024L, 40L, "", null)
+            )
+        )
+        val dvdDetails = CapacityCalculator.calculateLoadedDiscDetails(dvdInspected)
+        assertEquals(OpticalDiscType.DVD, dvdDetails.discType)
+        assertEquals(DiscMediaPreset.DVD_5.defaultSectors * 2048L, dvdDetails.standardCapacityBytes)
+        assertTrue(dvdDetails.remainingFreeBytes > 4_000_000_000L)
+
+        // 4. Blu-ray (BDMV directory -> Blu-ray 25 GB)
+        val bdInspected = makeInspected(
+            filename = "bluray_movie.iso",
+            sectorCount = 500_000L,
+            filesystemSummary = "UDF 2.50",
+            udfRevision = "UDF 2.50",
+            entries = listOf(
+                InspectedDiscEntry("/BDMV", "BDMV", true, 0L, 260L, "", null),
+                InspectedDiscEntry("/BDMV/STREAM/00000.m2ts", "00000.m2ts", false, 800L * 1024L * 1024L, 300L, "", null)
+            )
+        )
+        val bdDetails = CapacityCalculator.calculateLoadedDiscDetails(bdInspected)
+        assertEquals(OpticalDiscType.BLURAY, bdDetails.discType)
+        assertEquals(DiscMediaPreset.BLURAY_25.defaultSectors * 2048L, bdDetails.standardCapacityBytes)
+        assertTrue(bdDetails.remainingFreeBytes > 23_000_000_000L)
+
+        // 5. Padded full-capacity CD-R dump (sectorCount == CD_R_700.defaultSectors, 100 MB actual payload)
+        val paddedCdInspected = makeInspected(
+            filename = "padded_cd.iso",
+            sectorCount = DiscMediaPreset.CD_R_700.defaultSectors,
+            entries = listOf(InspectedDiscEntry("/APP.EXE", "APP.EXE", false, 100L * 1024L * 1024L, 25L, "", null))
+        )
+        val paddedDetails = CapacityCalculator.calculateLoadedDiscDetails(paddedCdInspected)
+        assertTrue(paddedDetails.isFullCapacityDump)
+        assertEquals(100L * 1024L * 1024L, paddedDetails.usedSpaceBytes)
+        assertEquals(paddedDetails.standardCapacityBytes - paddedDetails.usedSpaceBytes, paddedDetails.remainingFreeBytes)
+
+        // 6. Manual override of 1.2 GB image onto CD-R shows exceedsStandardCapacity = true & 0 remaining
+        val oversizedOnCd = CapacityCalculator.calculateLoadedDiscDetails(
+            inspected = dvdInspected.copy(
+                totalImageBytes = 1_200_000_000L,
+                sectorCount = 1_200_000_000L / 2048L,
+                entries = listOf(
+                    InspectedDiscEntry("/VIDEO_TS", "VIDEO_TS", true, 0L, 30L, "", null),
+                    InspectedDiscEntry("/VIDEO_TS/VTS_01_1.VOB", "VTS_01_1.VOB", false, 1_150_000_000L, 40L, "", null)
+                )
+            ),
+            targetDiscOverride = OpticalDiscType.CD_R
+        )
+        assertEquals(OpticalDiscType.CD_R, oversizedOnCd.discType)
+        assertTrue(oversizedOnCd.exceedsStandardCapacity)
+        assertEquals(0L, oversizedOnCd.remainingFreeBytes)
+    }
 }
 
 

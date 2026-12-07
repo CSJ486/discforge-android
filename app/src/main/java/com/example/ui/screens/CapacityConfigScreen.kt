@@ -18,7 +18,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.engine.CapacityCalculator
 import com.example.model.*
-import com.example.ui.components.DiscCapacityMeterCard
+import com.example.ui.components.DiscUsageIndicator
 import kotlin.math.roundToLong
 
 private enum class CustomEditField { CAPACITY, SECTORS }
@@ -117,7 +117,7 @@ fun CapacityConfigScreen(
         ) {
             Text("Optical Disc Capacity Configuration", style = MaterialTheme.typography.headlineSmall)
 
-            DiscCapacityMeterCard(stats = capacityStats, capacityConfig = capacityConfig)
+            DiscUsageIndicator(stats = capacityStats, capacityConfig = capacityConfig)
 
             OutlinedTextField(
                 value = labelDraft,
