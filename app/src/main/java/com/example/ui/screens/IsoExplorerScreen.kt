@@ -50,6 +50,9 @@ fun IsoExplorerScreen(
     onOpenCueSheetClick: () -> Unit = {},
     onClearImageClick: () -> Unit = {},
     onLocateAudioBinClick: () -> Unit = {},
+    onLocateTrackBinClick: (Int, String) -> Unit = { _, _ -> },
+    onLocateMultipleBinsClick: () -> Unit = {},
+    onAutoMatchBinFolderClick: () -> Unit = {},
     onToggleAudioPreviewClick: (InspectedAudioTrack) -> Unit = {},
     onStopAudioPreviewClick: () -> Unit = {},
     onRipAudioTrackClick: (InspectedAudioTrack, AudioRipFormat) -> Unit = { _, _ -> },
@@ -457,6 +460,8 @@ fun IsoExplorerScreen(
                                     tint = if (inspected.integrity.isValid) LaserSuccess else LaserWarning
                                 )
                             }
+                            val readyAudioTracks = inspected.audioTracks.filter { it.binUriString.isNotBlank() && it.sectorCount > 0L }
+                            val hasReadyDataEntries = inspected.entries.isNotEmpty() && inspected.uriString.isNotBlank()
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -464,14 +469,19 @@ fun IsoExplorerScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 if (inspected.isAudioCd) {
-                                    if (inspected.uriString.isBlank()) {
+                                    if (readyAudioTracks.isEmpty()) {
                                         Button(
-                                            onClick = onLocateAudioBinClick,
-                                            modifier = Modifier.testTag("locate_audio_bin_button")
+                                            onClick = {
+                                                if (inspected.cueFileTracks.size > 1) onLocateMultipleBinsClick()
+                                                else onLocateAudioBinClick()
+                                            },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("locate_audio_bin_button")
                                         ) {
                                             Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(6.dp))
-                                            Text("Locate .BIN")
+                                            Text(if (inspected.cueFileTracks.size > 1) "Locate .BINs" else "Locate .BIN")
                                         }
                                     } else {
                                         if (selectedTrackNumbers.isNotEmpty()) {
@@ -484,7 +494,9 @@ fun IsoExplorerScreen(
                                                         selectedTrackNumbers
                                                     )
                                                 },
-                                                modifier = Modifier.testTag("rip_selected_tracks_button")
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("rip_selected_tracks_button")
                                             ) {
                                                 Icon(Icons.Filled.FolderZip, contentDescription = null, modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.width(6.dp))
@@ -502,46 +514,65 @@ fun IsoExplorerScreen(
                                                     null
                                                 )
                                             },
-                                            modifier = Modifier.testTag("rip_all_tracks_button")
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("rip_all_tracks_button")
                                         ) {
                                             Icon(Icons.Filled.LibraryMusic, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(6.dp))
                                             Text(
-                                                "Rip All (${selectedRipFormat.extension.uppercase()})${if (compressAsZip) " .ZIP" else ""}"
+                                                "Rip All (${readyAudioTracks.size})${if (compressAsZip) " .ZIP" else ""}"
                                             )
                                         }
-                                        if (inspected.entries.isNotEmpty()) {
-                                            FilledTonalButton(
-                                                onClick = onExtractAllClick,
-                                                modifier = Modifier.testTag("extract_all_button")
-                                            ) {
-                                                Icon(Icons.Filled.Unarchive, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Spacer(Modifier.width(6.dp))
-                                                Text("Extract Data")
-                                            }
-                                            FilledTonalButton(
-                                                onClick = { onExtractZipClick(null, null) },
-                                                modifier = Modifier.testTag("extract_all_zip_button")
-                                            ) {
-                                                Icon(Icons.Filled.FolderZip, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Spacer(Modifier.width(6.dp))
-                                                Text("ZIP Data")
-                                            }
-                                            FilledTonalButton(
-                                                onClick = { entrySelectionMode = !entrySelectionMode },
-                                                modifier = Modifier.testTag("explorer_select_mode_button")
-                                            ) {
-                                                Icon(Icons.Filled.Checklist, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Spacer(Modifier.width(6.dp))
-                                                Text(if (entrySelectionMode) strings.doneSelect else strings.selectButton)
-                                            }
+                                    }
+                                    if (hasReadyDataEntries) {
+                                        FilledTonalButton(
+                                            onClick = onExtractAllClick,
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("extract_all_button")
+                                        ) {
+                                            Icon(Icons.Filled.Unarchive, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Extract Data")
+                                        }
+                                        FilledTonalButton(
+                                            onClick = { onExtractZipClick(null, null) },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("extract_all_zip_button")
+                                        ) {
+                                            Icon(Icons.Filled.FolderZip, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("ZIP Data")
+                                        }
+                                        FilledTonalButton(
+                                            onClick = { entrySelectionMode = !entrySelectionMode },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("explorer_select_mode_button")
+                                        ) {
+                                            Icon(Icons.Filled.Checklist, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(if (entrySelectionMode) strings.doneSelect else strings.selectButton)
                                         }
                                     }
                                     OutlinedButton(
-                                        onClick = onLocateAudioBinClick,
-                                        modifier = Modifier.testTag("attach_cue_or_bin_button")
+                                        onClick = {
+                                            if (inspected.cueFileTracks.size > 1) onLocateMultipleBinsClick()
+                                            else onLocateAudioBinClick()
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("attach_cue_or_bin_button")
                                     ) {
-                                        Text(if (inspected.uriString.isBlank()) "Select .BIN" else "Switch .BIN")
+                                        Text(
+                                            when {
+                                                inspected.cueFileTracks.size > 1 -> "Select .BINs"
+                                                inspected.uriString.isBlank() -> "Select .BIN"
+                                                else -> "Switch .BIN"
+                                            }
+                                        )
                                     }
                                 } else {
                                     Button(
@@ -679,6 +710,172 @@ fun IsoExplorerScreen(
                     }
                 }
 
+                if (inspected.cueFileTracks.isNotEmpty()) {
+                    item(key = "cue_track_bin_mapping_card") {
+                        val linkedCount = inspected.cueFileTracks.count { it.isAttached }
+                        val totalFileTracks = inspected.cueFileTracks.size
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("cue_track_bin_mapping_card"),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Mixed / Multi-Track BIN Files (1..$totalFileTracks)",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "$linkedCount/$totalFileTracks track BIN(s) linked — Locate or Select BIN per track",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (linkedCount == totalFileTracks) LaserSuccess else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Surface(
+                                        color = if (linkedCount == totalFileTracks) LaserSuccess.copy(alpha = 0.16f)
+                                        else MaterialTheme.colorScheme.primaryContainer,
+                                        shape = MaterialTheme.shapes.small
+                                    ) {
+                                        Text(
+                                            text = "$linkedCount/$totalFileTracks",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Button(
+                                        onClick = onLocateMultipleBinsClick,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("locate_multiple_bins_button")
+                                    ) {
+                                        Icon(Icons.Filled.LibraryAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Locate BIN (Multi)")
+                                    }
+                                    FilledTonalButton(
+                                        onClick = onAutoMatchBinFolderClick,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("auto_match_bin_folder_button")
+                                    ) {
+                                        Icon(Icons.Filled.DriveFolderUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Auto-Match Folder")
+                                    }
+                                }
+                                inspected.cueFileTracks.forEach { fileTrack ->
+                                    Surface(
+                                        color = if (fileTrack.isAttached) {
+                                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceContainerHighest
+                                        },
+                                        shape = MaterialTheme.shapes.small
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "Track %02d • %s".format(
+                                                        fileTrack.trackNumber,
+                                                        if (!fileTrack.isAudio) "DATA (${fileTrack.trackMode})" else "AUDIO"
+                                                    ),
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Surface(
+                                                    color = if (fileTrack.isAttached) LaserSuccess.copy(alpha = 0.18f)
+                                                    else LaserWarning.copy(alpha = 0.18f),
+                                                    shape = MaterialTheme.shapes.small
+                                                ) {
+                                                    Text(
+                                                        text = if (fileTrack.isAttached) "Linked" else "Unlinked",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = if (fileTrack.isAttached) LaserSuccess else LaserWarning,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = if (fileTrack.isAttached) {
+                                                    "${fileTrack.binFilename} • ${CapacityCalculator.formatBytes(fileTrack.fileByteSize)} • ${fileTrack.durationMsf}"
+                                                } else {
+                                                    "Expected: ${fileTrack.binFilename}"
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        onLocateTrackBinClick(fileTrack.fileIndex, fileTrack.binFilename)
+                                                    },
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("locate_track_bin_${fileTrack.trackNumber}")
+                                                ) {
+                                                    Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("Locate BIN", maxLines = 1)
+                                                }
+                                                FilledTonalButton(
+                                                    onClick = {
+                                                        onLocateTrackBinClick(fileTrack.fileIndex, fileTrack.binFilename)
+                                                    },
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("select_track_bin_${fileTrack.trackNumber}")
+                                                ) {
+                                                    Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("Select BIN", maxLines = 1)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (inspected.isAudioCd) {
                     item(key = "audio_ripper_format_card") {
                         Card(
@@ -785,6 +982,10 @@ fun IsoExplorerScreen(
                                                 Text("Clear (${selectedTrackNumbers.size})")
                                             }
                                         }
+                                        val readyTrackCount = inspected.audioTracks.count { it.binUriString.isNotBlank() && it.sectorCount > 0L }
+                                        val readySelectedCount = inspected.audioTracks.count {
+                                            it.trackNumber in selectedTrackNumbers && it.binUriString.isNotBlank() && it.sectorCount > 0L
+                                        }
                                         if (selectedTrackNumbers.isNotEmpty()) {
                                             Button(
                                                 onClick = {
@@ -795,14 +996,14 @@ fun IsoExplorerScreen(
                                                         selectedTrackNumbers
                                                     )
                                                 },
-                                                enabled = inspected.uriString.isNotBlank(),
+                                                enabled = readySelectedCount > 0,
                                                 modifier = Modifier
                                                     .heightIn(min = 48.dp)
                                                     .testTag("rip_card_selected_button")
                                             ) {
                                                 Icon(Icons.Filled.FolderZip, contentDescription = null, modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.width(4.dp))
-                                                Text("Rip Selected (${selectedTrackNumbers.size})${if (compressAsZip) " .ZIP" else ""}")
+                                                Text("Rip Selected ($readySelectedCount)${if (compressAsZip) " .ZIP" else ""}")
                                             }
                                         }
                                         FilledTonalButton(
@@ -814,12 +1015,12 @@ fun IsoExplorerScreen(
                                                     null
                                                 )
                                             },
-                                            enabled = inspected.uriString.isNotBlank(),
+                                            enabled = readyTrackCount > 0,
                                             modifier = Modifier
                                                 .heightIn(min = 48.dp)
                                                 .testTag("rip_card_all_button")
                                         ) {
-                                            Text("Rip All (${inspected.audioTracks.size})${if (compressAsZip) " .ZIP" else ""}")
+                                            Text("Rip All ($readyTrackCount)${if (compressAsZip) " .ZIP" else ""}")
                                         }
                                     }
                                 }
@@ -929,9 +1130,10 @@ fun IsoExplorerScreen(
                                         modifier = Modifier.testTag("audio_track_checkbox_${track.trackNumber}")
                                     )
                                 }
+                                val isTrackBinReady = track.binUriString.isNotBlank() && track.sectorCount > 0L
                                 FilledTonalIconButton(
                                     onClick = { onToggleAudioPreviewClick(track) },
-                                    enabled = inspected.uriString.isNotBlank() && track.sectorCount > 0L,
+                                    enabled = isTrackBinReady,
                                     modifier = Modifier.size(48.dp).testTag("preview_track_${track.trackNumber}")
                                 ) {
                                     Icon(
@@ -947,9 +1149,14 @@ fun IsoExplorerScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     val metaParts = buildList {
-                                        add(track.durationMsf)
-                                        add("${track.sectorCount} sec")
-                                        add("~${CapacityCalculator.formatBytes(estWavBytes)} WAV")
+                                        if (track.binFilename.isNotBlank()) add(track.binFilename)
+                                        if (isTrackBinReady) {
+                                            add(track.durationMsf)
+                                            add("${track.sectorCount} sec")
+                                            add("~${CapacityCalculator.formatBytes(estWavBytes)} WAV")
+                                        } else {
+                                            add("Locate/Select .BIN required")
+                                        }
                                         if (track.performer.isNotBlank()) add(track.performer)
                                         if (track.isrc.isNotBlank()) add("ISRC ${track.isrc}")
                                         if (track.flags.isNotEmpty()) add("FLAGS ${track.flags.joinToString(",") { it.code }}")
@@ -957,12 +1164,12 @@ fun IsoExplorerScreen(
                                     Text(
                                         text = metaParts.joinToString(" • "),
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = if (isTrackBinReady) MaterialTheme.colorScheme.onSurfaceVariant else LaserWarning
                                     )
                                 }
                                 FilledTonalButton(
                                     onClick = { onRipAudioTrackClick(track, selectedRipFormat) },
-                                    enabled = inspected.uriString.isNotBlank() && track.sectorCount > 0L,
+                                    enabled = isTrackBinReady,
                                     modifier = Modifier.heightIn(min = 48.dp).testTag("rip_track_${track.trackNumber}")
                                 ) {
                                     Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))

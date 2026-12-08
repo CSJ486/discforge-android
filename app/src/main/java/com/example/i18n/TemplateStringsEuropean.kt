@@ -30,16 +30,16 @@ val EnglishTemplateStrings = TemplatesStrings(
             complianceNote = "Supported formats: .mpg, .mpeg, .dat, .avi, .m2v. Produces Mode 2/XA BIN+CUE sectors & editable .CUE sheet."
         ),
         DiscTemplateId.AUDIO_CD to LocalizedTemplateText(
-            title = "Audio CD (CD-DA)",
-            subtitle = "Playable .BIN/.CUE • 16-bit WAV & MP3/AIFF/M4A/WMA Convert",
-            description = "Playable Red Book Audio CD creator outputting .BIN/.CUE. Native .wav (16-bit) support plus offline conversion from .mp3, .aiff/.aif, .m4a, .wma, .flac & .ogg.",
-            complianceNote = "Native 16-bit 44.1 kHz WAV (.wav). Other audio (.mp3, .aiff/.aif, .m4a, .wma, .flac, .ogg) auto-converts to 16-bit stereo WAV / PCM BIN+CUE tracks. Includes Metadata, Subcodes & .CUE editor."
+            title = "Audio CD (CD-DA) Enhanced",
+            subtitle = "Playable .BIN/.CUE • CD-Extra Session 2 • Gapless & Subcodes",
+            description = "Enhanced Red Book Audio CD creator outputting .BIN/.CUE with optional CD-Extra Session 2 data (EXTRAS_DATA/), extended CD-TEXT, gapless/2s pregap presets, and offline .wav/.mp3/.aiff/.m4a/.wma/.flac/.ogg conversion.",
+            complianceNote = "Native 16-bit 44.1 kHz WAV (.wav) plus offline conversion from .mp3, .aiff/.aif, .m4a, .wma, .flac & .ogg. Supports CD-TEXT, ISRC, subcode flags, gapless/2s pregap presets, and optional Session 2 extras."
         ),
         DiscTemplateId.AUDIO_DATA_CD to LocalizedTemplateText(
             title = "Audio / Data CD Project",
-            subtitle = "Mixed Track • BIN/CUE Guide",
-            description = "Organizes AUDIO_TRACKS/ and DATA/ folders with BIN/CUE raw 2352-byte sector output for track-based optical media.",
-            complianceNote = "Standard .iso files represent a single data track; Audio CDs require BIN/CUE track indexing for PCM audio tracks."
+            subtitle = "Mixed-Mode Track 01 Data + Track 02..N Audio • BIN/CUE",
+            description = "Genuine Mixed-Mode CD builder: Track 01 stores files & folders from Add Files / Add Folder / New Folder (MODE1/2352), followed by CD-DA Audio tracks added via Add Audio Files.",
+            complianceNote = "Track 01 writes an ISO 9660/Joliet data filesystem (MODE1/2352) followed by a 2-second pregap and 16-bit PCM audio tracks in .BIN + .CUE."
         ),
         DiscTemplateId.BLANK_DVD to LocalizedTemplateText(
             title = "Blank DVD",
@@ -123,16 +123,16 @@ val GermanTemplateStrings = TemplatesStrings(
             complianceNote = "Unterstützte Formate: .mpg, .mpeg, .dat, .avi, .m2v. Erzeugt Mode-2/XA-BIN+CUE-Sektoren und eine bearbeitbare .CUE-Datei."
         ),
         DiscTemplateId.AUDIO_CD to LocalizedTemplateText(
-            title = "Audio-CD (CD-DA)",
-            subtitle = "Abspielbares .BIN/.CUE • 16-Bit WAV & MP3/AIFF/M4A/WMA Konverter",
-            description = "Red-Book-Audio-CD-Ersteller mit .BIN/.CUE-Ausgabe. Natives 16-Bit-.wav sowie Offline-Konvertierung aus .mp3, .aiff/.aif, .m4a, .wma, .flac und .ogg.",
-            complianceNote = "Natives 16-Bit-44,1-kHz-WAV (.wav). Andere Audioformate (.mp3, .aiff/.aif, .m4a, .wma, .flac, .ogg) werden automatisch in 16-Bit-Stereo-WAV / PCM-BIN+CUE konvertiert. Mit Metadaten-, Subcode- & .CUE-Editor."
+            title = "Audio-CD (CD-DA) Erweitert",
+            subtitle = "Abspielbares .BIN/.CUE • CD-Extra Session 2 • Gapless & Subcodes",
+            description = "Erweiterter Red-Book-Audio-CD-Ersteller mit .BIN/.CUE-Ausgabe, optionaler CD-Extra-Datensession (EXTRAS_DATA/), erweitertem CD-TEXT, Gapless/2s-Pregap und Offline-Konvertierung aus .wav, .mp3, .aiff/.aif, .m4a, .wma, .flac & .ogg.",
+            complianceNote = "Natives 16-Bit-44,1-kHz-WAV sowie Konvertierung aus .mp3, .aiff/.aif, .m4a, .wma, .flac & .ogg. Mit CD-TEXT, ISRC, Subcode-Flags, Pregap-Vorgaben und optionaler Session 2."
         ),
         DiscTemplateId.AUDIO_DATA_CD to LocalizedTemplateText(
             title = "Audio- / Daten-CD-Projekt",
-            subtitle = "Gemischte Tracks • BIN/CUE-Leitfaden",
-            description = "Organisiert AUDIO_TRACKS/- und DATA/-Ordner mit roher 2352-Byte-Sektorausgabe als BIN/CUE für trackbasierte Medien.",
-            complianceNote = "Standard-.iso-Dateien bilden nur einen Datentrack ab; Audio-CDs benötigen BIN/CUE-Trackindizierung für PCM-Audiotracks."
+            subtitle = "Mixed-Mode Track 01 Daten + Track 02..N Audio • BIN/CUE",
+            description = "Echter Mixed-Mode-CD-Builder: Track 01 speichert Dateien & Ordner über Dateien/Ordner hinzufügen (MODE1/2352), gefolgt von CD-DA-Audiotracks über Audiodateien hinzufügen.",
+            complianceNote = "Track 01 schreibt ein ISO-9660/Joliet-Dateisystem (MODE1/2352), gefolgt von 2 Sekunden Pause und 16-Bit-PCM-Audiotracks in .BIN + .CUE."
         ),
         DiscTemplateId.BLANK_DVD to LocalizedTemplateText(
             title = "Leere DVD",

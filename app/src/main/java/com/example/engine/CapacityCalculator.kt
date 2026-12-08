@@ -9,7 +9,8 @@ object CapacityCalculator {
         root: DiscFolder,
         fsConfig: FileSystemConfig,
         capacityConfig: DiscCapacityConfig,
-        bootConfig: BootConfig
+        bootConfig: BootConfig,
+        isMixedAudioDataProject: Boolean = false
     ): DiscCapacityStats {
         var fileCount = 0
         var folderCount = 0
@@ -19,17 +20,30 @@ object CapacityCalculator {
         val userSectorSize = capacityConfig.sectorMode.userDataBytes.toLong()
         val physicalSectorSize = capacityConfig.sectorMode.physicalSectorBytes.toLong()
 
-        fun traverse(folder: DiscFolder) {
+        fun isAudioTrackContext(folder: DiscFolder, file: DiscFile): Boolean {
+            if (capacityConfig.sectorMode == SectorMode.AUDIO_2352) {
+                return DiscFormatRules.isAudioTrackExtension(file.extension) ||
+                    folder.id == "root" ||
+                    folder.name.equals("AUDIO_TRACKS", ignoreCase = true)
+            }
+            if (isMixedAudioDataProject && folder.name.equals("AUDIO_TRACKS", ignoreCase = true)) {
+                return true
+            }
+            return false
+        }
+
+        fun traverse(folder: DiscFolder, inAudioFolder: Boolean) {
+            val hereAudioFolder = inAudioFolder || folder.name.equals("AUDIO_TRACKS", ignoreCase = true)
             for (child in folder.children) {
                 when (child) {
                     is DiscFolder -> {
                         folderCount++
-                        traverse(child)
+                        traverse(child, hereAudioFolder)
                     }
                     is DiscFile -> {
                         fileCount++
                         val fileSize = child.source.sizeBytes
-                        if (capacityConfig.sectorMode == SectorMode.AUDIO_2352) {
+                        if (hereAudioFolder && isMixedAudioDataProject || isAudioTrackContext(folder, child)) {
                             val sectors = AudioCdEngine.estimateAudioCdTrackSectors(child)
                             val pcmBytes = sectors * AudioCdEngine.CD_SECTOR_SIZE
                             usedDataBytes += pcmBytes
@@ -44,7 +58,7 @@ object CapacityCalculator {
                 }
             }
         }
-        traverse(root)
+        traverse(root, false)
 
         val totalDirCount = 1 + folderCount
         // System area (16 sectors) + Volume Descriptors (2..4 sectors)
@@ -70,6 +84,10 @@ object CapacityCalculator {
                 ceil(bootConfig.secondaryEfiSize.toDouble() / userSectorSize.toDouble()).toLong().coerceAtLeast(1L)
             } else 0L
             metadataSectors += 2L + bootSectors + efiSectors
+        }
+        if (isMixedAudioDataProject) {
+            // Track 01 Yellow Book lead-out/pregap buffer before Track 02 audio
+            metadataSectors += 150L
         }
 
         val rawImageSectors = if (fsConfig.usesUdf) {
@@ -132,19 +150,23 @@ object CapacityCalculator {
     fun estimateCompression(
         root: DiscFolder,
         sectorMode: SectorMode,
-        manualRatioPercent: Int? = null
+        manualRatioPercent: Int? = null,
+        isMixedAudioDataProject: Boolean = false
     ): DiscCompressionEstimate {
         var originalBytes = 0L
         var estCompressedFloat = 0.0
         var compressibleBytes = 0L
         var incompressibleBytes = 0L
 
-        fun walk(folder: DiscFolder) {
+        fun walk(folder: DiscFolder, inAudioFolder: Boolean) {
+            val hereAudio = inAudioFolder || folder.name.equals("AUDIO_TRACKS", ignoreCase = true)
             for (child in folder.children) {
                 when (child) {
-                    is DiscFolder -> walk(child)
+                    is DiscFolder -> walk(child, hereAudio)
                     is DiscFile -> {
-                        if (sectorMode == SectorMode.AUDIO_2352) {
+                        val isAudioTrack = (sectorMode == SectorMode.AUDIO_2352 && (DiscFormatRules.isAudioTrackExtension(child.extension) || folder.id == "root")) ||
+                            (isMixedAudioDataProject && hereAudio)
+                        if (isAudioTrack) {
                             val sectors = AudioCdEngine.estimateAudioCdTrackSectors(child)
                             val pcmBytes = sectors * AudioCdEngine.CD_SECTOR_SIZE
                             originalBytes += pcmBytes
@@ -175,7 +197,7 @@ object CapacityCalculator {
                 }
             }
         }
-        walk(root)
+        walk(root, false)
 
         val clampedManual = manualRatioPercent?.coerceIn(1, 100)
         if (clampedManual != null) {

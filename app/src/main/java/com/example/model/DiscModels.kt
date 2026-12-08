@@ -448,8 +448,16 @@ data class ImageInspectionResult(
     val cueSheetSource: String? = null,
     val hasCopyProtection: Boolean = false,
     val copyProtectionScheme: String? = null,
-    val copyProtectionDetails: String? = null
+    val copyProtectionDetails: String? = null,
+    val cueFileTracks: List<InspectedCueFileTrack> = emptyList()
 )
+
+enum class DiscAuthoringMode {
+    STANDARD_DATA,
+    AUDIO_CD_STANDARD,
+    AUDIO_CD_ENHANCED,
+    MIXED_AUDIO_DATA
+}
 
 data class ImageChecksumResult(
     val md5: String,
@@ -469,11 +477,15 @@ data class AudioCdDiscMetadata(
     val albumTitle: String = "",
     val albumPerformer: String = "",
     val songwriter: String = "",
+    val composer: String = "",
+    val arranger: String = "",
     val genre: String = "Audio CD",
     val date: String = "",
     val catalogMcn: String = "",
     val discId: String = "",
-    val comment: String = "Authored with DiscForge Audio CD Engine (16-bit 44.1 kHz PCM)"
+    val comment: String = "Authored with DiscForge Audio CD Engine (16-bit 44.1 kHz PCM)",
+    val message: String = "",
+    val isEnhancedCdExtra: Boolean = false
 )
 
 data class AudioTrackMetadata(
@@ -510,7 +522,23 @@ data class InspectedAudioTrack(
     val startSector: Long,
     val sectorCount: Long,
     val durationMsf: String,
-    val binUriString: String
+    val binUriString: String,
+    val binFilename: String = "",
+    val fileIndex: Int = 0
+)
+
+data class InspectedCueFileTrack(
+    val trackNumber: Int,
+    val trackMode: String,
+    val isAudio: Boolean,
+    val fileIndex: Int,
+    val binFilename: String,
+    val binUriString: String = "",
+    val fileByteSize: Long = 0L,
+    val startSectorInFile: Long = 0L,
+    val sectorCount: Long = 0L,
+    val durationMsf: String = "--:--:--",
+    val isAttached: Boolean = false
 )
 
 enum class FloppyPreset(

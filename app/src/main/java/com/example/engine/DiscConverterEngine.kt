@@ -1,6 +1,7 @@
 package com.example.engine
 
 import com.example.engine.BinaryPrimitives.SECTOR_SIZE
+import com.example.engine.BinaryPrimitives.computeEdc
 import com.example.engine.BinaryPrimitives.intToBcd
 import com.example.engine.BinaryPrimitives.putU16LE
 import com.example.engine.BinaryPrimitives.putU32LE
@@ -15,6 +16,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FilterOutputStream
 import java.io.OutputStream
@@ -331,13 +334,21 @@ object DiscConverterEngine {
                 )
             }
 
-            val countingOut = DigestCountingOutputStream(primaryOut, options.verifyChecksums)
+            val bufferedOut = if (primaryOut is BufferedOutputStream) primaryOut else BufferedOutputStream(primaryOut, 262_144)
+            val countingOut = DigestCountingOutputStream(bufferedOut, options.verifyChecksums)
             val srcBuf = ByteArray(effectiveSectorSize)
             val user2048 = ByteArray(SECTOR_SIZE)
+            val frame2352Buf = ByteArray(2352)
             val subcodeBuf = ByteArray(96)
+            val forceRebuild = options.sectorOverride != ConverterSectorOverride.AUTO &&
+                options.sectorOverride != (if (layout.isMode2) ConverterSectorOverride.MODE_2_XA else ConverterSectorOverride.MODE_1)
+            var lastProgressEmitMs = 0L
 
             for (lba in 0L until totalSectors) {
-                currentCoroutineContext().ensureActive()
+                if ((lba and 0x1FFL) == 0L) {
+                    currentCoroutineContext().ensureActive()
+                    yield()
+                }
                 srcBuf.fill(0)
                 val filePos = lba * effectiveSectorSize.toLong()
                 val n = effectiveSource.readRawBytesAt(filePos, srcBuf, 0, effectiveSectorSize)
@@ -350,23 +361,21 @@ object DiscConverterEngine {
                         if (copyLen > 0) {
                             System.arraycopy(srcBuf, layout.userDataOffset, user2048, 0, copyLen)
                         }
-                        countingOut.write(user2048)
+                        countingOut.write(user2048, 0, SECTOR_SIZE)
                     }
                     DiscConvertFormat.BIN_CUE, DiscConvertFormat.MDF_MDS, DiscConvertFormat.CCD_IMG -> {
-                        val forceRebuild = options.sectorOverride != ConverterSectorOverride.AUTO &&
-                            options.sectorOverride != (if (layout.isMode2) ConverterSectorOverride.MODE_2_XA else ConverterSectorOverride.MODE_1)
-                        val trackForLba = resolvedTracks.lastOrNull { lba >= it.startLba }
-                        val frame2352 = if (!forceRebuild && effectiveSectorSize >= 2352 && (layout.userDataOffset > 0 || trackForLba?.isAudio == true) && n >= 2352) {
-                            srcBuf.copyOf(2352)
+                        val trackForLba = findTrackForLba(resolvedTracks, lba)
+                        if (!forceRebuild && effectiveSectorSize >= 2352 && (layout.userDataOffset > 0 || trackForLba?.isAudio == true) && n >= 2352) {
+                            countingOut.write(srcBuf, 0, 2352)
                         } else {
                             val copyLen = minOf(SECTOR_SIZE, maxOf(0, n - layout.userDataOffset))
                             user2048.fill(0)
                             if (copyLen > 0) {
                                 System.arraycopy(srcBuf, layout.userDataOffset, user2048, 0, copyLen)
                             }
-                            wrapDataSector2352(user2048, lba, effectiveIsMode2)
+                            wrapDataSector2352Into(user2048, lba, effectiveIsMode2, frame2352Buf)
+                            countingOut.write(frame2352Buf, 0, 2352)
                         }
-                        countingOut.write(frame2352)
 
                         if (targetFormat == DiscConvertFormat.CCD_IMG && options.ccdInclude2448Subchannel) {
                             if (effectiveSectorSize == 2448 && n >= 2448) {
@@ -380,8 +389,12 @@ object DiscConverterEngine {
                     DiscConvertFormat.CHD -> Unit
                 }
 
-                if (lba % 128L == 0L || lba == totalSectors - 1L) {
-                    onProgress?.invoke(lba + 1L, totalSectors)
+                if ((lba and 0x7FL) == 0L || lba == totalSectors - 1L) {
+                    val nowMs = System.currentTimeMillis()
+                    if (lba == totalSectors - 1L || nowMs - lastProgressEmitMs >= 120L) {
+                        lastProgressEmitMs = nowMs
+                        onProgress?.invoke(lba + 1L, totalSectors)
+                    }
                 }
             }
             countingOut.flush()
@@ -455,8 +468,16 @@ object DiscConverterEngine {
         }
     }
 
-    private fun wrapDataSector2352(data2048: ByteArray, lba: Long, isMode2: Boolean): ByteArray {
-        val raw = ByteArray(2352)
+    private fun findTrackForLba(tracks: List<DiscTrackDescriptor>, lba: Long): DiscTrackDescriptor? {
+        var matched: DiscTrackDescriptor? = tracks.firstOrNull()
+        for (t in tracks) {
+            if (lba >= t.startLba) matched = t else break
+        }
+        return matched
+    }
+
+    private fun wrapDataSector2352Into(data2048: ByteArray, lba: Long, isMode2: Boolean, raw: ByteArray) {
+        raw.fill(0)
         raw[0] = 0x00
         for (i in 1..10) raw[i] = 0xFF.toByte()
         raw[11] = 0x00
@@ -476,18 +497,6 @@ object DiscConverterEngine {
             System.arraycopy(data2048, 0, raw, 16, SECTOR_SIZE)
             putU32LE(raw, 2064, computeEdc(raw, 0, 2064))
         }
-        return raw
-    }
-
-    private fun computeEdc(buf: ByteArray, offset: Int, length: Int): Long {
-        var edc = 0L
-        for (i in 0 until length) {
-            edc = edc xor (buf[offset + i].toLong() and 0xFFL)
-            repeat(8) {
-                edc = if ((edc and 1L) != 0L) (edc ushr 1) xor 0xD8018001L else (edc ushr 1)
-            }
-        }
-        return edc and 0xFFFFFFFFL
     }
 
     /**

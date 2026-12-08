@@ -6,6 +6,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.nio.charset.StandardCharsets
@@ -18,6 +20,34 @@ object AudioRipperEncoder {
     private const val CD_SECTOR_SIZE = 2352
     private const val SAMPLE_RATE = 44100
     private const val CHANNELS = 2
+
+    private class ReusableByteArrayOutputStream(initialCapacity: Int) : ByteArrayOutputStream(initialCapacity) {
+        fun backingBuffer(): ByteArray = buf
+        fun currentLength(): Int = count
+        fun writeDirectTo(target: OutputStream) {
+            target.write(buf, 0, count)
+        }
+    }
+
+    private val FLAC_CRC8_TABLE = IntArray(256).apply {
+        for (i in 0 until 256) {
+            var crc = i
+            for (bit in 0 until 8) {
+                crc = if ((crc and 0x80) != 0) ((crc shl 1) xor 0x07) and 0xFF else (crc shl 1) and 0xFF
+            }
+            this[i] = crc
+        }
+    }
+
+    private val FLAC_CRC16_TABLE = IntArray(256).apply {
+        for (i in 0 until 256) {
+            var crc = i shl 8
+            for (bit in 0 until 8) {
+                crc = if ((crc and 0x8000) != 0) ((crc shl 1) xor 0x8005) and 0xFFFF else (crc shl 1) and 0xFFFF
+            }
+            this[i] = crc
+        }
+    }
 
     fun estimateRippedWavSizeBytes(track: InspectedAudioTrack): Long =
         44L + track.sectorCount.coerceAtLeast(0L) * CD_SECTOR_SIZE.toLong()
@@ -58,11 +88,16 @@ object AudioRipperEncoder {
             throw IllegalArgumentException("Track ${track.trackNumber} has 0 sectors to rip.")
         }
 
-        when (format) {
-            AudioRipFormat.WAV -> ripAsWav(sectorSource, track.startSector, totalSectors, totalPcmBytes, output, onProgress)
-            AudioRipFormat.FLAC -> ripAsFlac(sectorSource, track, totalPcmBytes, albumTitle, output, onProgress)
+        val buffered = if (output is BufferedOutputStream || output is ZipOutputStream) {
+            output
+        } else {
+            BufferedOutputStream(output, 131_072)
         }
-        output.flush()
+        when (format) {
+            AudioRipFormat.WAV -> ripAsWav(sectorSource, track.startSector, totalSectors, totalPcmBytes, buffered, onProgress)
+            AudioRipFormat.FLAC -> ripAsFlac(sectorSource, track, totalPcmBytes, albumTitle, buffered, onProgress)
+        }
+        buffered.flush()
     }
 
     suspend fun ripTracksToZipStream(
@@ -73,12 +108,31 @@ object AudioRipperEncoder {
         includeM3uPlaylist: Boolean,
         output: OutputStream,
         onProgress: ((trackIndex: Int, totalTracks: Int, trackTitle: String, doneBytes: Long, totalBytes: Long) -> Unit)? = null
+    ): List<String> = ripTracksToZipStream(
+        tracks = tracks,
+        format = format,
+        albumTitle = albumTitle,
+        includeM3uPlaylist = includeM3uPlaylist,
+        output = output,
+        trackSourceProvider = { sectorSource },
+        onProgress = onProgress
+    )
+
+    suspend fun ripTracksToZipStream(
+        tracks: List<InspectedAudioTrack>,
+        format: AudioRipFormat,
+        albumTitle: String,
+        includeM3uPlaylist: Boolean,
+        output: OutputStream,
+        trackSourceProvider: (InspectedAudioTrack) -> RandomAccessSectorSource,
+        onProgress: ((trackIndex: Int, totalTracks: Int, trackTitle: String, doneBytes: Long, totalBytes: Long) -> Unit)? = null
     ): List<String> = withContext(Dispatchers.IO) {
         require(tracks.isNotEmpty()) { "No audio tracks selected to rip." }
         val totalAllPcmBytes = tracks.sumOf { (it.sectorCount.coerceAtLeast(1L) * CD_SECTOR_SIZE.toLong()) }.coerceAtLeast(1L)
-        val zipOut = ZipOutputStream(output)
+        val bufferedOut = if (output is BufferedOutputStream) output else BufferedOutputStream(output, 262_144)
+        val zipOut = ZipOutputStream(bufferedOut)
         // Use fast compression for PCM WAV and minimal deflation for already-compressed FLAC
-        zipOut.setLevel(if (format == AudioRipFormat.WAV) 4 else 1)
+        zipOut.setLevel(if (format == AudioRipFormat.WAV) 3 else 1)
 
         val usedNamesLower = HashSet<String>()
         val exportedNames = ArrayList<String>(tracks.size)
@@ -95,10 +149,11 @@ object AudioRipperEncoder {
                 usedNamesLower.add(uniqueName.lowercase())
                 exportedNames.add(uniqueName)
 
+                val trackSource = trackSourceProvider(track)
                 val trackPcmBytes = (track.sectorCount.coerceAtLeast(1L) * CD_SECTOR_SIZE.toLong())
                 zos.putNextEntry(ZipEntry(uniqueName))
                 ripTrackToStream(
-                    sectorSource = sectorSource,
+                    sectorSource = trackSource,
                     track = track,
                     format = format,
                     albumTitle = albumTitle,
@@ -153,9 +208,10 @@ object AudioRipperEncoder {
         onProgress: ((Long, Long) -> Unit)?
     ) {
         output.write(AudioCdEngine.buildWavHeader44(totalPcmBytes))
-        val chunkSectors = 32
+        val chunkSectors = 64
         val buf = ByteArray(chunkSectors * CD_SECTOR_SIZE)
         var doneSectors = 0L
+        var lastEmitMs = 0L
         while (doneSectors < totalSectors) {
             currentCoroutineContext().ensureActive()
             val count = minOf(chunkSectors.toLong(), totalSectors - doneSectors).toInt()
@@ -165,7 +221,12 @@ object AudioRipperEncoder {
             if (read <= 0) break
             output.write(buf, 0, read)
             doneSectors += count
-            onProgress?.invoke(doneSectors * CD_SECTOR_SIZE, totalPcmBytes)
+            val nowMs = System.currentTimeMillis()
+            if (doneSectors >= totalSectors || nowMs - lastEmitMs >= 100L) {
+                lastEmitMs = nowMs
+                onProgress?.invoke(doneSectors * CD_SECTOR_SIZE, totalPcmBytes)
+                yield()
+            }
         }
     }
 
@@ -182,8 +243,9 @@ object AudioRipperEncoder {
 
         // Pass 1: Compute exact RFC 9639 STREAMINFO MD5 of unencoded signed 16-bit LE PCM (0..25% progress)
         val md5 = MessageDigest.getInstance("MD5")
-        val scanBuf = ByteArray(64 * 1024)
+        val scanBuf = ByteArray(128 * 1024)
         var scanned = 0L
+        var lastEmitMs = 0L
         while (scanned < totalPcmBytes) {
             currentCoroutineContext().ensureActive()
             val toRead = minOf(scanBuf.size.toLong(), totalPcmBytes - scanned).toInt()
@@ -191,7 +253,12 @@ object AudioRipperEncoder {
             if (n <= 0) break
             md5.update(scanBuf, 0, n)
             scanned += n
-            onProgress?.invoke((scanned / 4L).coerceAtMost(totalPcmBytes / 4L), totalPcmBytes)
+            val nowMs = System.currentTimeMillis()
+            if (scanned >= totalPcmBytes || nowMs - lastEmitMs >= 100L) {
+                lastEmitMs = nowMs
+                onProgress?.invoke((scanned / 4L).coerceAtMost(totalPcmBytes / 4L), totalPcmBytes)
+                yield()
+            }
         }
         val md5Digest = md5.digest()
 
@@ -205,7 +272,6 @@ object AudioRipperEncoder {
         val blockSize = 4096
         streamInfo[4] = (blockSize ushr 8).toByte(); streamInfo[5] = (blockSize and 0xFF).toByte()
         streamInfo[6] = (blockSize ushr 8).toByte(); streamInfo[7] = (blockSize and 0xFF).toByte()
-        // min/max frame size = 0 (bytes 8..13)
         // 20-bit sampleRate (44100), 3-bit channels-1 (1), 5-bit bps-1 (15), 36-bit totalSamples
         val meta64 = ((SAMPLE_RATE.toLong() and 0xFFFFFL) shl 44) or
             (((CHANNELS - 1).toLong() and 0x7L) shl 41) or
@@ -230,8 +296,9 @@ object AudioRipperEncoder {
         )
         output.write(vorbisPayload)
 
-        // Pass 2: Encode 4096-sample stereo FLAC frames cleanly (CONSTANT for silence/flat, VERBATIM otherwise)
+        // Pass 2: Encode 4096-sample stereo FLAC frames reusing a single pre-sized buffer
         val frameBufferBytes = ByteArray(blockSize * 4)
+        val reusableFrameOut = ReusableByteArrayOutputStream(blockSize * 4 + 64)
         var offsetBytes = 0L
         var frameIdx = 0L
 
@@ -246,12 +313,17 @@ object AudioRipperEncoder {
             }
             if (got < 4) break
             val samplesInBlock = got / 4
-            val frameData = encodeFlacFrame(frameBufferBytes, samplesInBlock, frameIdx)
-            output.write(frameData)
+            encodeFlacFrameInto(frameBufferBytes, samplesInBlock, frameIdx, reusableFrameOut)
+            reusableFrameOut.writeDirectTo(output)
             offsetBytes += got
             frameIdx++
-            val phase2Done = (totalPcmBytes / 4L) + ((offsetBytes * 3L) / 4L)
-            onProgress?.invoke(phase2Done.coerceIn(0L, totalPcmBytes), totalPcmBytes)
+            val nowMs = System.currentTimeMillis()
+            if (offsetBytes >= totalPcmBytes || nowMs - lastEmitMs >= 100L) {
+                lastEmitMs = nowMs
+                val phase2Done = (totalPcmBytes / 4L) + ((offsetBytes * 3L) / 4L)
+                onProgress?.invoke(phase2Done.coerceIn(0L, totalPcmBytes), totalPcmBytes)
+                yield()
+            }
         }
     }
 
@@ -283,8 +355,13 @@ object AudioRipperEncoder {
         return baos.toByteArray()
     }
 
-    private fun encodeFlacFrame(pcmLe: ByteArray, sampleCount: Int, frameIdx: Long): ByteArray {
-        val out = ByteArrayOutputStream(sampleCount * 4 + 32)
+    private fun encodeFlacFrameInto(
+        pcmLe: ByteArray,
+        sampleCount: Int,
+        frameIdx: Long,
+        out: ReusableByteArrayOutputStream
+    ) {
+        out.reset()
         // Frame sync 0xFFF8 (fixed blocksize)
         out.write(0xFF)
         out.write(0xF8)
@@ -307,8 +384,8 @@ object AudioRipperEncoder {
             out.write((v ushr 8) and 0xFF)
             out.write(v and 0xFF)
         }
-        val headerBytes = out.toByteArray()
-        out.write(flacCrc8(headerBytes, 0, headerBytes.size))
+        val crc8 = flacCrc8(out.backingBuffer(), 0, out.currentLength())
+        out.write(crc8)
 
         // Encode Channel 0 (Left) & Channel 1 (Right)
         for (ch in 0 until 2) {
@@ -336,11 +413,9 @@ object AudioRipperEncoder {
             }
         }
 
-        val frameWithoutFooter = out.toByteArray()
-        val crc16 = flacCrc16(frameWithoutFooter, 0, frameWithoutFooter.size)
+        val crc16 = flacCrc16(out.backingBuffer(), 0, out.currentLength())
         out.write((crc16 ushr 8) and 0xFF)
         out.write(crc16 and 0xFF)
-        return out.toByteArray()
     }
 
     private fun writeFlacUtf8Number(out: ByteArrayOutputStream, value: Long) {
@@ -374,10 +449,7 @@ object AudioRipperEncoder {
     private fun flacCrc8(buf: ByteArray, off: Int, len: Int): Int {
         var crc = 0
         for (i in 0 until len) {
-            crc = crc xor (buf[off + i].toInt() and 0xFF)
-            repeat(8) {
-                crc = if ((crc and 0x80) != 0) ((crc shl 1) xor 0x07) and 0xFF else (crc shl 1) and 0xFF
-            }
+            crc = FLAC_CRC8_TABLE[(crc xor (buf[off + i].toInt() and 0xFF)) and 0xFF]
         }
         return crc and 0xFF
     }
@@ -385,10 +457,7 @@ object AudioRipperEncoder {
     private fun flacCrc16(buf: ByteArray, off: Int, len: Int): Int {
         var crc = 0
         for (i in 0 until len) {
-            crc = crc xor ((buf[off + i].toInt() and 0xFF) shl 8)
-            repeat(8) {
-                crc = if ((crc and 0x8000) != 0) ((crc shl 1) xor 0x8005) and 0xFFFF else (crc shl 1) and 0xFFFF
-            }
+            crc = ((crc shl 8) xor FLAC_CRC16_TABLE[((crc ushr 8) xor (buf[off + i].toInt() and 0xFF)) and 0xFF]) and 0xFFFF
         }
         return crc and 0xFFFF
     }

@@ -16,12 +16,14 @@ import com.example.model.ImageChecksumResult
 import com.example.model.ImageInspectionResult
 import com.example.model.InspectedAudioTrack
 import com.example.model.InspectedBootEntry
+import com.example.model.InspectedCueFileTrack
 import com.example.model.InspectedDiscEntry
 import com.example.model.IntegrityCheckResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.util.Locale
 import java.io.Closeable
 import java.io.File
 import java.io.FileInputStream
@@ -700,66 +702,142 @@ class IsoImageReader {
         )
     }
 
+    data class AttachedBinSource(
+        val filename: String,
+        val uriString: String,
+        val source: RandomAccessSectorSource
+    )
+
     suspend fun inspectCueSheetWithBin(
         cueFilename: String,
         cueText: String,
         binSource: RandomAccessSectorSource?,
         binFilename: String,
         binUriString: String
-    ): ImageInspectionResult = withContext(Dispatchers.IO) {
-        val totalBytes = binSource?.totalRawBytes ?: 0L
-        val parsed = AudioCdEngine.parseCueSheet(
+    ): ImageInspectionResult {
+        val map = linkedMapOf<String, AttachedBinSource>()
+        if (binSource != null && binSource.totalRawBytes > 0L) {
+            val attached = AttachedBinSource(
+                filename = binFilename,
+                uriString = binUriString,
+                source = binSource
+            )
+            if (binFilename.isNotBlank()) {
+                map[binFilename.lowercase(Locale.US)] = attached
+            }
+            map["file_idx:0"] = attached
+        }
+        return inspectCueSheetWithBins(
+            cueFilename = cueFilename,
             cueText = cueText,
-            totalBinBytes = totalBytes,
-            binUriString = binUriString
+            attachedSourcesByKey = map,
+            primaryBinHint = binFilename,
+            fallbackSingleBin = if (binSource != null && binSource.totalRawBytes > 0L) {
+                AttachedBinSource(binFilename, binUriString, binSource)
+            } else null
         )
-        val totalSectors = totalBytes / 2352L
-        val durationMsf = AudioCdEngine.formatCdMsf(totalSectors)
-        val hasBin = binSource != null && totalBytes > 0L
+    }
 
-        val dataInspection = if (binSource != null && totalBytes > 0L && parsed.dataTrackCount > 0) {
-            runCatching { inspectImage(binSource, cueFilename, binUriString) }.getOrNull()
+    suspend fun inspectCueSheetWithBins(
+        cueFilename: String,
+        cueText: String,
+        attachedSourcesByKey: Map<String, AttachedBinSource>,
+        primaryBinHint: String = "",
+        fallbackSingleBin: AttachedBinSource? = null
+    ): ImageInspectionResult = withContext(Dispatchers.IO) {
+        val binsByKey = linkedMapOf<String, Pair<Long, String>>()
+        attachedSourcesByKey.forEach { (k, v) ->
+            binsByKey[k.lowercase(Locale.US)] = v.source.totalRawBytes to v.uriString
+        }
+        val parsed = AudioCdEngine.parseCueSheetMultiBin(
+            cueText = cueText,
+            attachedBinsByKey = binsByKey,
+            fallbackSingleBytes = fallbackSingleBin?.source?.totalRawBytes ?: 0L,
+            fallbackSingleUri = fallbackSingleBin?.uriString.orEmpty()
+        )
+
+        val uniqueAttachedTracks = parsed.allFileTracks.filter { it.isAttached }
+        val uniqueAttachedBytes = uniqueAttachedTracks
+            .distinctBy { "${it.fileIndex}:${it.binUriString}" }
+            .sumOf { it.fileByteSize }
+        val fallbackBytes = if (uniqueAttachedBytes > 0L) uniqueAttachedBytes else (fallbackSingleBin?.source?.totalRawBytes ?: 0L)
+        val totalSectors = fallbackBytes / 2352L
+        val durationMsf = AudioCdEngine.formatCdMsf(totalSectors)
+
+        // Locate attached BIN source for first Data Track (e.g. Track 01)
+        val firstDataCueTrack = parsed.allFileTracks.firstOrNull { !it.isAudio && it.isAttached }
+        val dataBinEntry: AttachedBinSource? = when {
+            firstDataCueTrack != null -> {
+                attachedSourcesByKey["file_idx:${firstDataCueTrack.fileIndex}"]
+                    ?: attachedSourcesByKey[firstDataCueTrack.binFilename.lowercase(Locale.US)]
+                    ?: fallbackSingleBin
+            }
+            parsed.dataTrackCount > 0 -> fallbackSingleBin ?: attachedSourcesByKey.values.firstOrNull()
+            else -> null
+        }
+
+        val dataInspection = if (dataBinEntry != null && dataBinEntry.source.totalRawBytes > 0L && parsed.dataTrackCount > 0) {
+            runCatching {
+                inspectImage(dataBinEntry.source, cueFilename.ifBlank { dataBinEntry.filename }, dataBinEntry.uriString)
+            }.getOrNull()
         } else null
 
         if (parsed.tracks.isEmpty() && dataInspection != null && (dataInspection.iso9660Level != null || dataInspection.udfRevision != null)) {
             return@withContext dataInspection.copy(
                 filename = cueFilename.ifBlank { dataInspection.filename },
                 imageFormat = "Data CD (.BIN + .CUE • ${parsed.firstDataTrackMode ?: "2352 B/sector"})",
-                cueSheetSource = cueText
+                cueSheetSource = cueText,
+                cueFileTracks = parsed.allFileTracks
             )
         }
 
         val isMixedMode = parsed.dataTrackCount > 0 && parsed.tracks.isNotEmpty()
-        val targetBinHint = parsed.binFilename ?: binFilename.ifBlank { cueFilename.substringBeforeLast('.') + ".bin" }
+        val targetBinHint = parsed.binFilename ?: primaryBinHint.ifBlank { cueFilename.substringBeforeLast('.') + ".bin" }
+        val totalTrackFiles = parsed.allFileTracks.size
+        val attachedTrackFiles = parsed.allFileTracks.count { it.isAttached }
+        val missingTrackFiles = parsed.allFileTracks.filter { !it.isAttached }
+        val hasAnyAttachedAudio = parsed.tracks.any { it.binUriString.isNotBlank() && it.sectorCount > 0L }
+        val hasDataAttached = dataBinEntry != null && (dataBinEntry.source.totalRawBytes > 0L)
+        val hasAnyAttached = uniqueAttachedTracks.isNotEmpty() || hasDataAttached
+        val primaryDataUri = dataBinEntry?.uriString
+            ?: uniqueAttachedTracks.firstOrNull()?.binUriString
+            ?: fallbackSingleBin?.uriString.orEmpty()
 
         val checks = buildList {
             if (isMixedMode) {
-                add("CUE sheet parsed (${parsed.dataTrackCount} data track + ${parsed.tracks.size} audio track(s))")
+                add("Mixed-Mode CUE parsed (${parsed.dataTrackCount} data + ${parsed.tracks.size} audio track(s))")
             } else {
                 add("CUE sheet parsed (${parsed.tracks.size} audio track(s))")
             }
             if (parsed.fileCount > 1) {
-                add("Multi-file CUE references ${parsed.fileCount} BIN files (primary: $targetBinHint)")
-            }
-            if (hasBin) {
-                add("Paired BIN stream attached: $binFilename ($totalSectors sectors, $durationMsf)")
+                add("Multi-file CUE: $attachedTrackFiles/$totalTrackFiles track BIN(s) linked across ${parsed.fileCount} files")
+            } else if (hasAnyAttached) {
+                add("Paired BIN stream attached: ${dataBinEntry?.filename ?: targetBinHint} ($totalSectors sectors, $durationMsf)")
             }
             if (dataInspection != null && dataInspection.fileCount > 0) {
-                add("Data track filesystem indexed (${dataInspection.fileCount} file(s), ${dataInspection.directoryCount} folder(s))")
+                add("Data track ISO/UDF indexed (${dataInspection.fileCount} file(s), ${dataInspection.directoryCount} folder(s))")
             }
         }
-        val warnings = if (!hasBin) {
-            listOf("Paired .BIN image ('$targetBinHint') is not attached yet. Tap 'Locate .BIN' to enable lossless WAV / FLAC track ripping.")
-        } else emptyList()
+        val warnings = buildList {
+            if (!hasAnyAttached) {
+                add("Paired .BIN image ('$targetBinHint') is not attached yet. Tap 'Locate BIN' or 'Select BIN' below to inspect files or rip tracks.")
+            } else if (missingTrackFiles.isNotEmpty()) {
+                val previewNames = missingTrackFiles.take(3).joinToString(", ") { "T%02d (${it.binFilename})".format(it.trackNumber) }
+                val extra = if (missingTrackFiles.size > 3) " +${missingTrackFiles.size - 3} more" else ""
+                add("${missingTrackFiles.size} track BIN file(s) not attached yet: $previewNames$extra. Use Locate/Select BIN or Select Multiple .BINs.")
+            }
+        }
 
-        val displayFilename = cueFilename.ifBlank { binFilename.ifBlank { "disc_sheet.cue" } }
+        val displayFilename = cueFilename.ifBlank { primaryBinHint.ifBlank { "disc_sheet.cue" } }
         val resolvedTitle = parsed.discTitle.ifBlank {
             dataInspection?.volumeLabel?.takeIf { it.isNotBlank() && it != "UNTITLED" }
                 ?: cueFilename.substringBeforeLast('.').ifBlank { "Audio CD" }
         }
         val formatLabel = when {
+            isMixedMode && parsed.fileCount > 1 -> "Multi-BIN Mixed-Mode CD (${parsed.firstDataTrackMode ?: "DATA"} + ${parsed.tracks.size} AUDIO)"
             isMixedMode -> "Mixed-Mode CD (.BIN + .CUE • ${parsed.firstDataTrackMode ?: "DATA"} + AUDIO)"
             parsed.tracks.isEmpty() && parsed.dataTrackCount > 0 -> "Data CD (.BIN + .CUE • ${parsed.firstDataTrackMode ?: "MODE1/2352"})"
+            parsed.fileCount > 1 -> "Multi-BIN Audio CD (.BIN + .CUE • ${parsed.tracks.size} tracks)"
             else -> "Audio CD (.BIN + .CUE • 2352 B/sector)"
         }
         val fsLabel = when {
@@ -788,7 +866,7 @@ class IsoImageReader {
 
         ImageInspectionResult(
             filename = displayFilename,
-            uriString = binUriString,
+            uriString = primaryDataUri,
             imageFormat = formatLabel,
             filesystemSummary = fsLabel,
             iso9660Level = dataInspection?.iso9660Level,
@@ -798,28 +876,25 @@ class IsoImageReader {
             volumeLabel = resolvedTitle,
             systemId = if (isMixedMode) "MIXED-MODE CD" else "CD-DA",
             publisherId = parsed.discPerformer,
-            applicationId = if (hasBin) "$binFilename (CUE: $cueFilename)" else targetBinHint,
-            totalImageBytes = totalBytes,
+            applicationId = if (hasAnyAttached) "${attachedTrackFiles}/${totalTrackFiles} BIN(s) linked (CUE: $cueFilename)" else targetBinHint,
+            totalImageBytes = fallbackBytes,
             sectorCount = totalSectors,
             sectorSize = 2352,
             fileCount = (dataInspection?.fileCount ?: 0).takeIf { it > 0 } ?: parsed.tracks.size,
             directoryCount = dataInspection?.directoryCount ?: 0,
             creationTimestamp = dataInspection?.creationTimestamp ?: "Unspecified",
-            discCapacityProfile = if (hasBin) "CD-DA / BIN ($durationMsf)" else "CUE Sheet (${parsed.tracks.size} audio, ${parsed.dataTrackCount} data)",
+            discCapacityProfile = if (hasAnyAttached) "CD-DA / BIN ($attachedTrackFiles/$totalTrackFiles tracks • $durationMsf)" else "CUE Sheet (${parsed.tracks.size} audio, ${parsed.dataTrackCount} data)",
             isBootable = dataInspection?.isBootable ?: false,
             bootDetails = dataInspection?.bootDetails,
             bootEntries = dataInspection?.bootEntries ?: emptyList(),
             entries = dataInspection?.entries ?: emptyList(),
             integrity = IntegrityCheckResult(
-                isValid = hasBin && (parsed.tracks.isNotEmpty() || parsed.dataTrackCount > 0),
-                summary = if (hasBin) {
-                    if (isMixedMode) {
-                        "Mixed-Mode CD ready (${parsed.dataTrackCount} data + ${parsed.tracks.size} audio tracks, $durationMsf)"
-                    } else {
-                        "Audio CD ready (${parsed.tracks.size} track(s), $durationMsf)"
-                    }
-                } else {
-                    "CUE parsed (${parsed.tracks.size} audio, ${parsed.dataTrackCount} data track(s)) — Locate .BIN to rip"
+                isValid = hasAnyAttached && (hasAnyAttachedAudio || hasDataAttached),
+                summary = when {
+                    !hasAnyAttached -> "CUE parsed (${parsed.tracks.size} audio, ${parsed.dataTrackCount} data track(s)) — Locate BIN to inspect/rip"
+                    missingTrackFiles.isNotEmpty() -> "Partially linked ($attachedTrackFiles/$totalTrackFiles BINs attached) — Locate remaining track BINs"
+                    isMixedMode -> "Mixed-Mode CD ready (${parsed.dataTrackCount} data + ${parsed.tracks.size} audio tracks, $durationMsf)"
+                    else -> "Audio CD ready (${parsed.tracks.size} track(s), $durationMsf)"
                 },
                 checks = checks,
                 warnings = warnings
@@ -829,7 +904,8 @@ class IsoImageReader {
             cueSheetSource = cueText,
             hasCopyProtection = (dataInspection?.hasCopyProtection == true) || hasCueRemarkProt || hasScmsFlag,
             copyProtectionScheme = resolvedProtectionScheme,
-            copyProtectionDetails = resolvedProtectionDetails
+            copyProtectionDetails = resolvedProtectionDetails,
+            cueFileTracks = parsed.allFileTracks
         )
     }
 

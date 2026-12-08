@@ -248,4 +248,25 @@ internal object BinaryPrimitives {
         val ones = value % 10
         return ((tens shl 4) or ones).toByte()
     }
+
+    // ECMA-130 / Yellow Book Mode 1 & Mode 2 Form 1 EDC CRC-32 (reflected polynomial 0xD8018001)
+    private val EDC_TABLE = IntArray(256).apply {
+        val poly = 0xD8018001.toInt()
+        for (i in 0 until 256) {
+            var crc = i
+            for (bit in 0 until 8) {
+                crc = if ((crc and 1) != 0) (crc ushr 1) xor poly else (crc ushr 1)
+            }
+            this[i] = crc
+        }
+    }
+
+    fun computeEdc(buf: ByteArray, offset: Int, length: Int): Long {
+        var edc = 0
+        for (i in 0 until length) {
+            val b = buf[offset + i].toInt() and 0xFF
+            edc = (edc ushr 8) xor EDC_TABLE[(edc xor b) and 0xFF]
+        }
+        return edc.toLong() and 0xFFFFFFFFL
+    }
 }

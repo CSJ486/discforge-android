@@ -171,6 +171,8 @@ fun DiscForgeApp(
     var pendingRipZipFormat by remember { mutableStateOf(AudioRipFormat.WAV) }
     var pendingRipZipCreateM3u by remember { mutableStateOf(true) }
     var pendingRipZipSelectedTracks by remember { mutableStateOf<Set<Int>?>(null) }
+    var pendingTargetCueFileIndex by remember { mutableStateOf<Int?>(null) }
+    var pendingTargetCueBinFilename by remember { mutableStateOf<String?>(null) }
 
     var pendingFloppyParams by remember {
         mutableStateOf<FloppyExportRequest?>(null)
@@ -216,6 +218,12 @@ fun DiscForgeApp(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNotEmpty()) viewModel.addFilesFromUris(uris)
+    }
+
+    val addAudioFilesLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) viewModel.addAudioTracksFromUris(uris)
     }
 
     val addFolderLauncher = rememberLauncherForActivityResult(
@@ -348,7 +356,33 @@ fun DiscForgeApp(
     val locateBinForCueLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) viewModel.locateAudioBinForExplorer(uri)
+        val fileIdx = pendingTargetCueFileIndex
+        val expectedName = pendingTargetCueBinFilename
+        pendingTargetCueFileIndex = null
+        pendingTargetCueBinFilename = null
+        if (uri != null) {
+            viewModel.locateAudioBinsForExplorer(
+                binUris = listOf(uri),
+                targetFileIndex = fileIdx,
+                targetExpectedFilename = expectedName
+            )
+        }
+    }
+
+    val locateMultipleBinsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.locateAudioBinsForExplorer(uris)
+        }
+    }
+
+    val autoMatchBinFolderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            viewModel.locateAudioBinsFromFolderTree(treeUri)
+        }
     }
 
     val ripSingleTrackLauncher = rememberLauncherForActivityResult(
@@ -666,6 +700,7 @@ fun DiscForgeApp(
                             onClearSecondaryEfiImage = viewModel::clearSecondaryEfiBootImage,
                             onNavigateFolder = viewModel::navigateToFolder,
                             onAddFilesClick = { addFilesLauncher.launch(arrayOf("*/*")) },
+                            onAddAudioFilesClick = { addAudioFilesLauncher.launch(arrayOf("audio/*", "*/*")) },
                             onAddFolderClick = { addFolderLauncher.launch(null) },
                             onCreateNewFolder = viewModel::createNewFolder,
                             onRemoveEntry = viewModel::removeEntry,
@@ -702,6 +737,10 @@ fun DiscForgeApp(
                             },
                             onUpdateAudioCdMetadata = viewModel::updateAudioCdMetadata,
                             onUpdateAudioTrackMetadata = viewModel::updateAudioTrackMetadata,
+                            onToggleEnhancedCdExtra = viewModel::toggleEnhancedCdExtra,
+                            onApplyBatchPregap = viewModel::applyBatchPregapPreset,
+                            onAutoTagAudioTracks = viewModel::autoTagAudioTracksFromFilenames,
+                            onToggleBatchCopyPermit = viewModel::toggleBatchCopyPermitFlag,
                             onNavigateFloppyCreator = { openScreen(AppDestination.FLOPPY_CREATOR) },
                             onAttachWorkspaceFileAsBoot = viewModel::attachWorkspaceFileAsBoot,
                             onSetManualCompressionRatio = viewModel::setManualCompressionRatio
@@ -719,7 +758,22 @@ fun DiscForgeApp(
                             onOpenIsoClick = { openIsoLauncher.launch(arrayOf("*/*")) },
                             onOpenCueSheetClick = { openCueForExplorerLauncher.launch(arrayOf("*/*")) },
                             onClearImageClick = viewModel::clearExplorerImage,
-                            onLocateAudioBinClick = { locateBinForCueLauncher.launch(arrayOf("*/*")) },
+                            onLocateAudioBinClick = {
+                                pendingTargetCueFileIndex = null
+                                pendingTargetCueBinFilename = null
+                                locateBinForCueLauncher.launch(arrayOf("*/*"))
+                            },
+                            onLocateTrackBinClick = { fileIndex, expectedFilename ->
+                                pendingTargetCueFileIndex = fileIndex
+                                pendingTargetCueBinFilename = expectedFilename
+                                locateBinForCueLauncher.launch(arrayOf("*/*"))
+                            },
+                            onLocateMultipleBinsClick = {
+                                locateMultipleBinsLauncher.launch(arrayOf("*/*"))
+                            },
+                            onAutoMatchBinFolderClick = {
+                                autoMatchBinFolderLauncher.launch(null)
+                            },
                             onToggleAudioPreviewClick = viewModel::toggleAudioTrackPreview,
                             onStopAudioPreviewClick = viewModel::stopAudioTrackPreview,
                             onRipAudioTrackClick = { track, format ->

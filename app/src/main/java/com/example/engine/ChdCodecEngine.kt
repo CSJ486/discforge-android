@@ -1,6 +1,7 @@
 package com.example.engine
 
 import com.example.engine.BinaryPrimitives.SECTOR_SIZE
+import com.example.engine.BinaryPrimitives.computeEdc
 import com.example.engine.BinaryPrimitives.intToBcd
 import com.example.engine.BinaryPrimitives.putU32LE
 import com.example.model.ChdImageHeaderInfo
@@ -10,6 +11,8 @@ import com.example.model.DiscConversionOptions
 import com.example.model.DiscTrackDescriptor
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.yield
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
@@ -250,96 +253,110 @@ object ChdCodecEngine {
                 val v4MapBytes = if (!useV5Uncompressed) ByteArray(totalHunks * 16) else ByteArray(0)
                 val v5MapBytes = if (useV5Uncompressed) ByteArray(totalHunks * 4) else ByteArray(0)
                 val zlibLevel = options.chdZlibLevel.coerceIn(1, 9)
+                val reusableDeflater = if (!useV5Uncompressed) Deflater(zlibLevel, true) else null
+                val reusableHunkCrc = CRC32()
+                var lastProgressEmitMs = 0L
 
-                var lbaCursor = 0L
-                for (hunkIdx in 0 until totalHunks) {
-                    currentCoroutineContext().ensureActive()
-                    hunkBuf.fill(0)
-                    var validBytesInHunk = 0
-                    for (f in 0 until FRAMES_PER_CD_HUNK) {
-                        if (lbaCursor >= safeSectors) break
-                        val track = findTrackForLba(effectiveTracks, lbaCursor)
-                        srcSectorBuf.fill(0)
-                        val filePos = lbaCursor * inputLogicalSectorSize.toLong()
-                        val readBytes = source.readRawBytesAt(filePos, srcSectorBuf, 0, inputLogicalSectorSize)
-
-                        if (readBytes > 0) {
-                            if (inputLogicalSectorSize >= 2352 && (inputUserDataOffset > 0 || track?.isAudio == true)) {
-                                System.arraycopy(srcSectorBuf, 0, frame2352Buf, 0, 2352)
-                                if (track?.isAudio == true) {
-                                    // MAME CHD stores CD-DA audio samples in big-endian 16-bit order
-                                    swap16InPlace(frame2352Buf, 0, 2352)
-                                }
-                            } else {
-                                user2048Buf.fill(0)
-                                val copyLen = minOf(SECTOR_SIZE, maxOf(0, readBytes - inputUserDataOffset))
-                                if (copyLen > 0) {
-                                    System.arraycopy(srcSectorBuf, inputUserDataOffset, user2048Buf, 0, copyLen)
-                                }
-                                buildRaw2352Frame(
-                                    data2048 = user2048Buf,
-                                    lba = lbaCursor,
-                                    isMode2 = effectiveMode2 || (track?.isMode2 == true),
-                                    dest = frame2352Buf
-                                )
-                            }
-                            val frameDestOff = f * unitBytes
-                            System.arraycopy(frame2352Buf, 0, hunkBuf, frameDestOff, 2352)
-                            if (inputLogicalSectorSize == 2448 && readBytes >= 2448) {
-                                System.arraycopy(srcSectorBuf, 2352, hunkBuf, frameDestOff + 2352, 96)
-                            }
+                try {
+                    var lbaCursor = 0L
+                    for (hunkIdx in 0 until totalHunks) {
+                        if ((hunkIdx and 0x3F) == 0) {
+                            currentCoroutineContext().ensureActive()
+                            yield()
                         }
-                        validBytesInHunk += unitBytes
-                        lbaCursor++
-                    }
+                        hunkBuf.fill(0)
+                        var validBytesInHunk = 0
+                        for (f in 0 until FRAMES_PER_CD_HUNK) {
+                            if (lbaCursor >= safeSectors) break
+                            val track = findTrackForLba(effectiveTracks, lbaCursor)
+                            srcSectorBuf.fill(0)
+                            val filePos = lbaCursor * inputLogicalSectorSize.toLong()
+                            val readBytes = source.readRawBytesAt(filePos, srcSectorBuf, 0, inputLogicalSectorSize)
 
-                    // Raw SHA-1 covers exact logical bytes (zero-padded to hunk boundary in MAME v4/v5 raw hash? Wait: rawSha1 covers logicalBytes; trailing frames in final hunk beyond safeSectors are excluded from rawSha1)
-                    rawShaDigest.update(hunkBuf, 0, validBytesInHunk)
-                    combinedShaDigest.update(hunkBuf, 0, validBytesInHunk)
-
-                    val hunkCrc = CRC32().apply { update(hunkBuf, 0, hunkBytes) }.value
-                    val currentFilePos = raf.filePointer
-
-                    if (useV5Uncompressed) {
-                        // Align each hunk to hunkBytes boundary so blockIndex * hunkBytes == exact offset
-                        val rem = currentFilePos % hunkBytes.toLong()
-                        val alignedPos = if (rem == 0L) currentFilePos else currentFilePos + (hunkBytes.toLong() - rem)
-                        if (alignedPos > currentFilePos) {
-                            raf.seek(alignedPos)
+                            if (readBytes > 0) {
+                                if (inputLogicalSectorSize >= 2352 && (inputUserDataOffset > 0 || track?.isAudio == true)) {
+                                    System.arraycopy(srcSectorBuf, 0, frame2352Buf, 0, 2352)
+                                    if (track?.isAudio == true) {
+                                        // MAME CHD stores CD-DA audio samples in big-endian 16-bit order
+                                        swap16InPlace(frame2352Buf, 0, 2352)
+                                    }
+                                } else {
+                                    user2048Buf.fill(0)
+                                    val copyLen = minOf(SECTOR_SIZE, maxOf(0, readBytes - inputUserDataOffset))
+                                    if (copyLen > 0) {
+                                        System.arraycopy(srcSectorBuf, inputUserDataOffset, user2048Buf, 0, copyLen)
+                                    }
+                                    buildRaw2352Frame(
+                                        data2048 = user2048Buf,
+                                        lba = lbaCursor,
+                                        isMode2 = effectiveMode2 || (track?.isMode2 == true),
+                                        dest = frame2352Buf
+                                    )
+                                }
+                                val frameDestOff = f * unitBytes
+                                System.arraycopy(frame2352Buf, 0, hunkBuf, frameDestOff, 2352)
+                                if (inputLogicalSectorSize == 2448 && readBytes >= 2448) {
+                                    System.arraycopy(srcSectorBuf, 2352, hunkBuf, frameDestOff + 2352, 96)
+                                }
+                            }
+                            validBytesInHunk += unitBytes
+                            lbaCursor++
                         }
-                        raf.write(hunkBuf)
-                        val exactBlockIdx = (alignedPos / hunkBytes.toLong()).toInt()
-                        putU32BE(v5MapBytes, hunkIdx * 4, exactBlockIdx.toLong())
-                    } else {
-                        // CHD v4: Zlib raw deflate (fallback to UNCOMPRESSED if compressed >= hunkBytes)
-                        val deflater = Deflater(zlibLevel, true)
-                        deflater.setInput(hunkBuf, 0, hunkBytes)
-                        deflater.finish()
-                        val compLen = deflater.deflate(deflateOutBuf)
-                        val finished = deflater.finished()
-                        deflater.end()
 
-                        val mapOff = hunkIdx * 16
-                        if (finished && compLen in 1 until hunkBytes) {
-                            raf.write(deflateOutBuf, 0, compLen)
-                            putU64BE(v4MapBytes, mapOff, currentFilePos)
-                            putU32BE(v4MapBytes, mapOff + 8, hunkCrc)
-                            putU16BE(v4MapBytes, mapOff + 12, compLen and 0xFFFF)
-                            v4MapBytes[mapOff + 14] = ((compLen ushr 16) and 0xFF).toByte()
-                            v4MapBytes[mapOff + 15] = V34_MAP_ENTRY_COMPRESSED.toByte()
+                        rawShaDigest.update(hunkBuf, 0, validBytesInHunk)
+                        combinedShaDigest.update(hunkBuf, 0, validBytesInHunk)
+
+                        reusableHunkCrc.reset()
+                        reusableHunkCrc.update(hunkBuf, 0, hunkBytes)
+                        val hunkCrc = reusableHunkCrc.value
+                        val currentFilePos = raf.filePointer
+
+                        if (useV5Uncompressed) {
+                            val rem = currentFilePos % hunkBytes.toLong()
+                            val alignedPos = if (rem == 0L) currentFilePos else currentFilePos + (hunkBytes.toLong() - rem)
+                            if (alignedPos > currentFilePos) {
+                                raf.seek(alignedPos)
+                            }
+                            raf.write(hunkBuf)
+                            val exactBlockIdx = (alignedPos / hunkBytes.toLong()).toInt()
+                            putU32BE(v5MapBytes, hunkIdx * 4, exactBlockIdx.toLong())
                         } else {
-                            raf.write(hunkBuf, 0, hunkBytes)
-                            putU64BE(v4MapBytes, mapOff, currentFilePos)
-                            putU32BE(v4MapBytes, mapOff + 8, hunkCrc)
-                            putU16BE(v4MapBytes, mapOff + 12, hunkBytes and 0xFFFF)
-                            v4MapBytes[mapOff + 14] = ((hunkBytes ushr 16) and 0xFF).toByte()
-                            v4MapBytes[mapOff + 15] = V34_MAP_ENTRY_UNCOMPRESSED.toByte()
+                            // CHD v4: Reuse native Zlib Deflater across all hunks (fallback to UNCOMPRESSED if compressed >= hunkBytes)
+                            val deflater = reusableDeflater!!
+                            deflater.reset()
+                            deflater.setInput(hunkBuf, 0, hunkBytes)
+                            deflater.finish()
+                            val compLen = deflater.deflate(deflateOutBuf)
+                            val finished = deflater.finished()
+
+                            val mapOff = hunkIdx * 16
+                            if (finished && compLen in 1 until hunkBytes) {
+                                raf.write(deflateOutBuf, 0, compLen)
+                                putU64BE(v4MapBytes, mapOff, currentFilePos)
+                                putU32BE(v4MapBytes, mapOff + 8, hunkCrc)
+                                putU16BE(v4MapBytes, mapOff + 12, compLen and 0xFFFF)
+                                v4MapBytes[mapOff + 14] = ((compLen ushr 16) and 0xFF).toByte()
+                                v4MapBytes[mapOff + 15] = V34_MAP_ENTRY_COMPRESSED.toByte()
+                            } else {
+                                raf.write(hunkBuf, 0, hunkBytes)
+                                putU64BE(v4MapBytes, mapOff, currentFilePos)
+                                putU32BE(v4MapBytes, mapOff + 8, hunkCrc)
+                                putU16BE(v4MapBytes, mapOff + 12, hunkBytes and 0xFFFF)
+                                v4MapBytes[mapOff + 14] = ((hunkBytes ushr 16) and 0xFF).toByte()
+                                v4MapBytes[mapOff + 15] = V34_MAP_ENTRY_UNCOMPRESSED.toByte()
+                            }
+                        }
+
+                        if ((hunkIdx and 0xF) == 0 || hunkIdx == totalHunks - 1) {
+                            val nowMs = System.currentTimeMillis()
+                            if (hunkIdx == totalHunks - 1 || nowMs - lastProgressEmitMs >= 120L) {
+                                lastProgressEmitMs = nowMs
+                                onProgress?.invoke(lbaCursor.coerceAtMost(safeSectors), safeSectors)
+                            }
                         }
                     }
-
-                    if (lbaCursor % 128L == 0L || hunkIdx == totalHunks - 1) {
-                        onProgress?.invoke(lbaCursor.coerceAtMost(safeSectors), safeSectors)
-                    }
+                } finally {
+                    reusableDeflater?.end()
                 }
 
                 // Append checksummed metadata to combined SHA-1 (tagged in tag+payload order)
@@ -382,18 +399,20 @@ object ChdCodecEngine {
                 raf.write(if (useV5Uncompressed) v5MapBytes else v4MapBytes)
             }
 
-            // Stream tempFile to primaryOut while computing whole-file CRC-32
+            // Stream tempFile to primaryOut using large buffer while computing whole-file CRC-32
             val totalChdBytes = tempFile.length()
-            val copyBuf = ByteArray(65_536)
+            val copyBuf = ByteArray(131_072)
+            val bufferedOut = if (primaryOut is BufferedOutputStream) primaryOut else BufferedOutputStream(primaryOut, 262_144)
             FileInputStream(tempFile).use { fis ->
                 while (true) {
+                    currentCoroutineContext().ensureActive()
                     val n = fis.read(copyBuf)
                     if (n <= 0) break
-                    primaryOut.write(copyBuf, 0, n)
+                    bufferedOut.write(copyBuf, 0, n)
                     outCrc32.update(copyBuf, 0, n)
                 }
             }
-            primaryOut.flush()
+            bufferedOut.flush()
 
             val shaHex = toHex(rawSha1Bytes, 0, 20)
             val combinedHex = toHex(combinedSha1Bytes, 0, 20)
@@ -581,23 +600,12 @@ object ChdCodecEngine {
             dest[16] = 0x00; dest[17] = 0x00; dest[18] = 0x08; dest[19] = 0x00
             dest[20] = 0x00; dest[21] = 0x00; dest[22] = 0x08; dest[23] = 0x00
             System.arraycopy(data2048, 0, dest, 24, SECTOR_SIZE)
-            putU32LE(dest, 2072, computeSectorEdc(dest, 16, 2056))
+            putU32LE(dest, 2072, computeEdc(dest, 16, 2056))
         } else {
             dest[15] = 0x01
             System.arraycopy(data2048, 0, dest, 16, SECTOR_SIZE)
-            putU32LE(dest, 2064, computeSectorEdc(dest, 0, 2064))
+            putU32LE(dest, 2064, computeEdc(dest, 0, 2064))
         }
-    }
-
-    private fun computeSectorEdc(buf: ByteArray, offset: Int, length: Int): Long {
-        var edc = 0L
-        for (i in 0 until length) {
-            edc = edc xor (buf[offset + i].toLong() and 0xFFL)
-            repeat(8) {
-                edc = if ((edc and 1L) != 0L) (edc ushr 1) xor 0xD8018001L else (edc ushr 1)
-            }
-        }
-        return edc and 0xFFFFFFFFL
     }
 
     internal fun swap16InPlace(buf: ByteArray, offset: Int, length: Int) {

@@ -145,6 +145,41 @@ object SafDocumentHelper {
         readDir(rootDocId, rootName, targetParentId)
     }
 
+    suspend fun listFilesInTree(
+        context: Context,
+        treeUri: Uri
+    ): List<Pair<String, Uri>> = withContext(Dispatchers.IO) {
+        tryTakePersistableReadPermission(context, treeUri)
+        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, rootDocId)
+        val files = mutableListOf<Pair<String, Uri>>()
+        context.contentResolver.query(
+            childrenUri,
+            arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE
+            ),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+            val idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val mimeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+            while (cursor.moveToNext()) {
+                currentCoroutineContext().ensureActive()
+                val mime = cursor.getString(mimeCol) ?: ""
+                if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
+                val childName = cursor.getString(nameCol)?.takeIf { it.isNotBlank() } ?: continue
+                val childDocId = cursor.getString(idCol) ?: continue
+                val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childDocId)
+                files.add(childName to fileUri)
+            }
+        }
+        files
+    }
+
     fun ensureSubfolderInTree(
         context: Context,
         treeUri: Uri,

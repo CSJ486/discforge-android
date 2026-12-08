@@ -30,6 +30,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 private const val TAG = "DiscForgeViewModel"
 
@@ -71,6 +72,18 @@ data class DiscProjectUiState(
     val manualCompressionRatioPercent: Int? = null,
     val statusBanner: String? = null
 ) {
+    val isMixedAudioDataProject: Boolean
+        get() = activeTemplate?.id == DiscTemplateId.AUDIO_DATA_CD
+
+    val authoringMode: DiscAuthoringMode
+        get() = when {
+            activeTemplate?.id == DiscTemplateId.AUDIO_DATA_CD -> DiscAuthoringMode.MIXED_AUDIO_DATA
+            capacityConfig.sectorMode == SectorMode.AUDIO_2352 && audioCdMetadata.isEnhancedCdExtra ->
+                DiscAuthoringMode.AUDIO_CD_ENHANCED
+            capacityConfig.sectorMode == SectorMode.AUDIO_2352 -> DiscAuthoringMode.AUDIO_CD_STANDARD
+            else -> DiscAuthoringMode.STANDARD_DATA
+        }
+
     val currentFolder: DiscFolder by lazy {
         DiscTreeManager.findFolder(rootFolder, currentFolderId) ?: rootFolder
     }
@@ -80,7 +93,9 @@ data class DiscProjectUiState(
     }
 
     val displayedEntries: List<DiscEntry> by lazy {
-        if (capacityConfig.sectorMode == SectorMode.AUDIO_2352) {
+        val isAudioOrderedFolder = capacityConfig.sectorMode == SectorMode.AUDIO_2352 ||
+            (isMixedAudioDataProject && currentFolder.name.equals("AUDIO_TRACKS", ignoreCase = true))
+        if (isAudioOrderedFolder) {
             currentFolder.children
         } else {
             DiscTreeManager.sortEntries(currentFolder.children, sortField, sortAscending)
@@ -92,16 +107,38 @@ data class DiscProjectUiState(
     }
 
     val capacityStats: DiscCapacityStats by lazy {
-        CapacityCalculator.calculate(rootFolder, fsConfig, capacityConfig, bootConfig)
+        CapacityCalculator.calculate(
+            root = rootFolder,
+            fsConfig = fsConfig,
+            capacityConfig = capacityConfig,
+            bootConfig = bootConfig,
+            isMixedAudioDataProject = isMixedAudioDataProject
+        )
     }
 
     val compressionEstimate: DiscCompressionEstimate by lazy {
-        CapacityCalculator.estimateCompression(rootFolder, capacityConfig.sectorMode, manualCompressionRatioPercent)
+        CapacityCalculator.estimateCompression(
+            root = rootFolder,
+            sectorMode = capacityConfig.sectorMode,
+            manualRatioPercent = manualCompressionRatioPercent,
+            isMixedAudioDataProject = isMixedAudioDataProject
+        )
     }
 
     val validationIssues: List<FilenameValidationIssue> by lazy {
-        if (capacityConfig.sectorMode == SectorMode.AUDIO_2352) emptyList()
-        else FilenameValidator.validateTree(rootFolder, fsConfig)
+        when {
+            isMixedAudioDataProject -> {
+                val (dataRoot, _) = AudioCdEngine.collectMixedDataAndAudio(rootFolder)
+                FilenameValidator.validateTree(dataRoot, fsConfig)
+            }
+            capacityConfig.sectorMode == SectorMode.AUDIO_2352 -> {
+                val extraRoot = if (audioCdMetadata.isEnhancedCdExtra) {
+                    AudioCdEngine.collectEnhancedExtraDataRoot(rootFolder)
+                } else null
+                if (extraRoot != null) FilenameValidator.validateTree(extraRoot, fsConfig) else emptyList()
+            }
+            else -> FilenameValidator.validateTree(rootFolder, fsConfig)
+        }
     }
 
     val vcdComplianceNote: String? by lazy {
@@ -115,10 +152,11 @@ data class DiscProjectUiState(
     }
 
     fun suggestedOutputBaseName(): String {
-        val rawCandidate = if (capacityConfig.sectorMode == SectorMode.AUDIO_2352) {
+        val rawCandidate = if (capacityConfig.sectorMode == SectorMode.AUDIO_2352 || isMixedAudioDataProject) {
             audioCdMetadata.albumTitle.ifBlank {
                 projectName.takeUnless {
-                    it.isBlank() || it.startsWith("Untitled", true) || it == "New Disc Project" || it == "Audio CD (CD-DA)"
+                    it.isBlank() || it.startsWith("Untitled", true) || it == "New Disc Project" ||
+                        it.startsWith("Audio CD", true) || it.startsWith("Audio / Data", true)
                 } ?: ""
             }.ifBlank { metadata.volumeLabel }
         } else {
@@ -224,6 +262,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
     // Explorer CUE / BIN & Audio CD preview state
     private var pendingCueText: String? = null
     private var pendingCueFilename: String? = null
+    private val attachedCueBinUris = linkedMapOf<String, Pair<String, Uri>>()
     private val _audioPreviewState = MutableStateFlow<AudioPreviewState?>(null)
     val audioPreviewState: StateFlow<AudioPreviewState?> = _audioPreviewState.asStateFlow()
     private var audioPreviewJob: Job? = null
@@ -304,15 +343,14 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
             volumeLabel = template.defaultVolumeLabel,
             preserveLegacyAutorun = preserveLegacy
         )
-        val defaultAudioMeta = if (template.id == DiscTemplateId.AUDIO_CD) {
-            AudioCdDiscMetadata(albumTitle = "My Audio Album", albumPerformer = "Artist")
-        } else {
-            AudioCdDiscMetadata()
+        val defaultAudioMeta = when (template.id) {
+            DiscTemplateId.AUDIO_CD -> AudioCdDiscMetadata(albumTitle = "My Audio Album", albumPerformer = "Artist")
+            DiscTemplateId.AUDIO_DATA_CD -> AudioCdDiscMetadata(albumTitle = "Mixed Audio/Data CD", albumPerformer = "Artist")
+            else -> AudioCdDiscMetadata()
         }
-        val effectiveProjectName = if (template.id == DiscTemplateId.AUDIO_CD) {
-            "My Audio Album"
-        } else {
-            template.title
+        val effectiveProjectName = when (template.id) {
+            DiscTemplateId.AUDIO_CD -> "My Audio Album"
+            else -> template.title
         }
         val initialCue = buildDefaultCueForState(
             root = root,
@@ -322,7 +360,8 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
             publisherId = _projectState.value.metadata.publisherId,
             audioCdMeta = defaultAudioMeta,
             trackMetaMap = emptyMap(),
-            projectName = effectiveProjectName
+            projectName = effectiveProjectName,
+            templateId = template.id
         )
         _projectState.update {
             it.copy(
@@ -396,6 +435,113 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun toggleEnhancedCdExtra(enabled: Boolean) {
+        _projectState.update { state ->
+            var nextRoot = state.rootFolder
+            if (enabled) {
+                val hasExtras = nextRoot.children.any {
+                    it is DiscFolder && (it.name.equals("EXTRAS_DATA", ignoreCase = true) || it.name.equals("DATA", ignoreCase = true))
+                }
+                if (!hasExtras) {
+                    nextRoot = DiscTreeManager.createSubfolder(nextRoot, "root", "EXTRAS_DATA")
+                }
+            } else {
+                nextRoot.children
+                    .filterIsInstance<DiscFolder>()
+                    .filter { it.name.equals("EXTRAS_DATA", ignoreCase = true) }
+                    .forEach { folder ->
+                        nextRoot = DiscTreeManager.removeEntry(nextRoot, folder.id)
+                    }
+            }
+            val nextFolderId = if (DiscTreeManager.findFolder(nextRoot, state.currentFolderId) == null) {
+                "root"
+            } else {
+                state.currentFolderId
+            }
+            state.copy(
+                audioCdMetadata = state.audioCdMetadata.copy(isEnhancedCdExtra = enabled),
+                currentFolderId = nextFolderId,
+                cueManuallyEdited = false
+            ).withSyncedCue(
+                nextRoot,
+                if (enabled) "Enhanced CD-Extra session enabled (EXTRAS_DATA/)"
+                else "Enhanced CD-Extra disabled & EXTRAS_DATA/ removed"
+            )
+        }
+    }
+
+    fun applyBatchPregapPreset(pauseFrames: Long) {
+        val safePause = pauseFrames.coerceAtLeast(0L)
+        _projectState.update { state ->
+            val audioTracks = if (state.isMixedAudioDataProject) {
+                AudioCdEngine.collectMixedDataAndAudio(state.rootFolder).second
+            } else {
+                AudioCdEngine.collectOrderedAudioTracks(state.rootFolder)
+            }
+            val nextMap = state.trackMetadataMap.toMutableMap()
+            audioTracks.forEach { file ->
+                val cur = nextMap[file.id] ?: AudioTrackMetadata()
+                nextMap[file.id] = cur.copy(index00PauseFrames = safePause)
+            }
+            val label = if (safePause == 0L) "Gapless (0s)" else "${"%.1f".format(safePause / 75.0)}s pause"
+            state.copy(
+                trackMetadataMap = nextMap,
+                cueManuallyEdited = false
+            ).withSyncedCue(state.rootFolder, "Applied $label pregap to ${audioTracks.size} track(s)")
+        }
+    }
+
+    fun autoTagAudioTracksFromFilenames() {
+        _projectState.update { state ->
+            val audioTracks = if (state.isMixedAudioDataProject) {
+                AudioCdEngine.collectMixedDataAndAudio(state.rootFolder).second
+            } else {
+                AudioCdEngine.collectOrderedAudioTracks(state.rootFolder)
+            }
+            if (audioTracks.isEmpty()) return@update state
+            val nextMap = state.trackMetadataMap.toMutableMap()
+            audioTracks.forEach { file ->
+                val cur = nextMap[file.id] ?: AudioTrackMetadata()
+                val (parsedTitle, parsedArtist) = AudioCdEngine.parseTrackMetadataFromFilename(file.name)
+                nextMap[file.id] = cur.copy(
+                    title = parsedTitle,
+                    performer = if (parsedArtist.isNotBlank()) parsedArtist else cur.performer
+                )
+            }
+            state.copy(
+                trackMetadataMap = nextMap,
+                cueManuallyEdited = false
+            ).withSyncedCue(state.rootFolder, "Auto-tagged CD-TEXT for ${audioTracks.size} track(s)")
+        }
+    }
+
+    fun toggleBatchCopyPermitFlag() {
+        _projectState.update { state ->
+            val audioTracks = if (state.isMixedAudioDataProject) {
+                AudioCdEngine.collectMixedDataAndAudio(state.rootFolder).second
+            } else {
+                AudioCdEngine.collectOrderedAudioTracks(state.rootFolder)
+            }
+            if (audioTracks.isEmpty()) return@update state
+            val allHaveDcp = audioTracks.all { file ->
+                CueSubcodeFlag.DCP in (state.trackMetadataMap[file.id]?.flags ?: emptySet())
+            }
+            val nextMap = state.trackMetadataMap.toMutableMap()
+            audioTracks.forEach { file ->
+                val cur = nextMap[file.id] ?: AudioTrackMetadata()
+                val nextFlags = if (allHaveDcp) cur.flags - CueSubcodeFlag.DCP else cur.flags + CueSubcodeFlag.DCP
+                nextMap[file.id] = cur.copy(flags = nextFlags)
+            }
+            state.copy(
+                trackMetadataMap = nextMap,
+                cueManuallyEdited = false
+            ).withSyncedCue(
+                state.rootFolder,
+                if (allHaveDcp) "Cleared DCP Copy-Permit flag on tracks" else "Enabled DCP Copy-Permit on ${audioTracks.size} track(s)"
+            )
+        }
+    }
+
     fun updateAudioTrackMetadata(fileId: String, meta: AudioTrackMetadata) {
         _projectState.update { state ->
             val nextMap = state.trackMetadataMap.toMutableMap()
@@ -423,7 +569,8 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                         publisherId = next.metadata.publisherId,
                         audioCdMeta = next.audioCdMetadata,
                         trackMetaMap = next.trackMetadataMap,
-                        projectName = next.projectName
+                        projectName = next.projectName,
+                        templateId = next.activeTemplate?.id
                     )
                 )
             } else next
@@ -446,7 +593,8 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                         publisherId = next.metadata.publisherId,
                         audioCdMeta = next.audioCdMetadata,
                         trackMetaMap = next.trackMetadataMap,
-                        projectName = next.projectName
+                        projectName = next.projectName,
+                        templateId = next.activeTemplate?.id
                     )
                 )
             } else next
@@ -833,12 +981,122 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         _projectState.update { it.copy(searchQuery = query) }
     }
 
+    private fun resolveDataTargetFolderId(state: DiscProjectUiState): String {
+        val current = state.currentFolder
+        return when {
+            state.isMixedAudioDataProject && current.name.equals("AUDIO_TRACKS", ignoreCase = true) -> {
+                state.rootFolder.children
+                    .filterIsInstance<DiscFolder>()
+                    .firstOrNull { it.name.equals("DATA", ignoreCase = true) }
+                    ?.id ?: "root"
+            }
+            state.capacityConfig.sectorMode == SectorMode.AUDIO_2352 && state.audioCdMetadata.isEnhancedCdExtra && current.id == "root" -> {
+                state.rootFolder.children
+                    .filterIsInstance<DiscFolder>()
+                    .firstOrNull { it.name.equals("EXTRAS_DATA", ignoreCase = true) || it.name.equals("DATA", ignoreCase = true) }
+                    ?.id ?: "root"
+            }
+            else -> state.currentFolderId
+        }
+    }
+
+    private fun ensureSpecialFolder(root: DiscFolder, folderName: String): Pair<DiscFolder, String> {
+        val existing = root.children
+            .filterIsInstance<DiscFolder>()
+            .firstOrNull { it.name.equals(folderName, ignoreCase = true) }
+        if (existing != null) return root to existing.id
+        val updatedRoot = DiscTreeManager.createSubfolder(root, "root", folderName)
+        val created = updatedRoot.children
+            .filterIsInstance<DiscFolder>()
+            .first { it.name.equals(folderName, ignoreCase = true) }
+        return updatedRoot to created.id
+    }
+
+    fun addAudioTracksFromUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            _processingMessage.value = "Processing..... Adding ${uris.size} audio track(s)..."
+            try {
+                val initialState = _projectState.value
+                var workingRoot = initialState.rootFolder
+                val targetId = when {
+                    initialState.isMixedAudioDataProject -> {
+                        val (r, id) = ensureSpecialFolder(workingRoot, "AUDIO_TRACKS")
+                        workingRoot = r
+                        id
+                    }
+                    initialState.capacityConfig.sectorMode == SectorMode.AUDIO_2352 -> "root"
+                    else -> resolveDataTargetFolderId(initialState)
+                }
+
+                val files = withContext(Dispatchers.IO) {
+                    uris.map { uri ->
+                        runCatching {
+                            appContext.contentResolver.takePersistableUriPermission(
+                                uri,
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            )
+                        }
+                        SafDocumentHelper.resolveDocumentFile(appContext, uri, targetId)
+                    }
+                }
+                val conflicts = DiscTreeManager.findConflictingNames(workingRoot, targetId, files)
+                val perEntryActions = mutableMapOf<String, FileConflictAction>()
+                var batchAction: FileConflictAction? = null
+
+                for ((idx, conflictName) in conflicts.withIndex()) {
+                    val chosen = batchAction ?: run {
+                        val decision = requestConflictDecision(
+                            filename = conflictName,
+                            targetLocation = DiscTreeManager.findFolder(workingRoot, targetId)?.name ?: "AUDIO_TRACKS",
+                            detailMessage = "\"$conflictName\" already exists in audio tracks. Choose Overwrite, Copy, or Cancel.",
+                            remainingConflictCount = (conflicts.size - idx - 1).coerceAtLeast(0)
+                        )
+                        if (decision.applyToAll) batchAction = decision.action
+                        decision.action
+                    }
+                    perEntryActions[conflictName.lowercase()] = chosen
+                }
+
+                val addedCount = files.count {
+                    val act = perEntryActions[it.name.lowercase()]
+                    act == null || act != FileConflictAction.CANCEL
+                }
+
+                _projectState.update { state ->
+                    var baseRoot = state.rootFolder
+                    val finalTargetId = if (state.isMixedAudioDataProject) {
+                        val (r, id) = ensureSpecialFolder(baseRoot, "AUDIO_TRACKS")
+                        baseRoot = r
+                        id
+                    } else targetId
+                    val newRoot = DiscTreeManager.addEntriesToFolder(
+                        root = baseRoot,
+                        targetFolderId = finalTargetId,
+                        newEntries = files,
+                        perEntryActions = perEntryActions
+                    )
+                    val destNote = if (state.isMixedAudioDataProject) " to AUDIO_TRACKS/" else ""
+                    val banner = when {
+                        conflicts.isEmpty() -> "Added ${files.size} audio track(s)$destNote"
+                        addedCount == 0 -> "Cancelled adding conflicting track(s)"
+                        else -> "Processed ${files.size} audio track(s)$destNote ($addedCount applied)"
+                    }
+                    state.withSyncedCue(newRoot, banner)
+                }
+            } finally {
+                _processingMessage.value = null
+            }
+        }
+    }
+
     fun addFilesFromUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
             _processingMessage.value = "Processing..... Adding ${uris.size} file(s)..."
             try {
-                val targetId = _projectState.value.currentFolderId
+                val snap = _projectState.value
+                val targetId = resolveDataTargetFolderId(snap)
                 val files = withContext(Dispatchers.IO) {
                     uris.map { uri ->
                         runCatching {
@@ -900,7 +1158,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun importFolderFromTreeUri(treeUri: Uri) {
         viewModelScope.launch {
-            val targetId = _projectState.value.currentFolderId
+            val targetId = resolveDataTargetFolderId(_projectState.value)
             _processingMessage.value = "Processing..... Reading folder contents..."
             try {
                 val imported = SafDocumentHelper.importDocumentTree(appContext, treeUri, targetId)
@@ -934,7 +1192,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                     } else {
                         "Imported folder '${imported.name}'"
                     }
-                    state.copy(rootFolder = newRoot, statusBanner = msg)
+                    state.withSyncedCue(newRoot, msg)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Folder import failed", e)
@@ -948,18 +1206,19 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
     fun createNewFolder(name: String) {
         val cleanName = name.trim().ifEmpty { "New Folder" }
         val state = _projectState.value
-        val existing = DiscTreeManager.findEntryInFolderByName(state.rootFolder, state.currentFolderId, cleanName)
+        val targetId = resolveDataTargetFolderId(state)
+        val existing = DiscTreeManager.findEntryInFolderByName(state.rootFolder, targetId, cleanName)
         if (existing == null) {
             _projectState.update { s ->
-                val newRoot = DiscTreeManager.createSubfolder(s.rootFolder, s.currentFolderId, cleanName)
-                s.copy(rootFolder = newRoot)
+                val newRoot = DiscTreeManager.createSubfolder(s.rootFolder, targetId, cleanName)
+                s.withSyncedCue(newRoot)
             }
             return
         }
         viewModelScope.launch {
             val action = requestConflictDecision(
                 filename = cleanName,
-                targetLocation = DiscTreeManager.findFolder(state.rootFolder, state.currentFolderId)?.name ?: "ROOT",
+                targetLocation = DiscTreeManager.findFolder(state.rootFolder, targetId)?.name ?: "ROOT",
                 detailMessage = "\"$cleanName\" already exists in this folder. Choose Overwrite, Copy, or Cancel."
             ).action
             if (action == FileConflictAction.CANCEL) return@launch
@@ -967,15 +1226,15 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 val newFolder = DiscFolder(
                     id = "dir_${UUID.randomUUID()}",
                     name = cleanName,
-                    parentId = s.currentFolderId
+                    parentId = targetId
                 )
                 val newRoot = DiscTreeManager.addEntriesToFolder(
                     root = s.rootFolder,
-                    targetFolderId = s.currentFolderId,
+                    targetFolderId = targetId,
                     newEntries = listOf(newFolder),
                     conflictAction = action
                 )
-                s.copy(rootFolder = newRoot)
+                s.withSyncedCue(newRoot)
             }
         }
     }
@@ -986,7 +1245,28 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
             if (state.activeTemplate?.id == DiscTemplateId.VCD_2_0) {
                 newRoot = VcdAuthoringEngine.regenerateVcdControlFiles(newRoot, state.metadata.volumeLabel)
             }
-            state.withSyncedCue(newRoot)
+            val nextFolderId = if (DiscTreeManager.findFolder(newRoot, state.currentFolderId) == null) {
+                "root"
+            } else {
+                state.currentFolderId
+            }
+            val hasExtrasFolder = newRoot.children.any {
+                it is DiscFolder && (it.name.equals("EXTRAS_DATA", ignoreCase = true) || it.name.equals("DATA", ignoreCase = true))
+            }
+            val nextAudioMeta = if (
+                state.capacityConfig.sectorMode == SectorMode.AUDIO_2352 &&
+                state.audioCdMetadata.isEnhancedCdExtra &&
+                !hasExtrasFolder
+            ) {
+                state.audioCdMetadata.copy(isEnhancedCdExtra = false)
+            } else {
+                state.audioCdMetadata
+            }
+            state.copy(
+                currentFolderId = nextFolderId,
+                audioCdMetadata = nextAudioMeta,
+                cueManuallyEdited = false
+            ).withSyncedCue(newRoot)
         }
     }
 
@@ -1099,7 +1379,8 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 publisherId = state.metadata.publisherId,
                 audioCdMeta = state.audioCdMetadata,
                 trackMetaMap = state.trackMetadataMap,
-                projectName = state.projectName
+                projectName = state.projectName,
+                templateId = state.activeTemplate?.id
             )
             state.copy(
                 cueSheetText = generated,
@@ -1147,7 +1428,8 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 publisherId = s.metadata.publisherId,
                 audioCdMeta = s.audioCdMetadata,
                 trackMetaMap = s.trackMetadataMap,
-                projectName = s.projectName
+                projectName = s.projectName,
+                templateId = s.activeTemplate?.id
             )
         }
         viewModelScope.launch {
@@ -1226,11 +1508,12 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
     fun startImageCreation(outputUri: Uri, cueUri: Uri? = null, binDisplayName: String = "disc_image.bin") {
         val state = _projectState.value
         val isAudioCd = state.capacityConfig.sectorMode == SectorMode.AUDIO_2352
+        val isMixedCd = state.isMixedAudioDataProject
         val taskId = "build_${System.currentTimeMillis()}"
-        val jobTitle = if (isAudioCd) {
-            "Building Audio CD ($binDisplayName)"
-        } else {
-            "Mastering ${state.projectName}"
+        val jobTitle = when {
+            isMixedCd -> "Building Mixed Audio/Data CD ($binDisplayName)"
+            isAudioCd -> "Building Audio CD ($binDisplayName)"
+            else -> "Mastering ${state.projectName}"
         }
 
         _isBuildDialogMinimized.value = false
@@ -1260,7 +1543,8 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                             binFilenameForCue = binDisplayName,
                             customCueSheetText = state.cueSheetText.takeIf { it.isNotBlank() && state.cueManuallyEdited },
                             audioCdMetadata = state.audioCdMetadata,
-                            trackMetadataMap = state.trackMetadataMap
+                            trackMetadataMap = state.trackMetadataMap,
+                            authoringMode = state.authoringMode
                         ).collect { progress ->
                             _buildProgress.value = progress
                             updateBackgroundTaskProgress(
@@ -1394,6 +1678,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 val result = imageReader.inspectImage(newSource, resolvedName, uri.toString())
                 pendingCueText = null
                 pendingCueFilename = null
+                attachedCueBinUris.clear()
                 activeSectorSource?.close()
                 activeSectorSource = newSource
                 _inspectedImage.value = result
@@ -1622,7 +1907,8 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 publisherId = metadata.publisherId,
                 audioCdMeta = audioCdMetadata,
                 trackMetaMap = trackMetadataMap,
-                projectName = projectName
+                projectName = projectName,
+                templateId = activeTemplate?.id
             )
         } else cueSheetText
         return copy(
@@ -1640,7 +1926,8 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         publisherId: String,
         audioCdMeta: AudioCdDiscMetadata = AudioCdDiscMetadata(),
         trackMetaMap: Map<String, AudioTrackMetadata> = emptyMap(),
-        projectName: String = ""
+        projectName: String = "",
+        templateId: DiscTemplateId? = null
     ): String {
         if (fsConfig.outputFormat != OutputImageFormat.BIN_CUE) return ""
         val baseTitle = audioCdMeta.albumTitle.ifBlank {
@@ -1652,6 +1939,31 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
             .trim('_')
             .lowercase()
             .ifBlank { "disc_image" } + ".bin"
+        if (templateId == DiscTemplateId.AUDIO_DATA_CD) {
+            val (dataRoot, audioTracks) = AudioCdEngine.collectMixedDataAndAudio(root)
+            val estDataSectors = CapacityCalculator.calculate(
+                root = dataRoot,
+                fsConfig = fsConfig,
+                capacityConfig = capacityConfig,
+                bootConfig = BootConfig()
+            ).totalSectorsRequired.coerceAtLeast(300L)
+            val dataMode = when (capacityConfig.sectorMode) {
+                SectorMode.MODE_2_FORM_1_2048, SectorMode.MODE_2_FORM_2_2324 -> "MODE2/2352"
+                else -> "MODE1/2352"
+            }
+            return AudioCdEngine.buildMixedAudioDataCueSheet(
+                binFilename = binName,
+                volumeLabel = volumeLabel.ifBlank { baseTitle },
+                dataTrackMode = dataMode,
+                dataTrackSectors = estDataSectors,
+                dataPregapGapSectors = if (audioTracks.isNotEmpty()) 150L else 0L,
+                audioTrackTitles = audioTracks.map { it.name },
+                audioTrackSectorCounts = audioTracks.map { AudioCdEngine.estimateAudioCdTrackSectors(it) },
+                discMeta = audioCdMeta,
+                audioTrackMetaList = audioTracks.map { trackMetaMap[it.id] ?: AudioTrackMetadata() },
+                copyProtectionEnabled = fsConfig.copyProtectionEnabled
+            )
+        }
         if (capacityConfig.sectorMode == SectorMode.AUDIO_2352) {
             val tracks = AudioCdEngine.collectOrderedAudioTracks(root)
             return AudioCdEngine.buildAudioCdCueSheet(
@@ -1681,12 +1993,21 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun clearWorkspace() {
         _projectState.update { state ->
+            val emptyRoot = DiscFolder(id = "root", name = "ROOT", parentId = null)
+            val restoredRoot = if (state.isMixedAudioDataProject) {
+                val (r1, _) = ensureSpecialFolder(emptyRoot, "DATA")
+                val (r2, _) = ensureSpecialFolder(r1, "AUDIO_TRACKS")
+                r2
+            } else {
+                emptyRoot
+            }
             state.copy(
-                rootFolder = DiscFolder(id = "root", name = "ROOT", parentId = null),
                 currentFolderId = "root",
                 searchQuery = "",
-                statusBanner = "Workspace cleared"
-            )
+                trackMetadataMap = emptyMap(),
+                audioCdMetadata = state.audioCdMetadata.copy(isEnhancedCdExtra = false),
+                cueManuallyEdited = false
+            ).withSyncedCue(restoredRoot, "Workspace cleared")
         }
     }
 
@@ -2178,91 +2499,304 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 ins.bufferedReader().readText()
             } ?: throw IllegalStateException("Unable to read .CUE sheet")
         }
-        val parsedHint = AudioCdEngine.parseCueSheet(cueText, 0L, "")
+        val parsedHint = AudioCdEngine.parseCueSheetMultiBin(cueText, emptyMap(), 0L, "")
         pendingCueText = cueText
         pendingCueFilename = cueName
+        attachedCueBinUris.clear()
 
-        // Only reuse an already-opened raw .BIN if it was not paired with a different CUE and matches this CUE's BIN target
+        // Reuse an already-opened standalone .BIN if it matches one of the CUE's BIN entries
         val currentInspected = _inspectedImage.value
         val existingBin = currentInspected?.takeIf { cur ->
             if (cur.uriString.isBlank()) return@takeIf false
             val isBin = cur.imageFormat.contains("BIN", true) || cur.sectorSize == 2352
             if (!isBin || cur.cueSheetSource != null) return@takeIf false
-            val targetBin = parsedHint.binFilename
-            if (targetBin.isNullOrBlank()) {
-                cur.filename.substringBeforeLast('.').equals(cueName.substringBeforeLast('.'), ignoreCase = true)
-            } else {
-                cur.filename.equals(targetBin, ignoreCase = true) ||
-                    cur.filename.substringBeforeLast('.').equals(targetBin.substringBeforeLast('.'), ignoreCase = true)
+            parsedHint.fileNames.any { expected ->
+                cur.filename.equals(expected, ignoreCase = true) ||
+                    cur.filename.substringBeforeLast('.').equals(expected.substringBeforeLast('.'), ignoreCase = true)
+            } || (parsedHint.fileNames.isEmpty() &&
+                cur.filename.substringBeforeLast('.').equals(cueName.substringBeforeLast('.'), ignoreCase = true))
+        }
+        if (existingBin != null) {
+            val matchedIdx = parsedHint.fileNames.indexOfFirst { expected ->
+                existingBin.filename.equals(expected, ignoreCase = true) ||
+                    existingBin.filename.substringBeforeLast('.').equals(expected.substringBeforeLast('.'), ignoreCase = true)
+            }.takeIf { it >= 0 } ?: 0
+            val existingUri = Uri.parse(existingBin.uriString)
+            attachedCueBinUris[existingBin.filename.lowercase(Locale.US)] = existingBin.filename to existingUri
+            attachedCueBinUris["file_idx:$matchedIdx"] = existingBin.filename to existingUri
+            parsedHint.fileNames.getOrNull(matchedIdx)?.let { expected ->
+                attachedCueBinUris[expected.lowercase(Locale.US)] = existingBin.filename to existingUri
             }
         }
 
-        val result = if (existingBin != null && activeSectorSource != null) {
-            imageReader.inspectCueSheetWithBin(
-                cueFilename = cueName,
-                cueText = cueText,
-                binSource = activeSectorSource,
-                binFilename = existingBin.filename,
-                binUriString = existingBin.uriString
-            )
-        } else {
-            activeSectorSource?.close()
-            activeSectorSource = null
-            imageReader.inspectCueSheetWithBin(
-                cueFilename = cueName,
-                cueText = cueText,
-                binSource = null,
-                binFilename = parsedHint.binFilename.orEmpty(),
-                binUriString = ""
-            )
-        }
+        val (result, newPrimarySource) = inspectCueWithAttachedBinsInternal(cueName, cueText)
+        activeSectorSource?.close()
+        activeSectorSource = newPrimarySource
         _inspectedImage.value = result
-        _explorerStatus.value = if (existingBin != null) {
-            "Loaded $cueName linked to ${existingBin.filename}"
-        } else {
-            "Parsed $cueName (${result.audioTracks.size} track(s)). Tap 'Locate .BIN' to link sectors for ripping."
+        val linkedCount = result.cueFileTracks.count { it.isAttached }
+        val totalTracks = result.cueFileTracks.size.coerceAtLeast(result.audioTracks.size)
+        _explorerStatus.value = when {
+            existingBin != null && result.cueFileTracks.all { it.isAttached } ->
+                "Loaded $cueName linked to ${existingBin.filename}"
+            linkedCount > 0 ->
+                "Parsed $cueName ($linkedCount/$totalTracks track(s) linked). Use Locate .BIN / Auto-Match Folder for remaining tracks."
+            else ->
+                "Parsed $cueName ($totalTracks track(s), ${parsedHint.fileCount.coerceAtLeast(1)} BIN file(s)). Tap 'Locate .BIN' or 'Auto-Match Folder'."
+        }
+    }
+
+    private suspend fun inspectCueWithAttachedBinsInternal(
+        cueName: String,
+        cueText: String
+    ): Pair<ImageInspectionResult, RandomAccessSectorSource?> {
+        val parsedHint = AudioCdEngine.parseCueSheetMultiBin(cueText, emptyMap(), 0L, "")
+        val distinctSourcesByUri = linkedMapOf<String, IsoImageReader.AttachedBinSource>()
+        val sourcesByKey = linkedMapOf<String, IsoImageReader.AttachedBinSource>()
+        var dataSourceToKeepOpen: RandomAccessSectorSource? = null
+
+        try {
+            withContext(Dispatchers.IO) {
+                for ((key, pair) in attachedCueBinUris) {
+                    val (binName, uri) = pair
+                    val uriKey = uri.toString()
+                    val attached = distinctSourcesByUri[uriKey] ?: run {
+                        val src = imageReader.openSafUri(appContext, uri)
+                        IsoImageReader.AttachedBinSource(
+                            filename = binName,
+                            uriString = uriKey,
+                            source = src
+                        ).also { distinctSourcesByUri[uriKey] = it }
+                    }
+                    sourcesByKey[key.lowercase(Locale.US)] = attached
+                }
+            }
+
+            val dataTrackFileIdx = parsedHint.allFileTracks.firstOrNull { !it.isAudio }?.fileIndex ?: 0
+            val primaryDataKey = "file_idx:$dataTrackFileIdx"
+            val primaryDataAttached = sourcesByKey[primaryDataKey]
+                ?: parsedHint.fileNames.getOrNull(dataTrackFileIdx)?.lowercase(Locale.US)?.let { sourcesByKey[it] }
+                ?: distinctSourcesByUri.values.firstOrNull()
+
+            dataSourceToKeepOpen = primaryDataAttached?.source
+
+            val result = imageReader.inspectCueSheetWithBins(
+                cueFilename = cueName,
+                cueText = cueText,
+                attachedSourcesByKey = sourcesByKey,
+                primaryBinHint = primaryDataAttached?.filename ?: parsedHint.binFilename.orEmpty(),
+                fallbackSingleBin = if (parsedHint.fileCount <= 1) distinctSourcesByUri.values.firstOrNull() else null
+            )
+            return result to dataSourceToKeepOpen
+        } finally {
+            distinctSourcesByUri.values.forEach { attached ->
+                if (attached.source !== dataSourceToKeepOpen) {
+                    runCatching { attached.source.close() }
+                }
+            }
+        }
+    }
+
+    private fun extractTrackToken(name: String): Int? {
+        val m = Regex("""(?:track[\s_-]*|t)(\d{1,2})""", RegexOption.IGNORE_CASE).find(name)
+        return m?.groupValues?.getOrNull(1)?.toIntOrNull()
+    }
+
+    private fun bindBinUriIntoCueMap(
+        binName: String,
+        binUri: Uri,
+        parsedHint: AudioCdEngine.ParsedCueSheet,
+        explicitFileIndex: Int?,
+        explicitExpectedFilename: String?
+    ) {
+        val lowerBin = binName.lowercase(Locale.US)
+        attachedCueBinUris[lowerBin] = binName to binUri
+        if (explicitFileIndex != null) {
+            attachedCueBinUris["file_idx:$explicitFileIndex"] = binName to binUri
+            if (!explicitExpectedFilename.isNullOrBlank()) {
+                attachedCueBinUris[explicitExpectedFilename.lowercase(Locale.US)] = binName to binUri
+            }
+            parsedHint.fileNames.getOrNull(explicitFileIndex)?.let { expected ->
+                attachedCueBinUris[expected.lowercase(Locale.US)] = binName to binUri
+            }
+            return
+        }
+
+        // Exact match across FILE entries
+        var matched = false
+        parsedHint.fileNames.forEachIndexed { idx, expected ->
+            if (expected.equals(binName, ignoreCase = true) ||
+                expected.substringBeforeLast('.').equals(binName.substringBeforeLast('.'), ignoreCase = true)
+            ) {
+                attachedCueBinUris["file_idx:$idx"] = binName to binUri
+                attachedCueBinUris[expected.lowercase(Locale.US)] = binName to binUri
+                matched = true
+            }
+        }
+        if (matched) return
+
+        // Match by "(Track XX)" number if multi-BIN Redump style
+        val pickedTrackNum = extractTrackToken(binName)
+        if (pickedTrackNum != null) {
+            parsedHint.allFileTracks.firstOrNull { it.trackNumber == pickedTrackNum }?.let { tr ->
+                attachedCueBinUris["file_idx:${tr.fileIndex}"] = binName to binUri
+                attachedCueBinUris[tr.binFilename.lowercase(Locale.US)] = binName to binUri
+                matched = true
+            }
+        }
+        if (!matched && parsedHint.fileCount <= 1) {
+            attachedCueBinUris["file_idx:0"] = binName to binUri
+            parsedHint.binFilename?.lowercase(Locale.US)?.let {
+                attachedCueBinUris[it] = binName to binUri
+            }
         }
     }
 
     fun locateAudioBinForExplorer(binUri: Uri) {
+        locateAudioBinsForExplorer(listOf(binUri))
+    }
+
+    fun locateAudioBinsForExplorer(
+        binUris: List<Uri>,
+        targetFileIndex: Int? = null,
+        targetExpectedFilename: String? = null
+    ) {
+        if (binUris.isEmpty()) return
         stopAudioTrackPreview()
         viewModelScope.launch {
             _isInspecting.value = true
-            _processingMessage.value = "Processing..... Linking .BIN sectors..."
+            _processingMessage.value = "Processing..... Linking ${binUris.size} .BIN file(s)..."
             try {
-                runCatching {
-                    appContext.contentResolver.takePersistableUriPermission(
-                        binUri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    )
-                }
-                val (binName, source) = withContext(Dispatchers.IO) {
-                    val name = SafDocumentHelper.resolveDisplayName(appContext, binUri) ?: "disc_image.bin"
-                    val src = imageReader.openSafUri(appContext, binUri)
-                    name to src
+                val resolvedBins = withContext(Dispatchers.IO) {
+                    binUris.map { uri ->
+                        runCatching {
+                            appContext.contentResolver.takePersistableUriPermission(
+                                uri,
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            )
+                        }
+                        val name = SafDocumentHelper.resolveDisplayName(appContext, uri) ?: "disc_image.bin"
+                        name to uri
+                    }
                 }
                 val cueText = pendingCueText ?: _inspectedImage.value?.cueSheetSource
                 val cueName = pendingCueFilename
                     ?: _inspectedImage.value?.filename?.takeIf { it.endsWith(".cue", ignoreCase = true) }
-                    ?: binName
-                val result = if (!cueText.isNullOrBlank()) {
-                    imageReader.inspectCueSheetWithBin(
-                        cueFilename = cueName,
-                        cueText = cueText,
-                        binSource = source,
-                        binFilename = binName,
-                        binUriString = binUri.toString()
-                    )
+                    ?: resolvedBins.first().first
+
+                if (!cueText.isNullOrBlank()) {
+                    pendingCueText = cueText
+                    pendingCueFilename = cueName
+                    val parsedHint = AudioCdEngine.parseCueSheetMultiBin(cueText, emptyMap(), 0L, "")
+                    resolvedBins.forEachIndexed { idx, (name, uri) ->
+                        bindBinUriIntoCueMap(
+                            binName = name,
+                            binUri = uri,
+                            parsedHint = parsedHint,
+                            explicitFileIndex = if (resolvedBins.size == 1) targetFileIndex else null,
+                            explicitExpectedFilename = if (resolvedBins.size == 1) targetExpectedFilename else null
+                        )
+                    }
+                    val (result, newPrimarySource) = inspectCueWithAttachedBinsInternal(cueName, cueText)
+                    activeSectorSource?.close()
+                    activeSectorSource = newPrimarySource
+                    _inspectedImage.value = result
+                    val linkedTracks = result.cueFileTracks.count { it.isAttached }
+                    val totalTracks = result.cueFileTracks.size.coerceAtLeast(result.audioTracks.size)
+                    val readyAudio = result.audioTracks.count { it.binUriString.isNotBlank() }
+                    _explorerStatus.value = "Linked $linkedTracks/$totalTracks track(s) ($readyAudio/${result.audioTracks.size} audio track(s) ready)"
                 } else {
-                    imageReader.inspectImage(source, binName, binUri.toString())
+                    val (binName, firstUri) = resolvedBins.first()
+                    val source = withContext(Dispatchers.IO) { imageReader.openSafUri(appContext, firstUri) }
+                    val result = imageReader.inspectImage(source, binName, firstUri.toString())
+                    activeSectorSource?.close()
+                    activeSectorSource = source
+                    _inspectedImage.value = result
+                    _explorerStatus.value = "Linked $binName (${result.audioTracks.size} audio track(s) ready)"
                 }
-                activeSectorSource?.close()
-                activeSectorSource = source
-                _inspectedImage.value = result
-                _explorerStatus.value = "Linked $binName (${result.audioTracks.size} audio track(s) ready to rip)"
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to locate .BIN", e)
                 _explorerStatus.value = "Failed to open .BIN: ${e.localizedMessage}"
+            } finally {
+                _isInspecting.value = false
+                _processingMessage.value = null
+            }
+        }
+    }
+
+    fun locateAudioBinsFromFolderTree(treeUri: Uri) {
+        stopAudioTrackPreview()
+        viewModelScope.launch {
+            _isInspecting.value = true
+            _processingMessage.value = "Processing..... Scanning folder for matching .BIN files..."
+            try {
+                runCatching {
+                    appContext.contentResolver.takePersistableUriPermission(
+                        treeUri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+                val children = SafDocumentHelper.listFilesInTree(appContext, treeUri)
+
+                var cueText = pendingCueText ?: _inspectedImage.value?.cueSheetSource
+                var cueName = pendingCueFilename ?: _inspectedImage.value?.filename?.takeIf { it.endsWith(".cue", true) }
+                if (cueText.isNullOrBlank()) {
+                    val cueEntry = children.firstOrNull { (n, _) -> n.endsWith(".cue", ignoreCase = true) }
+                    if (cueEntry != null) {
+                        cueName = cueEntry.first
+                        cueText = withContext(Dispatchers.IO) {
+                            appContext.contentResolver.openInputStream(cueEntry.second)?.use { ins ->
+                                ins.bufferedReader().readText()
+                            }
+                        }
+                        pendingCueText = cueText
+                        pendingCueFilename = cueName
+                        attachedCueBinUris.clear()
+                    }
+                }
+
+                if (cueText.isNullOrBlank() || cueName.isNullOrBlank()) {
+                    _explorerStatus.value = "No .CUE sheet loaded or found in that folder."
+                    return@launch
+                }
+
+                val parsedHint = AudioCdEngine.parseCueSheetMultiBin(cueText, emptyMap(), 0L, "")
+                val byLowerName = children.associateBy { it.first.lowercase(Locale.US) }
+                var matchedFiles = 0
+                parsedHint.fileNames.forEachIndexed { fileIdx, expectedName ->
+                    val exact = byLowerName[expectedName.lowercase(Locale.US)]
+                    val stem = expectedName.substringBeforeLast('.').lowercase(Locale.US)
+                    val trackNum = extractTrackToken(expectedName)
+                    val matchedPair = exact
+                        ?: children.firstOrNull { (n, _) ->
+                            n.endsWith(".bin", true) && n.substringBeforeLast('.').equals(stem, true)
+                        }
+                        ?: trackNum?.let { tn ->
+                            children.firstOrNull { (n, _) ->
+                                n.endsWith(".bin", true) && extractTrackToken(n) == tn
+                            }
+                        }
+                    if (matchedPair != null) {
+                        bindBinUriIntoCueMap(
+                            binName = matchedPair.first,
+                            binUri = matchedPair.second,
+                            parsedHint = parsedHint,
+                            explicitFileIndex = fileIdx,
+                            explicitExpectedFilename = expectedName
+                        )
+                        matchedFiles++
+                    }
+                }
+
+                val (result, newPrimarySource) = inspectCueWithAttachedBinsInternal(cueName, cueText)
+                activeSectorSource?.close()
+                activeSectorSource = newPrimarySource
+                _inspectedImage.value = result
+                val linkedTracks = result.cueFileTracks.count { it.isAttached }
+                val totalTracks = result.cueFileTracks.size.coerceAtLeast(result.audioTracks.size)
+                _explorerStatus.value = "Auto-matched $matchedFiles .BIN file(s): $linkedTracks/$totalTracks track(s) linked"
+            } catch (e: Exception) {
+                Log.e(TAG, "Folder BIN matching failed", e)
+                _explorerStatus.value = "Auto-match folder failed: ${e.localizedMessage}"
             } finally {
                 _isInspecting.value = false
                 _processingMessage.value = null
@@ -2566,10 +3100,13 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 val rippedTracksList = mutableListOf<InspectedAudioTrack>()
                 val rippedFilenames = mutableListOf<String>()
 
-                val binSource = withContext(Dispatchers.IO) {
-                    imageReader.openSafUri(appContext, Uri.parse(tracks.first().binUriString))
+                val sourceCache = LinkedHashMap<String, RandomAccessSectorSource>()
+                fun getSourceForTrack(tr: InspectedAudioTrack): RandomAccessSectorSource {
+                    return sourceCache.getOrPut(tr.binUriString) {
+                        imageReader.openSafUri(appContext, Uri.parse(tr.binUriString))
+                    }
                 }
-                binSource.use { src ->
+                try {
                     for ((idx, track) in tracks.withIndex()) {
                         currentCoroutineContext().ensureActive()
                         val cleanTitle = track.title.replace(Regex("[/\\\\:*?\"<>|]"), "_").ifBlank {
@@ -2603,7 +3140,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                                 .coerceIn(0L, totalAllPcmBytes)
                             val pct = ((overallDone.toDouble() / totalAllPcmBytes.toDouble()) * 100.0).toInt().coerceIn(0, 100)
                             val now = System.currentTimeMillis()
-                            if (now - lastUiMs >= 60L || pct != lastPct) {
+                            if (now - lastUiMs >= 110L || pct == 100 || pct - lastPct >= 2) {
                                 lastUiMs = now
                                 lastPct = pct
                                 val stepMsg = "Ripping ($pct%) • (${idx + 1}/${tracks.size}): ${track.title}.${format.extension}"
@@ -2626,6 +3163,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
 
                         var actualSavedName = outName
                         withContext(Dispatchers.IO) {
+                            val src = getSourceForTrack(track)
                             val outStream = when {
                                 existingUri != null && chosenAction == FileConflictAction.OVERWRITE -> {
                                     SafDocumentHelper.openOverwriteOutputStream(
@@ -2681,6 +3219,8 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                         rippedTracksList.add(track)
                         rippedFilenames.add(actualSavedName)
                     }
+                } finally {
+                    sourceCache.values.forEach { runCatching { it.close() } }
                 }
 
                 var m3uSavedName: String? = null
@@ -2870,20 +3410,25 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
             try {
                 val albumTitle = inspected.volumeLabel
                 val exportedNames = withContext(Dispatchers.IO) {
-                    imageReader.openSafUri(appContext, Uri.parse(tracks.first().binUriString)).use { src ->
+                    val sourceCache = LinkedHashMap<String, RandomAccessSectorSource>()
+                    try {
                         appContext.contentResolver.openOutputStream(destUri, "wt")?.use { out ->
                             AudioRipperEncoder.ripTracksToZipStream(
-                                sectorSource = src,
                                 tracks = tracks,
                                 format = format,
                                 albumTitle = albumTitle,
                                 includeM3uPlaylist = createM3uPlaylist,
                                 output = out,
+                                trackSourceProvider = { tr ->
+                                    sourceCache.getOrPut(tr.binUriString) {
+                                        imageReader.openSafUri(appContext, Uri.parse(tr.binUriString))
+                                    }
+                                },
                                 onProgress = { trackIdx, totalTracks, trackTitle, doneBytes, totalBytes ->
                                     val pct = ((doneBytes.toDouble() / totalBytes.coerceAtLeast(1L).toDouble()) * 100.0)
                                         .toInt().coerceIn(0, 100)
                                     val now = System.currentTimeMillis()
-                                    if (now - lastUiMs >= 60L || pct != lastPct || trackIdx >= totalTracks) {
+                                    if (now - lastUiMs >= 110L || pct == 100 || pct - lastPct >= 2 || trackIdx >= totalTracks) {
                                         lastUiMs = now
                                         lastPct = pct
                                         val detail = "(${trackIdx.coerceAtMost(totalTracks)}/$totalTracks) $trackTitle (${format.extension.uppercase()})"
@@ -2903,6 +3448,8 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                                 }
                             )
                         } ?: throw IllegalStateException("Cannot open destination .ZIP file")
+                    } finally {
+                        sourceCache.values.forEach { runCatching { it.close() } }
                     }
                 }
                 val m3uNote = if (createM3uPlaylist) " + .m3u playlist" else ""
@@ -3347,6 +3894,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 message = "Converting to ${targetFormat.label}..."
             )
             try {
+                var lastConvUiMs = 0L
                 val outcome = withContext(Dispatchers.IO) {
                     val outStream = appContext.contentResolver.openOutputStream(primaryOutUri, "wt")
                         ?: throw IllegalStateException("Cannot open primary output destination")
@@ -3366,13 +3914,17 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                                     options = currentOptions,
                                     cacheDir = appContext.cacheDir,
                                     onProgress = { done, total ->
-                                        val frac = (done.toFloat() / total.coerceAtLeast(1L)).coerceIn(0f, 1f)
-                                        _converterProgress.value = frac
-                                        updateBackgroundTaskProgress(
-                                            taskId = taskId,
-                                            detail = "Sector $done / $total -> ${targetFormat.label}",
-                                            progressFloat = frac
-                                        )
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastConvUiMs >= 120L || done >= total) {
+                                            lastConvUiMs = now
+                                            val frac = (done.toFloat() / total.coerceAtLeast(1L)).coerceIn(0f, 1f)
+                                            _converterProgress.value = frac
+                                            updateBackgroundTaskProgress(
+                                                taskId = taskId,
+                                                detail = "Sector $done / $total -> ${targetFormat.label}",
+                                                progressFloat = frac
+                                            )
+                                        }
                                     }
                                 )
                             }
@@ -3636,6 +4188,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         activeSectorSource = null
         pendingCueText = null
         pendingCueFilename = null
+        attachedCueBinUris.clear()
         _inspectedImage.value = null
         _explorerStatus.value = null
         _extractionProgress.value = null

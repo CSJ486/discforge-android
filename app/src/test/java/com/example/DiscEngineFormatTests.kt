@@ -2207,7 +2207,302 @@ class DiscEngineFormatTests {
         }
         assertArrayEquals(isoFile.readBytes(), fromChdV5Iso.readBytes())
     }
+
+    @Test
+    fun `multi bin mixed audio and data cue sheet parses track 1 data iso and rips separate audio track bins`() = runBlocking {
+        val (root, _) = buildSampleTree()
+        val writer = DiscImageWriterEngine(ContentStreamResolver(null))
+        val track01Iso = File(tempFolder.root, "t1.iso")
+        FileOutputStream(track01Iso).use { os ->
+            writer.writeImage(
+                root = root,
+                fsConfig = FileSystemConfig(preset = FileSystemPreset.ISO_9660_JOLIET),
+                capacityConfig = DiscCapacityConfig(),
+                metadata = DiscMetadata(volumeLabel = "MTM2_DATA"),
+                bootConfig = BootConfig(),
+                outputStream = os
+            ).toList()
+        }
+
+        val reader = IsoImageReader()
+        val track01Bin = File(tempFolder.root, "Monster Truck (Track 01).bin")
+        reader.openLocalFile(track01Iso).use { src ->
+            FileOutputStream(track01Bin).use { os ->
+                DiscConverterEngine.convertImage(
+                    source = src,
+                    sourceFilename = track01Iso.name,
+                    targetFormat = DiscConvertFormat.BIN_CUE,
+                    primaryOut = os,
+                    sidecarOut = null,
+                    primaryOutputFilename = track01Bin.name
+                )
+            }
+        }
+
+        val track02Bin = File(tempFolder.root, "Monster Truck (Track 02).bin").apply {
+            writeBytes(ByteArray(300 * 2352) { i -> ((i * 11) and 0xFF).toByte() })
+        }
+        val track03Bin = File(tempFolder.root, "Monster Truck (Track 03).bin").apply {
+            writeBytes(ByteArray(120 * 2352) { i -> ((i * 29) and 0xFF).toByte() })
+        }
+
+        val multiBinCue = """
+            FILE "Monster Truck (Track 01).bin" BINARY
+              TRACK 01 MODE1/2352
+                INDEX 01 00:00:00
+            FILE "Monster Truck (Track 02).bin" BINARY
+              TRACK 02 AUDIO
+                INDEX 00 00:00:00
+                INDEX 01 00:02:00
+            FILE "Monster Truck (Track 03).bin" BINARY
+              TRACK 03 AUDIO
+                INDEX 01 00:00:00
+        """.trimIndent()
+
+        reader.openLocalFile(track01Bin).use { s1 ->
+            reader.openLocalFile(track02Bin).use { s2 ->
+                reader.openLocalFile(track03Bin).use { s3 ->
+                    val attachedMap = mapOf(
+                        track01Bin.name.lowercase() to IsoImageReader.AttachedBinSource(track01Bin.name, track01Bin.toURI().toString(), s1),
+                        track02Bin.name.lowercase() to IsoImageReader.AttachedBinSource(track02Bin.name, track02Bin.toURI().toString(), s2),
+                        track03Bin.name.lowercase() to IsoImageReader.AttachedBinSource(track03Bin.name, track03Bin.toURI().toString(), s3)
+                    )
+                    val inspected = reader.inspectCueSheetWithBins(
+                        cueFilename = "Monster Truck (USA).cue",
+                        cueText = multiBinCue,
+                        attachedSourcesByKey = attachedMap,
+                        primaryBinHint = track01Bin.name
+                    )
+
+                    assertTrue(inspected.isAudioCd)
+                    assertEquals(3, inspected.cueFileTracks.size)
+                    assertTrue(inspected.cueFileTracks.all { it.isAttached })
+                    assertFalse(inspected.cueFileTracks[0].isAudio)
+                    assertTrue(inspected.cueFileTracks[1].isAudio)
+                    assertTrue(inspected.cueFileTracks[2].isAudio)
+                    assertEquals(2, inspected.audioTracks.size)
+                    assertEquals(2, inspected.audioTracks[0].trackNumber)
+                    assertEquals(track02Bin.name, inspected.audioTracks[0].binFilename)
+                    assertEquals(150L, inspected.audioTracks[0].sectorCount)
+                    assertEquals(120L, inspected.audioTracks[1].sectorCount)
+                    assertTrue(inspected.entries.any { it.name.equals("README.TXT", ignoreCase = true) })
+
+                    val zipOut = ByteArrayOutputStream()
+                    val exported = AudioRipperEncoder.ripTracksToZipStream(
+                        tracks = inspected.audioTracks,
+                        format = AudioRipFormat.WAV,
+                        albumTitle = "Monster Truck 2",
+                        includeM3uPlaylist = true,
+                        output = zipOut,
+                        trackSourceProvider = { tr ->
+                            when (tr.trackNumber) {
+                                2 -> s2
+                                3 -> s3
+                                else -> s1
+                            }
+                        }
+                    )
+                    assertEquals(2, exported.size)
+                    assertTrue(zipOut.size() > 1000)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `audio data cd template builds mixed mode bin cue with track 1 data and track 2 audio`() = runBlocking {
+        val dataBytes = "MIXED_DISC_TRACK_01_HELLO".toByteArray()
+        val wav588 = ByteArray(44 + 588 * 4 * 10).apply {
+            "RIFF".toByteArray().copyInto(this, 0)
+            BinaryPrimitives.putU32LE(this, 4, (36 + 588 * 4 * 10).toLong())
+            "WAVE".toByteArray().copyInto(this, 8)
+            "fmt ".toByteArray().copyInto(this, 12)
+            BinaryPrimitives.putU32LE(this, 16, 16L)
+            BinaryPrimitives.putU16LE(this, 20, 1)
+            BinaryPrimitives.putU16LE(this, 22, 2)
+            BinaryPrimitives.putU32LE(this, 24, 44100L)
+            BinaryPrimitives.putU32LE(this, 28, 176400L)
+            BinaryPrimitives.putU16LE(this, 32, 4)
+            BinaryPrimitives.putU16LE(this, 34, 16)
+            "data".toByteArray().copyInto(this, 36)
+            BinaryPrimitives.putU32LE(this, 40, (588 * 4 * 10).toLong())
+        }
+        val root = DiscFolder(
+            id = "root",
+            name = "ROOT",
+            parentId = null,
+            children = listOf(
+                DiscFolder(
+                    id = "f_data",
+                    name = "DATA",
+                    parentId = "root",
+                    children = listOf(
+                        DiscFile("d1", "README.TXT", "f_data", source = FileContentSource.InMemoryBytes(dataBytes))
+                    )
+                ),
+                DiscFolder(
+                    id = "f_audio",
+                    name = "AUDIO_TRACKS",
+                    parentId = "root",
+                    children = listOf(
+                        DiscFile("a1", "01_Theme.wav", "f_audio", source = FileContentSource.InMemoryBytes(wav588))
+                    )
+                )
+            )
+        )
+
+        val mixedTpl = TemplateRepository.allTemplates.first { it.id == DiscTemplateId.AUDIO_DATA_CD }
+        val binFile = File(tempFolder.root, "mixed_cd.bin")
+        val cueOut = ByteArrayOutputStream()
+        FileOutputStream(binFile).use { os ->
+            val progress = DiscImageWriterEngine(ContentStreamResolver(null)).writeImage(
+                root = root,
+                fsConfig = mixedTpl.defaultFileSystem,
+                capacityConfig = mixedTpl.defaultCapacity,
+                metadata = DiscMetadata(volumeLabel = "MIXED_TEST"),
+                bootConfig = BootConfig(),
+                outputStream = os,
+                cueOutputStream = cueOut,
+                binFilenameForCue = "mixed_cd.bin",
+                authoringMode = DiscAuthoringMode.MIXED_AUDIO_DATA
+            ).toList()
+            assertTrue(progress.last().isCompleted)
+        }
+
+        val cueText = cueOut.toString()
+        assertTrue(cueText.contains("TRACK 01 MODE1/2352"))
+        assertTrue(cueText.contains("TRACK 02 AUDIO"))
+
+        val reader = IsoImageReader()
+        reader.openLocalFile(binFile).use { src ->
+            val inspected = reader.inspectCueSheetWithBin(
+                cueFilename = "mixed_cd.cue",
+                cueText = cueText,
+                binSource = src,
+                binFilename = binFile.name,
+                binUriString = binFile.toURI().toString()
+            )
+            assertTrue(inspected.isAudioCd)
+            assertEquals(1, inspected.audioTracks.size)
+            assertEquals(2, inspected.audioTracks[0].trackNumber)
+            val readmeEntry = inspected.entries.firstOrNull { it.name.equals("README.TXT", ignoreCase = true) }
+            assertNotNull(readmeEntry)
+            val extracted = ByteArrayOutputStream()
+            reader.extractEntryToStream(src, readmeEntry!!, extracted)
+            assertArrayEquals(dataBytes, extracted.toByteArray())
+        }
+    }
+
+    @Test
+    fun `enhanced audio cd supports cd text composer arranger message and session 2 extras data`() = runBlocking {
+        val wavFrames = ByteArray(44 + 588 * 4 * 5).apply {
+            "RIFF".toByteArray().copyInto(this, 0)
+            BinaryPrimitives.putU32LE(this, 4, (36 + 588 * 4 * 5).toLong())
+            "WAVE".toByteArray().copyInto(this, 8)
+            "fmt ".toByteArray().copyInto(this, 12)
+            BinaryPrimitives.putU32LE(this, 16, 16L)
+            BinaryPrimitives.putU16LE(this, 20, 1)
+            BinaryPrimitives.putU16LE(this, 22, 2)
+            BinaryPrimitives.putU32LE(this, 24, 44100L)
+            BinaryPrimitives.putU32LE(this, 28, 176400L)
+            BinaryPrimitives.putU16LE(this, 32, 4)
+            BinaryPrimitives.putU16LE(this, 34, 16)
+            "data".toByteArray().copyInto(this, 36)
+            BinaryPrimitives.putU32LE(this, 40, (588 * 4 * 5).toLong())
+        }
+        val audioRoot = DiscFolder(
+            id = "root",
+            name = "ROOT",
+            parentId = null,
+            children = listOf(
+                DiscFile("t1", "01_Track.wav", "root", source = FileContentSource.InMemoryBytes(wavFrames)),
+                DiscFolder(
+                    id = "extras",
+                    name = "EXTRAS_DATA",
+                    parentId = "root",
+                    children = listOf(
+                        DiscFile("e1", "LINER.TXT", "extras", source = FileContentSource.InMemoryBytes("CD-EXTRA BONUS".toByteArray()))
+                    )
+                )
+            )
+        )
+        val audioTpl = TemplateRepository.allTemplates.first { it.id == DiscTemplateId.AUDIO_CD }
+        val enhancedMeta = AudioCdDiscMetadata(
+            albumTitle = "Blue Book Album",
+            albumPerformer = "CSJ",
+            composer = "Alex Composer",
+            arranger = "Sam Arranger",
+            message = "Enhanced CD-Extra liner notes",
+            isEnhancedCdExtra = true
+        )
+        val binFile = File(tempFolder.root, "enhanced.bin")
+        val cueOut = ByteArrayOutputStream()
+        FileOutputStream(binFile).use { os ->
+            val progress = DiscImageWriterEngine(ContentStreamResolver(null)).writeImage(
+                root = audioRoot,
+                fsConfig = audioTpl.defaultFileSystem,
+                capacityConfig = audioTpl.defaultCapacity,
+                metadata = DiscMetadata(volumeLabel = "BLUEBOOK"),
+                bootConfig = BootConfig(),
+                outputStream = os,
+                cueOutputStream = cueOut,
+                binFilenameForCue = "enhanced.bin",
+                audioCdMetadata = enhancedMeta,
+                authoringMode = DiscAuthoringMode.AUDIO_CD_ENHANCED
+            ).toList()
+            assertTrue(progress.last().isCompleted)
+        }
+
+        val cueText = cueOut.toString()
+        assertTrue(cueText.contains("REM COMPOSER \"Alex Composer\""))
+        assertTrue(cueText.contains("REM ARRANGER \"Sam Arranger\""))
+        assertTrue(cueText.contains("REM MESSAGE \"Enhanced CD-Extra liner notes\""))
+        assertTrue(cueText.contains("REM ENHANCED_CD_EXTRA ON"))
+        assertTrue(binFile.length() > 5L * 2352L + 20L * 2352L)
+    }
+
+    @Test
+    fun `disabling enhanced cd extra removes extras data folder and preserves audio tracks`() {
+        val wavTrack = DiscFile("t1", "01_Track.wav", "root", source = FileContentSource.InMemoryBytes(ByteArray(1024)))
+        var root = DiscFolder(id = "root", name = "ROOT", parentId = null, children = listOf(wavTrack))
+
+        // Enable CD-Extra -> adds EXTRAS_DATA
+        root = DiscTreeManager.createSubfolder(root, "root", "EXTRAS_DATA")
+        val extras = root.children.filterIsInstance<DiscFolder>().first { it.name == "EXTRAS_DATA" }
+        root = DiscTreeManager.addEntriesToFolder(
+            root,
+            extras.id,
+            listOf(DiscFile("e1", "NOTES.TXT", extras.id, source = FileContentSource.InMemoryBytes("hi".toByteArray())))
+        )
+        assertNotNull(AudioCdEngine.collectEnhancedExtraDataRoot(root))
+
+        // Disable CD-Extra -> removes EXTRAS_DATA while keeping Audio tracks
+        root.children.filterIsInstance<DiscFolder>()
+            .filter { it.name.equals("EXTRAS_DATA", ignoreCase = true) }
+            .forEach { folder -> root = DiscTreeManager.removeEntry(root, folder.id) }
+
+        assertTrue(root.children.none { it is DiscFolder && it.name.equals("EXTRAS_DATA", ignoreCase = true) })
+        assertNull(AudioCdEngine.collectEnhancedExtraDataRoot(root))
+        assertEquals(1, AudioCdEngine.collectOrderedAudioTracks(root).size)
+    }
+
+    @Test
+    fun `cddb disc id and filename auto tagger produce valid metadata`() {
+        val discId = AudioCdEngine.computeCddbDiscId(listOf(15_000L, 18_750L, 12_000L))
+        assertEquals(8, discId.length)
+        assertTrue(discId.matches(Regex("[0-9A-F]{8}")))
+        assertTrue(discId.endsWith("03"))
+
+        val (title1, artist1) = AudioCdEngine.parseTrackMetadataFromFilename("01 - Kraftwerk - Autobahn.flac")
+        assertEquals("Autobahn", title1)
+        assertEquals("Kraftwerk", artist1)
+
+        val (title2, artist2) = AudioCdEngine.parseTrackMetadataFromFilename("Track 04_Main_Menu_Theme.wav")
+        assertEquals("Main Menu Theme", title2)
+        assertEquals("", artist2)
+    }
 }
+
 
 
 

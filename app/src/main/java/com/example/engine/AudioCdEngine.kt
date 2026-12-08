@@ -8,13 +8,16 @@ import android.media.MediaFormat
 import com.example.model.AudioCdDiscMetadata
 import com.example.model.AudioTrackMetadata
 import com.example.model.CueSubcodeFlag
+import com.example.model.DiscEntry
 import com.example.model.DiscFolder
 import com.example.model.DiscFile
 import com.example.model.DiscTemplateId
 import com.example.model.FileContentSource
 import com.example.model.InspectedAudioTrack
+import com.example.model.InspectedCueFileTrack
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.yield
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -25,6 +28,7 @@ import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 import java.util.UUID
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -57,10 +61,16 @@ object DiscFormatRules {
             summary = "Supported media formats: .mpg, .mpeg, .vob, .m2v (plus authored .ifo, .bup, .aob)"
         )
         DiscTemplateId.AUDIO_CD -> DiscSupportedFormatSpec(
-            title = "Audio CD (.BIN/.CUE) 16-bit PCM Tracks",
+            title = "Enhanced Audio CD (.BIN/.CUE) 16-bit PCM + CD-TEXT",
             primaryExtensions = AUDIO_CD_DIRECT_WAV_EXTENSIONS,
             autoConvertedExtensions = AUDIO_CD_CONVERTIBLE_EXTENSIONS,
-            summary = "Native 16-bit WAV (.wav). Auto-converts .mp3, .aiff/.aif, .m4a, .wma, .aac, .flac, .ogg, .opus into 16-bit 44.1 kHz stereo WAV/CD-DA frames."
+            summary = "Native 16-bit WAV (.wav). Auto-converts .mp3, .aiff/.aif, .m4a, .wma, .aac, .flac, .ogg, .opus into 16-bit 44.1 kHz stereo WAV/CD-DA frames with CD-TEXT & optional CD-Extra data."
+        )
+        DiscTemplateId.AUDIO_DATA_CD -> DiscSupportedFormatSpec(
+            title = "Mixed-Mode Audio / Data CD (.BIN/.CUE)",
+            primaryExtensions = AUDIO_CD_DIRECT_WAV_EXTENSIONS,
+            autoConvertedExtensions = AUDIO_CD_CONVERTIBLE_EXTENSIONS,
+            summary = "Track 01 builds ISO 9660/Joliet DATA/ files & folders; Tracks 02..N convert AUDIO_TRACKS/ (.wav, .mp3, .flac, .m4a, .ogg, .aiff, .wma) to CD-DA audio."
         )
         else -> null
     }
@@ -95,6 +105,11 @@ object AudioCdEngine {
     fun collectOrderedAudioTracks(root: DiscFolder): List<DiscFile> {
         val tracks = mutableListOf<DiscFile>()
         fun walk(folder: DiscFolder) {
+            if (folder.name.equals("EXTRAS_DATA", ignoreCase = true) ||
+                folder.name.equals("DATA", ignoreCase = true)
+            ) {
+                return
+            }
             for (entry in folder.children) {
                 when (entry) {
                     is DiscFile -> {
@@ -108,6 +123,49 @@ object AudioCdEngine {
         }
         walk(root)
         return tracks
+    }
+
+    fun collectMixedDataAndAudio(root: DiscFolder): Pair<DiscFolder, List<DiscFile>> {
+        val audioTracks = mutableListOf<DiscFile>()
+        fun walkAudioFolder(folder: DiscFolder) {
+            for (entry in folder.children) {
+                when (entry) {
+                    is DiscFile -> audioTracks.add(entry)
+                    is DiscFolder -> walkAudioFolder(entry)
+                }
+            }
+        }
+
+        val dataChildren = mutableListOf<DiscEntry>()
+        for (entry in root.children) {
+            if (entry is DiscFolder && entry.name.equals("AUDIO_TRACKS", ignoreCase = true)) {
+                walkAudioFolder(entry)
+            } else {
+                dataChildren.add(entry)
+            }
+        }
+        val dataRoot = root.copy(children = dataChildren)
+        return dataRoot to audioTracks
+    }
+
+    fun collectEnhancedExtraDataRoot(root: DiscFolder): DiscFolder? {
+        val extrasFolder = root.children
+            .filterIsInstance<DiscFolder>()
+            .firstOrNull { it.name.equals("EXTRAS_DATA", ignoreCase = true) || it.name.equals("DATA", ignoreCase = true) }
+        val nonAudioRootEntries = root.children.filter { entry ->
+            when (entry) {
+                is DiscFolder -> entry.name.equals("EXTRAS_DATA", ignoreCase = true) || entry.name.equals("DATA", ignoreCase = true)
+                is DiscFile -> !DiscFormatRules.isAudioTrackExtension(entry.extension)
+            }
+        }
+        val combined = buildList {
+            if (extrasFolder != null) addAll(extrasFolder.children)
+            nonAudioRootEntries.forEach { entry ->
+                if (entry !is DiscFolder || entry !== extrasFolder) add(entry)
+            }
+        }
+        if (combined.isEmpty()) return null
+        return root.copy(children = combined)
     }
 
     fun estimateAudioCdTrackSectors(file: DiscFile): Long {
@@ -130,6 +188,49 @@ object AudioCdEngine {
         val minutes = (totalSeconds / 60L).toInt()
         val seconds = (totalSeconds % 60L).toInt()
         return "%02d:%02d:%02d".format(minutes, seconds, frames)
+    }
+
+    fun computeCddbDiscId(trackSectorCounts: List<Long>): String {
+        if (trackSectorCounts.isEmpty()) return ""
+        fun sumDigits(n: Long): Int {
+            var v = n.coerceAtLeast(0L)
+            var s = 0
+            while (v > 0L) {
+                s += (v % 10L).toInt()
+                v /= 10L
+            }
+            return s
+        }
+        var offsetSectors = 150L // Standard 2-second lead-in
+        var checksum = 0
+        for (sectors in trackSectorCounts) {
+            checksum += sumDigits(offsetSectors / 75L)
+            offsetSectors += sectors.coerceAtLeast(1L)
+        }
+        val totalSeconds = ((offsetSectors - 150L) / 75L).coerceAtLeast(1L)
+        val id = (((checksum % 0xFF).toLong() and 0xFFL) shl 24) or
+            ((totalSeconds and 0xFFFFL) shl 8) or
+            (trackSectorCounts.size.toLong() and 0xFFL)
+        return "%08X".format(id and 0xFFFFFFFFL)
+    }
+
+    fun parseTrackMetadataFromFilename(filename: String): Pair<String, String> {
+        val noExt = filename.substringBeforeLast('.').trim()
+        if (noExt.isBlank()) return filename to ""
+        var cleaned = noExt.replace('_', ' ').replace(Regex("\\s+"), " ").trim()
+        cleaned = cleaned
+            .replace(Regex("^(?i)(?:track\\s*)?\\d{1,2}\\s*[-.)_:]\\s*"), "")
+            .replace(Regex("^(?i)track\\s*\\d{1,2}\\s+"), "")
+            .trim()
+        if (cleaned.isBlank()) cleaned = noExt
+        val dashIdx = cleaned.indexOf(" - ")
+        return if (dashIdx > 0 && dashIdx + 3 < cleaned.length) {
+            val artist = cleaned.substring(0, dashIdx).trim()
+            val title = cleaned.substring(dashIdx + 3).trim()
+            if (title.isNotBlank()) title to artist else cleaned to ""
+        } else {
+            cleaned to ""
+        }
     }
 
     fun buildAudioCdCueSheet(
@@ -162,6 +263,18 @@ object AudioCdEngine {
         sb.appendLine("PERFORMER \"$cleanPerformer\"")
         if (discMeta.songwriter.isNotBlank()) {
             sb.appendLine("SONGWRITER \"${discMeta.songwriter.replace("\"", "'")}\"")
+        }
+        if (discMeta.composer.isNotBlank()) {
+            sb.appendLine("REM COMPOSER \"${discMeta.composer.replace("\"", "'")}\"")
+        }
+        if (discMeta.arranger.isNotBlank()) {
+            sb.appendLine("REM ARRANGER \"${discMeta.arranger.replace("\"", "'")}\"")
+        }
+        if (discMeta.message.isNotBlank()) {
+            sb.appendLine("REM MESSAGE \"${discMeta.message.replace("\"", "'")}\"")
+        }
+        if (discMeta.isEnhancedCdExtra) {
+            sb.appendLine("REM ENHANCED_CD_EXTRA ON")
         }
         sb.appendLine("FILE \"$binFilename\" BINARY")
 
@@ -211,6 +324,82 @@ object AudioCdEngine {
         return sb.toString()
     }
 
+    fun buildMixedAudioDataCueSheet(
+        binFilename: String,
+        volumeLabel: String,
+        dataTrackMode: String,
+        dataTrackSectors: Long,
+        dataPregapGapSectors: Long,
+        audioTrackTitles: List<String>,
+        audioTrackSectorCounts: List<Long>,
+        discMeta: AudioCdDiscMetadata = AudioCdDiscMetadata(),
+        audioTrackMetaList: List<AudioTrackMetadata> = emptyList(),
+        copyProtectionEnabled: Boolean = false
+    ): String {
+        val sb = StringBuilder()
+        val cleanTitle = (discMeta.albumTitle.ifBlank { volumeLabel }).replace("\"", "'").ifBlank { "Mixed Audio/Data CD" }
+        val cleanPerformer = discMeta.albumPerformer.replace("\"", "'").ifBlank { "Various Artists" }
+        if (copyProtectionEnabled) {
+            sb.appendLine("REM COPY_PROTECTION ON")
+        }
+        if (discMeta.catalogMcn.filter { it.isDigit() }.length == 13) {
+            sb.appendLine("CATALOG ${discMeta.catalogMcn.filter { it.isDigit() }}")
+        }
+        sb.appendLine("REM MIXED_MODE ON")
+        if (discMeta.genre.isNotBlank()) {
+            sb.appendLine("REM GENRE \"${discMeta.genre.replace("\"", "'")}\"")
+        }
+        if (discMeta.date.isNotBlank()) {
+            sb.appendLine("REM DATE ${discMeta.date.trim()}")
+        }
+        sb.appendLine("REM COMMENT \"${discMeta.comment.replace("\"", "'")}\"")
+        sb.appendLine("TITLE \"$cleanTitle\"")
+        sb.appendLine("PERFORMER \"$cleanPerformer\"")
+        if (discMeta.songwriter.isNotBlank()) {
+            sb.appendLine("SONGWRITER \"${discMeta.songwriter.replace("\"", "'")}\"")
+        }
+        sb.appendLine("FILE \"$binFilename\" BINARY")
+        sb.appendLine("  TRACK 01 $dataTrackMode")
+        sb.appendLine("    TITLE \"$cleanTitle (Data)\"")
+        sb.appendLine("    INDEX 01 00:00:00")
+
+        var cursorSector = dataTrackSectors.coerceAtLeast(1L)
+        audioTrackTitles.forEachIndexed { idx, rawName ->
+            val trackNum = idx + 2
+            val meta = audioTrackMetaList.getOrNull(idx)
+            val fallbackTitle = rawName.substringBeforeLast('.').replace("\"", "'").ifBlank { "Track %02d".format(trackNum) }
+            val cleanTrackTitle = (meta?.title?.takeIf { it.isNotBlank() } ?: fallbackTitle).replace("\"", "'")
+            val trackPerformer = meta?.performer?.takeIf { it.isNotBlank() }?.replace("\"", "'")
+            val trackSongwriter = meta?.songwriter?.takeIf { it.isNotBlank() }?.replace("\"", "'")
+            val isrc = meta?.isrc?.trim()?.uppercase()?.replace(Regex("[^A-Z0-9]"), "")
+            val flags = meta?.flags.orEmpty()
+            val sectors = audioTrackSectorCounts.getOrElse(idx) { 150L }.coerceAtLeast(1L)
+
+            sb.appendLine("  TRACK %02d AUDIO".format(trackNum))
+            sb.appendLine("    TITLE \"$cleanTrackTitle\"")
+            if (!trackPerformer.isNullOrBlank()) sb.appendLine("    PERFORMER \"$trackPerformer\"")
+            if (!trackSongwriter.isNullOrBlank()) sb.appendLine("    SONGWRITER \"$trackSongwriter\"")
+            if (!isrc.isNullOrBlank() && isrc.length == 12) sb.appendLine("    ISRC $isrc")
+            if (flags.isNotEmpty()) sb.appendLine("    FLAGS ${flags.joinToString(" ") { it.code }}")
+
+            if (idx == 0 && dataPregapGapSectors > 0L) {
+                sb.appendLine("    INDEX 00 ${formatCdMsf(cursorSector)}")
+                cursorSector += dataPregapGapSectors
+                sb.appendLine("    INDEX 01 ${formatCdMsf(cursorSector)}")
+            } else {
+                val pauseFrames = meta?.index00PauseFrames?.coerceAtLeast(0L) ?: 0L
+                if (pauseFrames > 0L && pauseFrames < sectors) {
+                    sb.appendLine("    INDEX 00 ${formatCdMsf(cursorSector)}")
+                    sb.appendLine("    INDEX 01 ${formatCdMsf(cursorSector + pauseFrames)}")
+                } else {
+                    sb.appendLine("    INDEX 01 ${formatCdMsf(cursorSector)}")
+                }
+            }
+            cursorSector += sectors
+        }
+        return sb.toString()
+    }
+
     data class ParsedCueSheet(
         val discTitle: String,
         val discPerformer: String,
@@ -218,7 +407,9 @@ object AudioCdEngine {
         val tracks: List<InspectedAudioTrack>,
         val dataTrackCount: Int = 0,
         val firstDataTrackMode: String? = null,
-        val fileCount: Int = 0
+        val fileCount: Int = 0,
+        val allFileTracks: List<InspectedCueFileTrack> = emptyList(),
+        val fileNames: List<String> = emptyList()
     )
 
     fun parseCueSheet(
@@ -226,8 +417,20 @@ object AudioCdEngine {
         totalBinBytes: Long,
         binUriString: String
     ): ParsedCueSheet {
-        val hasBinAttached = totalBinBytes > 0L
-        val totalBinSectors = (totalBinBytes / CD_SECTOR_SIZE.toLong()).coerceAtLeast(0L)
+        return parseCueSheetMultiBin(
+            cueText = cueText,
+            attachedBinsByKey = emptyMap(),
+            fallbackSingleBytes = totalBinBytes,
+            fallbackSingleUri = binUriString
+        )
+    }
+
+    fun parseCueSheetMultiBin(
+        cueText: String,
+        attachedBinsByKey: Map<String, Pair<Long, String>>,
+        fallbackSingleBytes: Long = 0L,
+        fallbackSingleUri: String = ""
+    ): ParsedCueSheet {
         val quotedRegex = Regex("\"([^\"]*)\"")
         val msfRegex = Regex("""(\d{1,3}):(\d{2}):(\d{2})""")
         val filePrefixRegex = Regex("""^FILE\s+""", RegexOption.IGNORE_CASE)
@@ -242,8 +445,7 @@ object AudioCdEngine {
 
         var discTitle = ""
         var discPerformer = ""
-        var primaryBinFilename: String? = null
-        var fileIndex = -1
+        val orderedFilenames = mutableListOf<String>()
         var dataTrackCount = 0
         var firstDataTrackMode: String? = null
 
@@ -252,6 +454,7 @@ object AudioCdEngine {
             val mode: String,
             val isAudio: Boolean,
             val fileIndex: Int,
+            val binFilename: String,
             var title: String = "",
             var performer: String = "",
             var isrc: String = "",
@@ -269,16 +472,18 @@ object AudioCdEngine {
             if (line.isEmpty() || line.startsWith("REM ", ignoreCase = true) || line.equals("REM", ignoreCase = true)) continue
             when {
                 line.startsWith("FILE ", ignoreCase = true) -> {
-                    fileIndex++
                     val rawPath = quotedRegex.find(line)?.groupValues?.get(1)
                         ?: line.replace(filePrefixRegex, "").trim().substringBefore(' ')
                     val cleanName = rawPath.substringAfterLast('/').substringAfterLast('\\').trim()
-                    if (primaryBinFilename == null && cleanName.isNotBlank()) {
-                        primaryBinFilename = cleanName
-                    }
+                        .ifBlank { "track_${orderedFilenames.size + 1}.bin" }
+                    orderedFilenames.add(cleanName)
                     currentTrack = null
                 }
                 line.startsWith("TRACK ", ignoreCase = true) -> {
+                    if (orderedFilenames.isEmpty()) {
+                        orderedFilenames.add("disc.bin")
+                    }
+                    val curFileIdx = (orderedFilenames.size - 1).coerceAtLeast(0)
                     val parts = line.split(Regex("\\s+"))
                     val num = parts.getOrNull(1)?.toIntOrNull() ?: (allTracks.size + 1)
                     val mode = parts.getOrNull(2)?.uppercase() ?: "AUDIO"
@@ -291,7 +496,8 @@ object AudioCdEngine {
                         number = num,
                         mode = mode,
                         isAudio = isAudio,
-                        fileIndex = fileIndex.coerceAtLeast(0)
+                        fileIndex = curFileIdx,
+                        binFilename = orderedFilenames[curFileIdx]
                     ).also { allTracks.add(it) }
                 }
                 line.startsWith("TITLE ", ignoreCase = true) -> {
@@ -326,43 +532,84 @@ object AudioCdEngine {
             }
         }
 
-        val resolved = mutableListOf<InspectedAudioTrack>()
+        val fileCount = orderedFilenames.size
+        fun resolveFileBinding(fileIdx: Int, binName: String): Pair<Long, String> {
+            val byIdx = attachedBinsByKey["file_idx:$fileIdx"]
+            if (byIdx != null && byIdx.first > 0L) return byIdx
+            val byName = attachedBinsByKey[binName.lowercase(Locale.US)]
+            if (byName != null && byName.first > 0L) return byName
+            if (fileCount <= 1 && fallbackSingleBytes > 0L) {
+                return fallbackSingleBytes to fallbackSingleUri
+            }
+            return 0L to ""
+        }
+
+        val resolvedAudio = mutableListOf<InspectedAudioTrack>()
+        val resolvedAllTracks = mutableListOf<InspectedCueFileTrack>()
+
         for (i in allTracks.indices) {
             val cur = allTracks[i]
-            if (!cur.isAudio) continue
+            val (fileBytes, fileUri) = resolveFileBinding(cur.fileIndex, cur.binFilename)
+            val hasFileBin = fileBytes > 0L && fileUri.isNotBlank()
+            val fileSectors = (fileBytes / CD_SECTOR_SIZE.toLong()).coerceAtLeast(0L)
             val rawStart = cur.index01Sector ?: cur.index00Sector ?: 0L
-            val startSector = if (hasBinAttached) rawStart.coerceAtMost(totalBinSectors) else rawStart
+            val startSector = if (hasFileBin) rawStart.coerceAtMost(fileSectors) else rawStart
             val nextTrackInSameFile = allTracks.getOrNull(i + 1)?.takeIf { it.fileIndex == cur.fileIndex }
             val sectorCount = when {
                 nextTrackInSameFile != null -> {
                     val nextStart = nextTrackInSameFile.index00Sector ?: nextTrackInSameFile.index01Sector ?: startSector
                     (nextStart - startSector).coerceAtLeast(0L)
                 }
-                hasBinAttached && fileIndex <= 0 -> (totalBinSectors - startSector).coerceAtLeast(0L)
+                hasFileBin -> (fileSectors - startSector).coerceAtLeast(0L)
                 else -> 0L
             }
-            resolved.add(
-                InspectedAudioTrack(
+            val durationStr = if (sectorCount > 0L) formatCdMsf(sectorCount) else "--:--:--"
+
+            resolvedAllTracks.add(
+                InspectedCueFileTrack(
                     trackNumber = cur.number,
-                    title = cur.title.ifBlank { "Track %02d".format(cur.number) },
-                    performer = cur.performer.ifBlank { discPerformer },
-                    isrc = cur.isrc,
-                    flags = cur.flags.toSet(),
-                    startSector = startSector,
+                    trackMode = cur.mode,
+                    isAudio = cur.isAudio,
+                    fileIndex = cur.fileIndex,
+                    binFilename = cur.binFilename,
+                    binUriString = fileUri,
+                    fileByteSize = fileBytes,
+                    startSectorInFile = startSector,
                     sectorCount = sectorCount,
-                    durationMsf = if (sectorCount > 0L) formatCdMsf(sectorCount) else "--:--:--",
-                    binUriString = binUriString
+                    durationMsf = durationStr,
+                    isAttached = hasFileBin
                 )
             )
+
+            if (cur.isAudio) {
+                resolvedAudio.add(
+                    InspectedAudioTrack(
+                        trackNumber = cur.number,
+                        title = cur.title.ifBlank { "Track %02d".format(cur.number) },
+                        performer = cur.performer.ifBlank { discPerformer },
+                        isrc = cur.isrc,
+                        flags = cur.flags.toSet(),
+                        startSector = startSector,
+                        sectorCount = sectorCount,
+                        durationMsf = durationStr,
+                        binUriString = fileUri,
+                        binFilename = cur.binFilename,
+                        fileIndex = cur.fileIndex
+                    )
+                )
+            }
         }
+
         return ParsedCueSheet(
             discTitle = discTitle,
             discPerformer = discPerformer,
-            binFilename = primaryBinFilename,
-            tracks = resolved,
+            binFilename = orderedFilenames.firstOrNull(),
+            tracks = resolvedAudio,
             dataTrackCount = dataTrackCount,
             firstDataTrackMode = firstDataTrackMode,
-            fileCount = (fileIndex + 1).coerceAtLeast(0)
+            fileCount = fileCount,
+            allFileTracks = resolvedAllTracks,
+            fileNames = orderedFilenames
         )
     }
 

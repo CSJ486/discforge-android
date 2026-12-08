@@ -79,6 +79,7 @@ fun AuthoringScreen(
     onClearSecondaryEfiImage: () -> Unit = {},
     onNavigateFolder: (String) -> Unit,
     onAddFilesClick: () -> Unit,
+    onAddAudioFilesClick: () -> Unit = onAddFilesClick,
     onAddFolderClick: () -> Unit,
     onCreateNewFolder: (String) -> Unit,
     onRemoveEntry: (String) -> Unit,
@@ -99,6 +100,10 @@ fun AuthoringScreen(
     onCreateImageClick: () -> Unit,
     onUpdateAudioCdMetadata: ((AudioCdDiscMetadata) -> AudioCdDiscMetadata) -> Unit = {},
     onUpdateAudioTrackMetadata: (String, AudioTrackMetadata) -> Unit = { _, _ -> },
+    onToggleEnhancedCdExtra: (Boolean) -> Unit = {},
+    onApplyBatchPregap: (Long) -> Unit = {},
+    onAutoTagAudioTracks: () -> Unit = {},
+    onToggleBatchCopyPermit: () -> Unit = {},
     onNavigateFloppyCreator: () -> Unit = { onNavigate(AppDestination.FLOPPY_CREATOR) },
     onAttachWorkspaceFileAsBoot: (DiscFile) -> Unit = {},
     onSetManualCompressionRatio: (Int?) -> Unit = {}
@@ -148,12 +153,18 @@ fun AuthoringScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        val modeSubtitle = if (state.fsConfig.outputFormat == OutputImageFormat.BIN_CUE &&
-                            state.capacityConfig.sectorMode == SectorMode.AUDIO_2352
-                        ) {
-                            "Audio CD (CD-DA 16-bit PCM) • BIN + CUE"
-                        } else {
-                            "${state.fsConfig.summaryLabel()} • ${state.fsConfig.outputFormat.extension.uppercase()}"
+                        val modeSubtitle = when {
+                            state.isMixedAudioDataProject ->
+                                "Audio / Data CD (Mixed-Mode Track 01 + Audio) • BIN + CUE"
+                            state.fsConfig.outputFormat == OutputImageFormat.BIN_CUE &&
+                                state.capacityConfig.sectorMode == SectorMode.AUDIO_2352 &&
+                                state.audioCdMetadata.isEnhancedCdExtra ->
+                                "Enhanced Audio CD (CD-Extra Session 2) • BIN + CUE"
+                            state.fsConfig.outputFormat == OutputImageFormat.BIN_CUE &&
+                                state.capacityConfig.sectorMode == SectorMode.AUDIO_2352 ->
+                                "Audio CD (CD-DA 16-bit PCM) • BIN + CUE"
+                            else ->
+                                "${state.fsConfig.summaryLabel()} • ${state.fsConfig.outputFormat.extension.uppercase()}"
                         }
                         Text(
                             text = modeSubtitle,
@@ -202,12 +213,18 @@ fun AuthoringScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        val modeSubtitle = if (state.fsConfig.outputFormat == OutputImageFormat.BIN_CUE &&
-                            state.capacityConfig.sectorMode == SectorMode.AUDIO_2352
-                        ) {
-                            "Audio CD (CD-DA 16-bit PCM) • BIN + CUE"
-                        } else {
-                            "${state.fsConfig.summaryLabel()} • ${state.fsConfig.outputFormat.extension.uppercase()}"
+                        val modeSubtitle = when {
+                            state.isMixedAudioDataProject ->
+                                "Audio / Data CD (Mixed-Mode Track 01 + Audio) • BIN + CUE"
+                            state.fsConfig.outputFormat == OutputImageFormat.BIN_CUE &&
+                                state.capacityConfig.sectorMode == SectorMode.AUDIO_2352 &&
+                                state.audioCdMetadata.isEnhancedCdExtra ->
+                                "Enhanced Audio CD (CD-Extra Session 2) • BIN + CUE"
+                            state.fsConfig.outputFormat == OutputImageFormat.BIN_CUE &&
+                                state.capacityConfig.sectorMode == SectorMode.AUDIO_2352 ->
+                                "Audio CD (CD-DA 16-bit PCM) • BIN + CUE"
+                            else ->
+                                "${state.fsConfig.summaryLabel()} • ${state.fsConfig.outputFormat.extension.uppercase()}"
                         }
                         Text(
                             text = modeSubtitle,
@@ -263,6 +280,7 @@ fun AuthoringScreen(
                 isWideScreen = isWideScreen,
                 onNavigateFolder = onNavigateFolder,
                 onAddFilesClick = onAddFilesClick,
+                onAddAudioFilesClick = onAddAudioFilesClick,
                 onAddFolderClick = onAddFolderClick,
                 onOpenNewFolderDialog = { showNewFolderDialog = true },
                 onRequestClearWorkspace = { showClearConfirmDialog = true },
@@ -270,6 +288,10 @@ fun AuthoringScreen(
                 onOpenBootTab = { selectedTab = 2 },
                 onOpenAudioDiscMetadata = { showAudioDiscMetaDialog = true },
                 onEditTrackMeta = { trackMetaTarget = it },
+                onToggleEnhancedCdExtra = onToggleEnhancedCdExtra,
+                onApplyBatchPregap = onApplyBatchPregap,
+                onAutoTagAudioTracks = onAutoTagAudioTracks,
+                onToggleBatchCopyPermit = onToggleBatchCopyPermit,
                 onSortChange = onSortChange,
                 onSearchChange = onSearchChange,
                 onDropUris = onDropUris,
@@ -458,8 +480,20 @@ fun AuthoringScreen(
     }
 
     if (showAudioDiscMetaDialog) {
+        val trackSectorsForDiscId = remember(state.rootFolder, state.isMixedAudioDataProject) {
+            val tracks = if (state.isMixedAudioDataProject) {
+                AudioCdEngine.collectMixedDataAndAudio(state.rootFolder).second
+            } else {
+                AudioCdEngine.collectOrderedAudioTracks(state.rootFolder)
+            }
+            tracks.map { AudioCdEngine.estimateAudioCdTrackSectors(it) }
+        }
+        val suggestedDiscId = remember(trackSectorsForDiscId) {
+            AudioCdEngine.computeCddbDiscId(trackSectorsForDiscId)
+        }
         AudioCdDiscMetadataDialog(
             initial = state.audioCdMetadata,
+            suggestedDiscId = suggestedDiscId,
             onDismiss = { showAudioDiscMetaDialog = false },
             onSave = { updated ->
                 onUpdateAudioCdMetadata { updated }
@@ -488,6 +522,7 @@ private fun DiscContentTab(
     isWideScreen: Boolean,
     onNavigateFolder: (String) -> Unit,
     onAddFilesClick: () -> Unit,
+    onAddAudioFilesClick: () -> Unit,
     onAddFolderClick: () -> Unit,
     onOpenNewFolderDialog: () -> Unit,
     onRequestClearWorkspace: () -> Unit,
@@ -495,6 +530,10 @@ private fun DiscContentTab(
     onOpenBootTab: () -> Unit,
     onOpenAudioDiscMetadata: () -> Unit,
     onEditTrackMeta: (DiscFile) -> Unit,
+    onToggleEnhancedCdExtra: (Boolean) -> Unit,
+    onApplyBatchPregap: (Long) -> Unit,
+    onAutoTagAudioTracks: () -> Unit = {},
+    onToggleBatchCopyPermit: () -> Unit = {},
     onSortChange: (DiscSortField) -> Unit,
     onSearchChange: (String) -> Unit,
     onDropUris: (List<Uri>) -> Unit,
@@ -543,10 +582,16 @@ private fun DiscContentTab(
 
     val allFolders = remember(state.rootFolder) { DiscTreeManager.getAllFolders(state.rootFolder) }
     val isAudioCd = state.capacityConfig.sectorMode == SectorMode.AUDIO_2352
+    val isMixedCd = state.isMixedAudioDataProject
+    val isAudioCapable = isAudioCd || isMixedCd
+    val showFolderSidebar = !isAudioCd || state.audioCdMetadata.isEnhancedCdExtra || isMixedCd
+    val isInMixedAudioTracks = isMixedCd && state.currentFolder.name.equals("AUDIO_TRACKS", ignoreCase = true)
+    val isInPureAudioTracks = isAudioCd && !state.currentFolder.name.equals("EXTRAS_DATA", ignoreCase = true) && state.currentFolderId == "root"
+    val isTrackRowAudio = isInPureAudioTracks || isInMixedAudioTracks
 
     Row(modifier = Modifier.fillMaxSize()) {
-        // Folder Tree sidebar on Tablet / Wide Screens (hidden for folder-less Audio CDs)
-        if (isWideScreen && !isAudioCd) {
+        // Folder Tree sidebar on Tablet / Wide Screens (hidden for standard folder-less Audio CDs unless CD-Extra / Mixed-Mode)
+        if (isWideScreen && showFolderSidebar) {
             Surface(
                 modifier = Modifier
                     .width(240.dp)
@@ -714,66 +759,345 @@ private fun DiscContentTab(
                 }
             }
 
-            // Toolbar: Add Files/Tracks, Folder tools (data discs only), Metadata & Subcodes, Edit .CUE
+            if (isAudioCapable) {
+                item(key = "audio_enhanced_controls_card") {
+                    val a = strings.author
+                    val audioTracksList = remember(state.rootFolder, isMixedCd) {
+                        if (isMixedCd) AudioCdEngine.collectMixedDataAndAudio(state.rootFolder).second
+                        else AudioCdEngine.collectOrderedAudioTracks(state.rootFolder)
+                    }
+                    val totalAudioSectors = remember(audioTracksList) {
+                        audioTracksList.sumOf { AudioCdEngine.estimateAudioCdTrackSectors(it) }
+                    }
+                    val allTracksDcp = remember(audioTracksList, state.trackMetadataMap) {
+                        audioTracksList.isNotEmpty() && audioTracksList.all { file ->
+                            CueSubcodeFlag.DCP in (state.trackMetadataMap[file.id]?.flags ?: emptySet())
+                        }
+                    }
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                        modifier = Modifier.testTag("audio_enhanced_controls_card")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (isAudioCd) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = a.enhancedCdExtraTitle,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = a.enhancedCdExtraDesc,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Switch(
+                                        checked = state.audioCdMetadata.isEnhancedCdExtra,
+                                        onCheckedChange = onToggleEnhancedCdExtra,
+                                        modifier = Modifier.testTag("enhanced_cd_extra_switch")
+                                    )
+                                }
+                                if (state.audioCdMetadata.isEnhancedCdExtra) {
+                                    val extrasFolder = state.rootFolder.children
+                                        .filterIsInstance<DiscFolder>()
+                                        .firstOrNull { it.name.equals("EXTRAS_DATA", ignoreCase = true) || it.name.equals("DATA", ignoreCase = true) }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        FilterChip(
+                                            selected = state.currentFolderId == "root",
+                                            onClick = { onNavigateFolder("root") },
+                                            label = { Text("${a.audioTracksRootChip} (${audioTracksList.size})") },
+                                            modifier = Modifier.testTag("enhanced_nav_audio_chip")
+                                        )
+                                        if (extrasFolder != null) {
+                                            FilterChip(
+                                                selected = state.currentFolderId == extrasFolder.id,
+                                                onClick = { onNavigateFolder(extrasFolder.id) },
+                                                label = { Text("${a.sessionExtrasChip} (${extrasFolder.children.size})") },
+                                                modifier = Modifier.testTag("enhanced_nav_extras_chip")
+                                            )
+                                        }
+                                    }
+                                }
+                            } else if (isMixedCd) {
+                                val dataFolder = state.rootFolder.children
+                                    .filterIsInstance<DiscFolder>()
+                                    .firstOrNull { it.name.equals("DATA", ignoreCase = true) }
+                                val audioFolder = state.rootFolder.children
+                                    .filterIsInstance<DiscFolder>()
+                                    .firstOrNull { it.name.equals("AUDIO_TRACKS", ignoreCase = true) }
+                                Text(
+                                    text = a.mixedModeGuideSummary,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (dataFolder != null) {
+                                        FilterChip(
+                                            selected = state.currentFolderId == dataFolder.id,
+                                            onClick = { onNavigateFolder(dataFolder.id) },
+                                            label = { Text("Track 01: DATA/ (${dataFolder.children.size})") },
+                                            modifier = Modifier.testTag("mixed_nav_data_chip")
+                                        )
+                                    }
+                                    if (audioFolder != null) {
+                                        FilterChip(
+                                            selected = state.currentFolderId == audioFolder.id,
+                                            onClick = { onNavigateFolder(audioFolder.id) },
+                                            label = { Text("Tracks 02+: AUDIO_TRACKS/ (${audioFolder.children.size})") },
+                                            modifier = Modifier.testTag("mixed_nav_audio_chip")
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (audioTracksList.isNotEmpty()) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                                    shape = MaterialTheme.shapes.small
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "${audioTracksList.size} Audio Track(s)",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                        Text(
+                                            text = "Est. Runtime: ${AudioCdEngine.formatCdMsf(totalAudioSectors)}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${a.pregapPresetLabel}:",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                OutlinedButton(
+                                    onClick = { onApplyBatchPregap(0L) },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("pregap_gapless_button")
+                                ) {
+                                    Text(a.pregapGaplessChip)
+                                }
+                                OutlinedButton(
+                                    onClick = { onApplyBatchPregap(150L) },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("pregap_standard_button")
+                                ) {
+                                    Text(a.pregapStandardChip)
+                                }
+                                if (audioTracksList.isNotEmpty()) {
+                                    FilledTonalButton(
+                                        onClick = onAutoTagAudioTracks,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("auto_tag_audio_tracks_button")
+                                    ) {
+                                        Icon(Icons.Filled.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(a.autoTagTitles)
+                                    }
+                                    FilterChip(
+                                        selected = allTracksDcp,
+                                        onClick = onToggleBatchCopyPermit,
+                                        label = { Text(a.copyPermitFlagChip) },
+                                        modifier = Modifier.testTag("batch_dcp_flag_chip")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Toolbar: Add Files/Tracks, Folder tools, Add Audio Files, Metadata & Subcodes, Edit .CUE
             item(key = "content_toolbar") {
+                val a = strings.author
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Button(
-                        onClick = onAddFilesClick,
-                        modifier = Modifier.testTag("add_files_button")
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.NoteAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (isAudioCd) strings.addAudioTracks else strings.addFiles)
-                    }
-                    if (!isAudioCd) {
+                    if (isMixedCd) {
+                        Button(
+                            onClick = onAddFilesClick,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("add_files_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.NoteAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(strings.addFiles)
+                        }
                         FilledTonalButton(
                             onClick = onAddFolderClick,
-                            modifier = Modifier.testTag("add_folder_button")
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("add_folder_button")
                         ) {
                             Icon(Icons.Filled.DriveFolderUpload, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(strings.addFolder)
                         }
-                    }
-                    if (isAudioCd) {
-                        FilledTonalButton(
-                            onClick = onOpenAudioDiscMetadata,
-                            modifier = Modifier.testTag("audio_disc_metadata_button")
-                        ) {
-                            Icon(Icons.Filled.Album, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(strings.albumAndSubcodes)
-                        }
-                    }
-                    if (state.fsConfig.outputFormat == OutputImageFormat.BIN_CUE) {
-                        FilledTonalButton(
-                            onClick = onOpenCueEditor,
-                            modifier = Modifier.testTag("open_cue_editor_button")
-                        ) {
-                            Icon(Icons.Filled.EditNote, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(strings.editCue)
-                        }
-                    }
-                    if (!isAudioCd) {
                         OutlinedButton(
                             onClick = onOpenNewFolderDialog,
-                            modifier = Modifier.testTag("new_folder_button")
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("new_folder_button")
                         ) {
                             Icon(Icons.Filled.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(strings.newFolder)
                         }
+                        Button(
+                            onClick = onAddAudioFilesClick,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("add_audio_files_button")
+                        ) {
+                            Icon(Icons.Filled.LibraryMusic, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(a.addAudioFiles)
+                        }
+                        FilledTonalButton(
+                            onClick = onOpenAudioDiscMetadata,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("audio_disc_metadata_button")
+                        ) {
+                            Icon(Icons.Filled.Album, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(strings.albumAndSubcodes)
+                        }
+                        FilledTonalButton(
+                            onClick = onOpenCueEditor,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("open_cue_editor_button")
+                        ) {
+                            Icon(Icons.Filled.EditNote, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(strings.editCue)
+                        }
+                    } else {
+                        Button(
+                            onClick = if (isAudioCd) onAddAudioFilesClick else onAddFilesClick,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("add_files_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.NoteAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (isAudioCd) strings.addAudioTracks else strings.addFiles)
+                        }
+                        if (!isAudioCd || state.audioCdMetadata.isEnhancedCdExtra) {
+                            if (isAudioCd) {
+                                FilledTonalButton(
+                                    onClick = onAddFilesClick,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("add_extra_data_files_button")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.NoteAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(strings.addFiles)
+                                }
+                            }
+                            FilledTonalButton(
+                                onClick = onAddFolderClick,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("add_folder_button")
+                            ) {
+                                Icon(Icons.Filled.DriveFolderUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(strings.addFolder)
+                            }
+                        }
+                        if (isAudioCd) {
+                            FilledTonalButton(
+                                onClick = onOpenAudioDiscMetadata,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("audio_disc_metadata_button")
+                            ) {
+                                Icon(Icons.Filled.Album, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(strings.albumAndSubcodes)
+                            }
+                        }
+                        if (state.fsConfig.outputFormat == OutputImageFormat.BIN_CUE) {
+                            FilledTonalButton(
+                                onClick = onOpenCueEditor,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("open_cue_editor_button")
+                            ) {
+                                Icon(Icons.Filled.EditNote, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(strings.editCue)
+                            }
+                        }
+                        if (!isAudioCd || state.audioCdMetadata.isEnhancedCdExtra) {
+                            OutlinedButton(
+                                onClick = onOpenNewFolderDialog,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("new_folder_button")
+                            ) {
+                                Icon(Icons.Filled.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(strings.newFolder)
+                            }
+                        }
                     }
                     if (state.rootFolder.children.isNotEmpty()) {
                         OutlinedButton(
                             onClick = onRequestClearWorkspace,
-                            modifier = Modifier.testTag("clear_workspace_button")
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("clear_workspace_button")
                         ) {
                             Icon(Icons.Filled.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
@@ -957,20 +1281,25 @@ private fun DiscContentTab(
             } else {
                 items(entriesToShow.size, key = { idx -> entriesToShow[idx].id }) { idx ->
                     val entry = entriesToShow[idx]
-                    val trackMeta = if (isAudioCd && entry is DiscFile) state.trackMetadataMap[entry.id] else null
+                    val isAudioEntry = isTrackRowAudio && entry is DiscFile
+                    val trackMeta = if (isAudioEntry) state.trackMetadataMap[entry.id] else null
+                    val seqTrackNumber = if (isAudioEntry) {
+                        val fileOrdinal = entriesToShow.take(idx + 1).count { it is DiscFile }
+                        if (isMixedCd) fileOrdinal + 1 else fileOrdinal
+                    } else null
                     DiscEntryRow(
                         entry = entry,
-                        trackNumber = if (isAudioCd && entry is DiscFile) idx + 1 else null,
+                        trackNumber = seqTrackNumber,
                         trackMeta = trackMeta,
-                        isAudioCd = isAudioCd,
-                        canReorder = isAudioCd && state.searchQuery.isBlank(),
-                        canMoveUp = idx > 0,
+                        isAudioCd = isAudioCd && !state.audioCdMetadata.isEnhancedCdExtra,
+                        canReorder = isAudioEntry && state.searchQuery.isBlank(),
+                        canMoveUp = entriesToShow.take(idx).any { it is DiscFile } || (!isAudioEntry && idx > 0),
                         canMoveDown = idx < entriesToShow.lastIndex,
                         onMoveUp = { onMoveOrder(entry, -1) },
                         onMoveDown = { onMoveOrder(entry, 1) },
                         onOpenFolder = { if (entry is DiscFolder) onNavigateFolder(entry.id) },
-                        onEditTrackMeta = if (isAudioCd && entry is DiscFile) {
-                            { onEditTrackMeta(entry) }
+                        onEditTrackMeta = if (isAudioEntry) {
+                            { onEditTrackMeta(entry as DiscFile) }
                         } else null,
                         onExportWav = if (entry is DiscFile && DiscFormatRules.isAudioTrackExtension(entry.extension)) {
                             { onExportWav(entry) }
@@ -1043,6 +1372,9 @@ private fun DiscEntryRow(
                     is DiscFolder -> "${entry.children.size} ${a.itemsUnit} • ${CapacityCalculator.formatBytes(DiscTreeManager.computeFolderSize(entry))}"
                     is DiscFile -> {
                         val extLabel = entry.extension.ifBlank { "FILE" }
+                        val estMsf = if (trackNumber != null) {
+                            " • ~${AudioCdEngine.formatCdMsf(AudioCdEngine.estimateAudioCdTrackSectors(entry)).substringBeforeLast(':')}"
+                        } else ""
                         val audioTag = when {
                             trackNumber != null && DiscFormatRules.isWavExtension(entry.extension) -> " • 16-bit WAV ready"
                             trackNumber != null && DiscFormatRules.isAudioTrackExtension(entry.extension) -> " • Auto-converts to 16-bit WAV PCM"
@@ -1057,7 +1389,7 @@ private fun DiscEntryRow(
                             trackMeta?.pregapMsf?.takeIf { it.isNotBlank() }?.let { add("PREGAP $it") }
                         }.joinToString(" • ")
                         val extra = if (metaFlags.isNotBlank()) " • $metaFlags" else ""
-                        "$extLabel • ${CapacityCalculator.formatBytes(entry.source.sizeBytes)}$audioTag$extra"
+                        "$extLabel • ${CapacityCalculator.formatBytes(entry.source.sizeBytes)}$estMsf$audioTag$extra"
                     }
                 }
                 Text(
@@ -1149,7 +1481,7 @@ private fun FilesystemMetadataTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        if (state.capacityConfig.sectorMode == SectorMode.AUDIO_2352) {
+        if (state.capacityConfig.sectorMode == SectorMode.AUDIO_2352 || state.isMixedAudioDataProject) {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
             ) {
@@ -1777,17 +2109,23 @@ private fun BootAndOutputTab(
 @Composable
 private fun AudioCdDiscMetadataDialog(
     initial: AudioCdDiscMetadata,
+    suggestedDiscId: String = "",
     onDismiss: () -> Unit,
     onSave: (AudioCdDiscMetadata) -> Unit
 ) {
     var albumTitle by remember(initial) { mutableStateOf(initial.albumTitle) }
     var albumPerformer by remember(initial) { mutableStateOf(initial.albumPerformer) }
     var songwriter by remember(initial) { mutableStateOf(initial.songwriter) }
+    var composer by remember(initial) { mutableStateOf(initial.composer) }
+    var arranger by remember(initial) { mutableStateOf(initial.arranger) }
+    var message by remember(initial) { mutableStateOf(initial.message) }
     var genre by remember(initial) { mutableStateOf(initial.genre) }
     var date by remember(initial) { mutableStateOf(initial.date) }
     var catalogMcn by remember(initial) { mutableStateOf(initial.catalogMcn) }
     var discId by remember(initial) { mutableStateOf(initial.discId) }
     var comment by remember(initial) { mutableStateOf(initial.comment) }
+
+    val a = LocalAppStrings.current.author
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1818,6 +2156,20 @@ private fun AudioCdDiscMetadataDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                OutlinedTextField(
+                    value = composer,
+                    onValueChange = { composer = it },
+                    label = { Text(a.composerLabel) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = arranger,
+                    onValueChange = { arranger = it },
+                    label = { Text(a.arrangerLabel) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = genre,
@@ -1841,13 +2193,29 @@ private fun AudioCdDiscMetadataDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
-                    value = discId,
-                    onValueChange = { discId = it.uppercase().take(8) },
-                    label = { Text("CDDB Disc ID (REM DISCID)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = discId,
+                        onValueChange = { discId = it.uppercase().take(8) },
+                        label = { Text("CDDB Disc ID (REM DISCID)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (suggestedDiscId.isNotBlank()) {
+                        FilledTonalButton(
+                            onClick = { discId = suggestedDiscId },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("auto_generate_disc_id_button")
+                        ) {
+                            Text(a.autoGenerateDiscId)
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = comment,
                     onValueChange = { comment = it },
@@ -1855,10 +2223,16 @@ private fun AudioCdDiscMetadataDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                OutlinedTextField(
+                    value = message,
+                    onValueChange = { message = it },
+                    label = { Text(a.messageLabel) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         },
         confirmButton = {
-            val a = LocalAppStrings.current.author
             Button(
                 onClick = {
                     onSave(
@@ -1866,11 +2240,15 @@ private fun AudioCdDiscMetadataDialog(
                             albumTitle = albumTitle,
                             albumPerformer = albumPerformer,
                             songwriter = songwriter,
+                            composer = composer,
+                            arranger = arranger,
+                            message = message,
                             genre = genre,
                             date = date,
                             catalogMcn = catalogMcn,
                             discId = discId,
-                            comment = comment
+                            comment = comment,
+                            isEnhancedCdExtra = initial.isEnhancedCdExtra
                         )
                     )
                 },
@@ -1878,7 +2256,7 @@ private fun AudioCdDiscMetadataDialog(
             ) { Text(a.saveVerb) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(LocalAppStrings.current.author.cancelVerb) }
+            TextButton(onClick = onDismiss) { Text(a.cancelVerb) }
         }
     )
 }

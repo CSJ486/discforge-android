@@ -10,6 +10,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.yield
 import java.io.BufferedOutputStream
 import java.io.OutputStream
 import kotlin.coroutines.cancellation.CancellationException
@@ -27,7 +28,8 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
         binFilenameForCue: String = "disc_image.bin",
         customCueSheetText: String? = null,
         audioCdMetadata: AudioCdDiscMetadata = AudioCdDiscMetadata(),
-        trackMetadataMap: Map<String, AudioTrackMetadata> = emptyMap()
+        trackMetadataMap: Map<String, AudioTrackMetadata> = emptyMap(),
+        authoringMode: DiscAuthoringMode = DiscAuthoringMode.STANDARD_DATA
     ): Flow<ImageCreationProgress> = flow {
         val isBinCue = fsConfig.outputFormat == OutputImageFormat.BIN_CUE
         val bufferedOut = BufferedOutputStream(outputStream, 262_144)
@@ -36,8 +38,13 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
             if (tracks.isEmpty()) {
                 throw IllegalStateException("Audio CD requires at least one audio track (.wav, .mp3, .aiff, .m4a, .wma, .flac, .ogg).")
             }
+            val extraDataRoot = if (authoringMode == DiscAuthoringMode.AUDIO_CD_ENHANCED && audioCdMetadata.isEnhancedCdExtra) {
+                AudioCdEngine.collectEnhancedExtraDataRoot(root)
+            } else null
+
             val estimatedSectorsPerTrack = tracks.map { AudioCdEngine.estimateAudioCdTrackSectors(it) }
-            val estTotalSectors = estimatedSectorsPerTrack.sum().coerceAtLeast(150L)
+            val estAudioSectors = estimatedSectorsPerTrack.sum().coerceAtLeast(150L)
+            val estTotalSectors = (estAudioSectors + if (extraDataRoot != null) 450L else 0L).coerceAtLeast(150L)
             val estTotalBytes = estTotalSectors * AudioCdEngine.CD_SECTOR_SIZE
 
             var totalSectorsWritten = 0L
@@ -58,6 +65,7 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
             try {
                 for ((idx, track) in tracks.withIndex()) {
                     currentCoroutineContext().ensureActive()
+                    yield()
                     val trackNum = idx + 1
                     val opLabel = "Converting Track %02d/%02d (%s) to 16-bit WAV PCM...".format(
                         trackNum,
@@ -74,15 +82,12 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
                             totalSectors = maxOf(estTotalSectors, totalSectorsWritten + 1L)
                         )
                     )
-                    var lastReport = 0L
                     val sectorsForTrack = AudioCdEngine.writeTrackAsCdDaSectors(
                         streamResolver = streamResolver,
                         source = track.source,
                         filename = track.name,
                         output = bufferedOut
-                    ) { bytesInTrack ->
-                        lastReport = bytesInTrack
-                    }
+                    )
                     actualTrackSectors.add(sectorsForTrack)
                     totalSectorsWritten += sectorsForTrack
                     totalBytesWritten = totalSectorsWritten * AudioCdEngine.CD_SECTOR_SIZE
@@ -98,10 +103,31 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
                     )
                 }
 
+                var extraDataSectorsWritten = 0L
+                val extraDataStartSector = totalSectorsWritten
+                if (extraDataRoot != null) {
+                    val zeroFrame = ByteArray(2352)
+                    repeat(150) {
+                        bufferedOut.write(zeroFrame, 0, 2352)
+                    }
+                    totalSectorsWritten += 150L
+                    extraDataSectorsWritten = writeRawIsoSessionToStream(
+                        root = extraDataRoot,
+                        fsConfig = fsConfig.copy(preset = FileSystemPreset.ISO_9660_JOLIET, includeJoliet = true, includeUdf = false),
+                        sectorMode = SectorMode.MODE_1_2048,
+                        metadata = metadata,
+                        bootConfig = BootConfig(),
+                        bufferedOut = bufferedOut,
+                        startingSectorOffset = totalSectorsWritten
+                    )
+                    totalSectorsWritten += extraDataSectorsWritten
+                    totalBytesWritten = totalSectorsWritten * AudioCdEngine.CD_SECTOR_SIZE
+                }
+
                 bufferedOut.flush()
 
                 if (cueOutputStream != null) {
-                    val finalCue = if (!customCueSheetText.isNullOrBlank()) {
+                    val baseCue = if (!customCueSheetText.isNullOrBlank()) {
                         AudioCdEngine.patchCueBinFilename(customCueSheetText, binFilenameForCue)
                     } else {
                         AudioCdEngine.buildAudioCdCueSheet(
@@ -114,6 +140,19 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
                             trackMetaList = tracks.map { trackMetadataMap[it.id] ?: AudioTrackMetadata() }
                         )
                     }
+                    val finalCue = if (extraDataRoot != null && extraDataSectorsWritten > 0L && customCueSheetText.isNullOrBlank()) {
+                        val extraTrackNum = tracks.size + 1
+                        buildString {
+                            append(baseCue.trimEnd())
+                            appendLine()
+                            appendLine("  REM SESSION 02 (CD-Extra Data)")
+                            appendLine("  TRACK %02d MODE1/2352".format(extraTrackNum))
+                            appendLine("    TITLE \"CD-Extra Data\"")
+                            appendLine("    INDEX 00 ${AudioCdEngine.formatCdMsf(extraDataStartSector)}")
+                            appendLine("    INDEX 01 ${AudioCdEngine.formatCdMsf(extraDataStartSector + 150L)}")
+                        }
+                    } else baseCue
+
                     cueOutputStream.write(finalCue.toByteArray(java.nio.charset.StandardCharsets.UTF_8))
                     cueOutputStream.flush()
                 }
@@ -146,6 +185,13 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
             return@flow
         }
 
+        val mixedPartition = if (isBinCue && authoringMode == DiscAuthoringMode.MIXED_AUDIO_DATA) {
+            AudioCdEngine.collectMixedDataAndAudio(root)
+        } else null
+        val effectiveRoot = mixedPartition?.first ?: root
+        val mixedAudioTracks = mixedPartition?.second.orEmpty()
+        val hasMixedAudio = mixedAudioTracks.isNotEmpty()
+
         val physicalSectorSize = if (isBinCue) 2352 else SECTOR_SIZE
 
         // 1. Build deterministic directory & file tree
@@ -155,7 +201,7 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
         var nextUniqueId = 16L
 
         val rootPlanned = PlannedDir(
-            folder = root,
+            folder = effectiveRoot,
             parent = null,
             dirNumber = nextDirNum++,
             isoName = "",
@@ -418,43 +464,59 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
         } else {
             rawMinSectors
         }
-        val finalTotalSectors = if (capacityConfig.fullCapacityPadding) {
+        val dataTrackSectorsTarget = if (hasMixedAudio) {
+            maxOf(minImageSectors, 300L)
+        } else if (capacityConfig.fullCapacityPadding) {
             maxOf(minImageSectors, capacityConfig.totalSectors)
         } else {
             minImageSectors
         }
-        val totalOutputBytes = finalTotalSectors * physicalSectorSize
+        val finalTotalSectors = dataTrackSectorsTarget
+        val estMixedAudioSectors = if (hasMixedAudio) {
+            150L + mixedAudioTracks.sumOf { AudioCdEngine.estimateAudioCdTrackSectors(it) }
+        } else 0L
+        val totalOutputBytes = (finalTotalSectors + estMixedAudioSectors) * physicalSectorSize
 
         // 3. Stream sectors sequentially from LBA 0 to finalTotalSectors - 1
         var currentSector = 0L
         var bytesWritten = 0L
+        val reusableRaw2352 = ByteArray(2352)
+        var lastEmitMs = 0L
 
         suspend fun emitSector(data2048: ByteArray, filenameLabel: String, operation: String) {
-            currentCoroutineContext().ensureActive()
+            if ((currentSector and 0x1FFL) == 0L) {
+                currentCoroutineContext().ensureActive()
+                yield()
+            }
             if (isBinCue) {
-                val raw = wrapAsRaw2352Sector(
+                wrapAsRaw2352SectorInto(
                     data2048 = data2048,
                     lba = currentSector,
-                    mode = capacityConfig.sectorMode
+                    mode = capacityConfig.sectorMode,
+                    raw = reusableRaw2352
                 )
-                bufferedOut.write(raw)
+                bufferedOut.write(reusableRaw2352, 0, 2352)
                 bytesWritten += 2352L
             } else {
                 bufferedOut.write(data2048, 0, SECTOR_SIZE)
                 bytesWritten += SECTOR_SIZE.toLong()
             }
             currentSector++
-            if (currentSector % 128L == 0L || currentSector == finalTotalSectors) {
-                emit(
-                    ImageCreationProgress(
-                        currentOperation = operation,
-                        bytesWritten = bytesWritten,
-                        totalBytes = totalOutputBytes,
-                        currentFilename = filenameLabel,
-                        sectorsWritten = currentSector,
-                        totalSectors = finalTotalSectors
+            if ((currentSector and 0x7FL) == 0L || currentSector == finalTotalSectors) {
+                val nowMs = System.currentTimeMillis()
+                if (currentSector == finalTotalSectors || nowMs - lastEmitMs >= 120L) {
+                    lastEmitMs = nowMs
+                    emit(
+                        ImageCreationProgress(
+                            currentOperation = operation,
+                            bytesWritten = bytesWritten,
+                            totalBytes = maxOf(totalOutputBytes, bytesWritten),
+                            currentFilename = filenameLabel,
+                            sectorsWritten = currentSector,
+                            totalSectors = finalTotalSectors + estMixedAudioSectors
+                        )
                     )
-                )
+                }
             }
         }
 
@@ -770,7 +832,7 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
                 }
             }
 
-            // Optional full-capacity padding & trailing AVDP
+            // Optional full-capacity padding & trailing AVDP for Track 01
             if (trailingAvdpNeeded) {
                 val trailingAvdpLba = finalTotalSectors - 1L
                 padToLba(trailingAvdpLba, "Padding disc image capacity...")
@@ -780,19 +842,69 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
                     "Writing Closing UDF Anchor Descriptor..."
                 )
             } else {
-                padToLba(finalTotalSectors, "Padding disc image capacity...")
+                padToLba(finalTotalSectors, "Padding Track 01 data boundary...")
+            }
+
+            // Append Mixed-Mode Audio Tracks 02..N if authoring AUDIO_DATA_CD
+            val mixedAudioSectors = mutableListOf<Long>()
+            val mixedDataPregapSectors = if (hasMixedAudio) 150L else 0L
+            if (hasMixedAudio) {
+                val silentAudioSector = ByteArray(2352)
+                repeat(mixedDataPregapSectors.toInt()) {
+                    bufferedOut.write(silentAudioSector, 0, 2352)
+                }
+                currentSector += mixedDataPregapSectors
+                bytesWritten += mixedDataPregapSectors * 2352L
+
+                for ((idx, track) in mixedAudioTracks.withIndex()) {
+                    currentCoroutineContext().ensureActive()
+                    yield()
+                    val trackNum = idx + 2
+                    emit(
+                        ImageCreationProgress(
+                            currentOperation = "Encoding Mixed Audio Track %02d (%s)...".format(trackNum, track.name),
+                            bytesWritten = bytesWritten,
+                            totalBytes = maxOf(totalOutputBytes, bytesWritten + 2352L),
+                            currentFilename = track.name,
+                            sectorsWritten = currentSector,
+                            totalSectors = maxOf(finalTotalSectors + estMixedAudioSectors, currentSector + 1L)
+                        )
+                    )
+                    val secCount = AudioCdEngine.writeTrackAsCdDaSectors(
+                        streamResolver = streamResolver,
+                        source = track.source,
+                        filename = track.name,
+                        output = bufferedOut
+                    )
+                    mixedAudioSectors.add(secCount)
+                    currentSector += secCount
+                    bytesWritten += secCount * 2352L
+                }
             }
 
             // Write optional CUE sheet
             if (isBinCue && cueOutputStream != null) {
+                val trackMode = when (capacityConfig.sectorMode) {
+                    SectorMode.MODE_2_FORM_1_2048, SectorMode.MODE_2_FORM_2_2324 -> "MODE2/2352"
+                    SectorMode.AUDIO_2352 -> "AUDIO"
+                    SectorMode.MODE_1_2048 -> "MODE1/2352"
+                }
                 val cueContent = if (!customCueSheetText.isNullOrBlank()) {
                     AudioCdEngine.patchCueBinFilename(customCueSheetText, binFilenameForCue)
+                } else if (hasMixedAudio) {
+                    AudioCdEngine.buildMixedAudioDataCueSheet(
+                        binFilename = binFilenameForCue,
+                        volumeLabel = metadata.volumeLabel,
+                        dataTrackMode = trackMode,
+                        dataTrackSectors = finalTotalSectors,
+                        dataPregapGapSectors = mixedDataPregapSectors,
+                        audioTrackTitles = mixedAudioTracks.map { it.name },
+                        audioTrackSectorCounts = mixedAudioSectors,
+                        discMeta = audioCdMetadata,
+                        audioTrackMetaList = mixedAudioTracks.map { trackMetadataMap[it.id] ?: AudioTrackMetadata() },
+                        copyProtectionEnabled = fsConfig.copyProtectionEnabled
+                    )
                 } else {
-                    val trackMode = when (capacityConfig.sectorMode) {
-                        SectorMode.MODE_2_FORM_1_2048, SectorMode.MODE_2_FORM_2_2324 -> "MODE2/2352"
-                        SectorMode.AUDIO_2352 -> "AUDIO"
-                        SectorMode.MODE_1_2048 -> "MODE1/2352"
-                    }
                     buildString {
                         if (fsConfig.copyProtectionEnabled) {
                             appendLine("REM COPY_PROTECTION ON")
@@ -813,10 +925,10 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
                 ImageCreationProgress(
                     currentOperation = "Image generation completed successfully",
                     bytesWritten = bytesWritten,
-                    totalBytes = totalOutputBytes,
+                    totalBytes = bytesWritten.coerceAtLeast(1L),
                     currentFilename = metadata.volumeLabel,
                     sectorsWritten = currentSector,
-                    totalSectors = finalTotalSectors,
+                    totalSectors = currentSector.coerceAtLeast(1L),
                     isCompleted = true
                 )
             )
@@ -953,8 +1065,8 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
         return if (rem == 0) bytes else bytes.copyOf(bytes.size + (SECTOR_SIZE - rem))
     }
 
-    private fun wrapAsRaw2352Sector(data2048: ByteArray, lba: Long, mode: SectorMode): ByteArray {
-        val raw = ByteArray(2352)
+    private fun wrapAsRaw2352SectorInto(data2048: ByteArray, lba: Long, mode: SectorMode, raw: ByteArray) {
+        raw.fill(0)
         // 12-byte sync header
         raw[0] = 0x00
         for (i in 1..10) raw[i] = 0xFF.toByte()
@@ -972,7 +1084,7 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
             SectorMode.MODE_1_2048 -> {
                 raw[15] = 0x01
                 System.arraycopy(data2048, 0, raw, 16, SECTOR_SIZE)
-                val edc = computeEdc(raw, 0, 2064)
+                val edc = BinaryPrimitives.computeEdc(raw, 0, 2064)
                 putU32LE(raw, 2064, edc)
             }
             SectorMode.MODE_2_FORM_1_2048, SectorMode.MODE_2_FORM_2_2324 -> {
@@ -981,25 +1093,57 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
                 raw[16] = 0x00; raw[17] = 0x00; raw[18] = 0x08; raw[19] = 0x00
                 raw[20] = 0x00; raw[21] = 0x00; raw[22] = 0x08; raw[23] = 0x00
                 System.arraycopy(data2048, 0, raw, 24, SECTOR_SIZE)
-                val edc = computeEdc(raw, 16, 2056)
+                val edc = BinaryPrimitives.computeEdc(raw, 16, 2056)
                 putU32LE(raw, 2072, edc)
             }
             SectorMode.AUDIO_2352 -> {
                 System.arraycopy(data2048, 0, raw, 0, SECTOR_SIZE)
             }
         }
-        return raw
     }
 
-    private fun computeEdc(buf: ByteArray, offset: Int, length: Int): Long {
-        var edc = 0L
-        for (i in 0 until length) {
-            edc = edc xor (buf[offset + i].toLong() and 0xFFL)
-            repeat(8) {
-                edc = if ((edc and 1L) != 0L) (edc ushr 1) xor 0xD8018001L else (edc ushr 1)
+    private suspend fun writeRawIsoSessionToStream(
+        root: DiscFolder,
+        fsConfig: FileSystemConfig,
+        sectorMode: SectorMode,
+        metadata: DiscMetadata,
+        bootConfig: BootConfig,
+        bufferedOut: BufferedOutputStream,
+        startingSectorOffset: Long
+    ): Long {
+        val tempFile = java.io.ByteArrayOutputStream()
+        writeImage(
+            root = root,
+            fsConfig = fsConfig.copy(outputFormat = OutputImageFormat.ISO),
+            capacityConfig = DiscCapacityConfig(
+                mediaPreset = DiscMediaPreset.CD_R_700,
+                totalSectors = 300L,
+                sectorMode = SectorMode.MODE_1_2048,
+                fullCapacityPadding = false
+            ),
+            metadata = metadata,
+            bootConfig = bootConfig,
+            outputStream = tempFile
+        ).collect { }
+        val isoBytes = tempFile.toByteArray()
+        val isoSectors = (isoBytes.size / SECTOR_SIZE).coerceAtLeast(1)
+        val paddedSectors = maxOf(isoSectors, 300)
+        val secBuf = ByteArray(SECTOR_SIZE)
+        val rawBuf = ByteArray(2352)
+        for (i in 0 until paddedSectors) {
+            if ((i and 0x7F) == 0) {
+                currentCoroutineContext().ensureActive()
+                yield()
             }
+            secBuf.fill(0)
+            val off = i * SECTOR_SIZE
+            if (off + SECTOR_SIZE <= isoBytes.size) {
+                System.arraycopy(isoBytes, off, secBuf, 0, SECTOR_SIZE)
+            }
+            wrapAsRaw2352SectorInto(secBuf, startingSectorOffset + i.toLong(), sectorMode, rawBuf)
+            bufferedOut.write(rawBuf, 0, 2352)
         }
-        return edc and 0xFFFFFFFFL
+        return paddedSectors.toLong()
     }
 
     private fun deduplicateName(base: String, used: MutableSet<String>, isDir: Boolean, maxLen: Int): String {
