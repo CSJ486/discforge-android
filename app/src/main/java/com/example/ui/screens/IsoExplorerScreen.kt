@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -78,6 +79,9 @@ fun IsoExplorerScreen(
     var entrySelectionMode by remember(inspected?.uriString, inspected?.filename) { mutableStateOf(false) }
     var selectedEntryPaths by remember(inspected?.uriString, inspected?.filename) { mutableStateOf<Set<String>>(emptySet()) }
     var showCueSheetDialog by remember(inspected?.uriString, inspected?.filename) { mutableStateOf(false) }
+    var expandedBinFileIndices by remember(inspected?.uriString, inspected?.filename, inspected?.cueSheetSource) {
+        mutableStateOf<Set<Int>>(emptySet())
+    }
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
 
@@ -88,6 +92,7 @@ fun IsoExplorerScreen(
         selectedTrackNumbers = emptySet()
         entrySelectionMode = false
         selectedEntryPaths = emptySet()
+        expandedBinFileIndices = emptySet()
         showCueSheetDialog = false
         onClearImageClick()
     }
@@ -460,6 +465,10 @@ fun IsoExplorerScreen(
                                     tint = if (inspected.integrity.isValid) LaserSuccess else LaserWarning
                                 )
                             }
+                            val groupedBinFiles = remember(inspected.cueFileTracks) {
+                                inspected.cueFileTracks.groupBy { it.fileIndex }
+                            }
+                            val isMultiBinCue = groupedBinFiles.size > 1
                             val readyAudioTracks = inspected.audioTracks.filter { it.binUriString.isNotBlank() && it.sectorCount > 0L }
                             val hasReadyDataEntries = inspected.entries.isNotEmpty() && inspected.uriString.isNotBlank()
                             Row(
@@ -472,7 +481,7 @@ fun IsoExplorerScreen(
                                     if (readyAudioTracks.isEmpty()) {
                                         Button(
                                             onClick = {
-                                                if (inspected.cueFileTracks.size > 1) onLocateMultipleBinsClick()
+                                                if (isMultiBinCue) onLocateMultipleBinsClick()
                                                 else onLocateAudioBinClick()
                                             },
                                             modifier = Modifier
@@ -481,7 +490,7 @@ fun IsoExplorerScreen(
                                         ) {
                                             Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(6.dp))
-                                            Text(if (inspected.cueFileTracks.size > 1) "Locate .BINs" else "Locate .BIN")
+                                            Text(if (isMultiBinCue) "Locate .BINs" else "Locate .BIN", maxLines = 1, softWrap = false)
                                         }
                                     } else {
                                         if (selectedTrackNumbers.isNotEmpty()) {
@@ -559,7 +568,7 @@ fun IsoExplorerScreen(
                                     }
                                     OutlinedButton(
                                         onClick = {
-                                            if (inspected.cueFileTracks.size > 1) onLocateMultipleBinsClick()
+                                            if (isMultiBinCue) onLocateMultipleBinsClick()
                                             else onLocateAudioBinClick()
                                         },
                                         modifier = Modifier
@@ -567,11 +576,13 @@ fun IsoExplorerScreen(
                                             .testTag("attach_cue_or_bin_button")
                                     ) {
                                         Text(
-                                            when {
-                                                inspected.cueFileTracks.size > 1 -> "Select .BINs"
+                                            text = when {
+                                                isMultiBinCue -> "Select .BINs"
                                                 inspected.uriString.isBlank() -> "Select .BIN"
                                                 else -> "Switch .BIN"
-                                            }
+                                            },
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                     }
                                 } else {
@@ -712,8 +723,29 @@ fun IsoExplorerScreen(
 
                 if (inspected.cueFileTracks.isNotEmpty()) {
                     item(key = "cue_track_bin_mapping_card") {
-                        val linkedCount = inspected.cueFileTracks.count { it.isAttached }
+                        val groupedBinFiles = remember(inspected.cueFileTracks) {
+                            inspected.cueFileTracks.groupBy { it.fileIndex }.toSortedMap()
+                        }
+                        val isMultiBinCue = groupedBinFiles.size > 1
+                        val hasDataTrack = inspected.cueFileTracks.any { !it.isAudio }
+                        val hasAudioTrack = inspected.cueFileTracks.any { it.isAudio }
+                        val isMixedCue = hasDataTrack && hasAudioTrack
+                        val totalBinFiles = groupedBinFiles.size
+                        val linkedBinFiles = groupedBinFiles.values.count { tracks -> tracks.any { it.isAttached } }
                         val totalFileTracks = inspected.cueFileTracks.size
+
+                        val headerTitle = when {
+                            isMultiBinCue && isMixedCue -> "Multi-BIN Mixed Disc ($totalBinFiles .BIN files)"
+                            isMultiBinCue -> "Multi-BIN Audio CD ($totalBinFiles .BIN files)"
+                            isMixedCue -> "Binary Disc (Mixed CD • 1 .BIN file)"
+                            else -> "Audio CD Binary Disc (1 .BIN • $totalFileTracks Tracks)"
+                        }
+                        val headerSubtitle = when {
+                            isMultiBinCue -> "$linkedBinFiles/$totalBinFiles .BIN files linked • Tap 'v' on a file to inspect tracks"
+                            linkedBinFiles == totalBinFiles -> "1 .BIN linked ($totalFileTracks track(s)) • Tap 'v' to view tracks inside binary"
+                            else -> "1 .BIN file required ($totalFileTracks track(s)) • Locate/Select BIN or expand 'v'"
+                        }
+
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -733,44 +765,47 @@ fun IsoExplorerScreen(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "Mixed / Multi-Track BIN Files (1..$totalFileTracks)",
+                                            text = headerTitle,
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         Text(
-                                            text = "$linkedCount/$totalFileTracks track BIN(s) linked — Locate or Select BIN per track",
+                                            text = headerSubtitle,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = if (linkedCount == totalFileTracks) LaserSuccess else MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = if (linkedBinFiles == totalBinFiles) LaserSuccess else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                     Surface(
-                                        color = if (linkedCount == totalFileTracks) LaserSuccess.copy(alpha = 0.16f)
+                                        color = if (linkedBinFiles == totalBinFiles) LaserSuccess.copy(alpha = 0.16f)
                                         else MaterialTheme.colorScheme.primaryContainer,
                                         shape = MaterialTheme.shapes.small
                                     ) {
                                         Text(
-                                            text = "$linkedCount/$totalFileTracks",
+                                            text = "$linkedBinFiles/$totalBinFiles",
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                         )
                                     }
                                 }
+
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .horizontalScroll(rememberScrollState()),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Button(
-                                        onClick = onLocateMultipleBinsClick,
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("locate_multiple_bins_button")
-                                    ) {
-                                        Icon(Icons.Filled.LibraryAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Locate BIN (Multi)")
+                                    if (isMultiBinCue) {
+                                        Button(
+                                            onClick = onLocateMultipleBinsClick,
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("locate_multiple_bins_button")
+                                        ) {
+                                            Icon(Icons.Filled.LibraryAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Locate BIN (Multi)", maxLines = 1, softWrap = false)
+                                        }
                                     }
                                     FilledTonalButton(
                                         onClick = onAutoMatchBinFolderClick,
@@ -780,12 +815,43 @@ fun IsoExplorerScreen(
                                     ) {
                                         Icon(Icons.Filled.DriveFolderUpload, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Auto-Match Folder")
+                                        Text("Auto-Match Folder", maxLines = 1, softWrap = false)
+                                    }
+                                    if (totalFileTracks > 0) {
+                                        val allExpanded = groupedBinFiles.keys.all { it in expandedBinFileIndices }
+                                        OutlinedButton(
+                                            onClick = {
+                                                expandedBinFileIndices = if (allExpanded) {
+                                                    emptySet()
+                                                } else {
+                                                    groupedBinFiles.keys.toSet()
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("toggle_all_binary_disc_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = if (allExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                                contentDescription = if (allExpanded) "Collapse all binaries" else "Expand all binaries",
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(if (allExpanded) "Hide Inside" else "View Binary ($totalFileTracks)", maxLines = 1, softWrap = false)
+                                        }
                                     }
                                 }
-                                inspected.cueFileTracks.forEach { fileTrack ->
+
+                                groupedBinFiles.forEach { (fileIdx, fileTracks) ->
+                                    val representative = fileTracks.first()
+                                    val isBinLinked = fileTracks.any { it.isAttached }
+                                    val isExpanded = fileIdx in expandedBinFileIndices
+                                    val binDataCount = fileTracks.count { !it.isAudio }
+                                    val binAudioCount = fileTracks.count { it.isAudio }
+                                    val singleTitledTrack = fileTracks.singleOrNull()?.title?.takeIf { it.isNotBlank() }
+
                                     Surface(
-                                        color = if (fileTrack.isAttached) {
+                                        color = if (isBinLinked) {
                                             MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
                                         } else {
                                             MaterialTheme.colorScheme.surfaceContainerHighest
@@ -796,76 +862,175 @@ fun IsoExplorerScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .padding(10.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
                                             Row(
-                                                modifier = Modifier.fillMaxWidth(),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable {
+                                                        expandedBinFileIndices = if (isExpanded) {
+                                                            expandedBinFileIndices - fileIdx
+                                                        } else {
+                                                            expandedBinFileIndices + fileIdx
+                                                        }
+                                                    },
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Text(
-                                                    text = "Track %02d • %s".format(
-                                                        fileTrack.trackNumber,
-                                                        if (!fileTrack.isAudio) "DATA (${fileTrack.trackMode})" else "AUDIO"
-                                                    ),
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                                Surface(
-                                                    color = if (fileTrack.isAttached) LaserSuccess.copy(alpha = 0.18f)
-                                                    else LaserWarning.copy(alpha = 0.18f),
-                                                    shape = MaterialTheme.shapes.small
-                                                ) {
+                                                Column(modifier = Modifier.weight(1f)) {
                                                     Text(
-                                                        text = if (fileTrack.isAttached) "Linked" else "Unlinked",
+                                                        text = "Name Binary Disc",
                                                         style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = if (fileTrack.isAttached) LaserSuccess else LaserWarning,
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        color = MaterialTheme.colorScheme.primary
                                                     )
+                                                    Text(
+                                                        text = representative.binFilename,
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    val insideSummary = buildList {
+                                                        if (singleTitledTrack != null) {
+                                                            add("Track %02d • %s".format(representative.trackNumber, singleTitledTrack))
+                                                        } else {
+                                                            if (binDataCount > 0) add("$binDataCount Data")
+                                                            if (binAudioCount > 0) add("$binAudioCount Music Track(s)")
+                                                        }
+                                                        if (isBinLinked && representative.fileByteSize > 0L) {
+                                                            add(CapacityCalculator.formatBytes(representative.fileByteSize))
+                                                        }
+                                                    }.joinToString(" • ")
+                                                    if (insideSummary.isNotBlank()) {
+                                                        Text(
+                                                            text = insideSummary,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                }
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Surface(
+                                                        color = if (isBinLinked) LaserSuccess.copy(alpha = 0.18f)
+                                                        else LaserWarning.copy(alpha = 0.18f),
+                                                        shape = MaterialTheme.shapes.small
+                                                    ) {
+                                                        Text(
+                                                            text = if (isBinLinked) "Linked" else "Unlinked",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = if (isBinLinked) LaserSuccess else LaserWarning,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                    IconButton(
+                                                        onClick = {
+                                                            expandedBinFileIndices = if (isExpanded) {
+                                                                expandedBinFileIndices - fileIdx
+                                                            } else {
+                                                                expandedBinFileIndices + fileIdx
+                                                            }
+                                                        },
+                                                        modifier = Modifier
+                                                            .size(48.dp)
+                                                            .testTag("expand_binary_disc_${fileIdx}")
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = if (isExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                                            contentDescription = if (isExpanded) "Hide binary tracks" else "View binary tracks"
+                                                        )
+                                                    }
                                                 }
                                             }
-                                            Text(
-                                                text = if (fileTrack.isAttached) {
-                                                    "${fileTrack.binFilename} • ${CapacityCalculator.formatBytes(fileTrack.fileByteSize)} • ${fileTrack.durationMsf}"
-                                                } else {
-                                                    "Expected: ${fileTrack.binFilename}"
-                                                },
-                                                style = MaterialTheme.typography.bodySmall,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
+
+                                            AnimatedVisibility(visible = isExpanded) {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(start = 6.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                                    fileTracks.forEach { fileTrack ->
+                                                        val matchingAudioTitle = fileTrack.title.takeIf { it.isNotBlank() }
+                                                            ?: inspected.audioTracks.firstOrNull { it.trackNumber == fileTrack.trackNumber }
+                                                                ?.title?.takeIf { it.isNotBlank() }
+                                                        val trackHeader = if (!fileTrack.isAudio) {
+                                                            "Track %02d • DATA (%s)".format(fileTrack.trackNumber, fileTrack.trackMode)
+                                                        } else if (!matchingAudioTitle.isNullOrBlank()) {
+                                                            "Track %02d • %s".format(fileTrack.trackNumber, matchingAudioTitle)
+                                                        } else {
+                                                            "Track %02d • Music Track (AUDIO)".format(fileTrack.trackNumber)
+                                                        }
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .padding(vertical = 2.dp),
+                                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            Column(modifier = Modifier.weight(1f)) {
+                                                                Text(
+                                                                    text = trackHeader,
+                                                                    style = MaterialTheme.typography.bodySmall,
+                                                                    fontWeight = FontWeight.Medium,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                                val detail = buildList {
+                                                                    add("Start LBA ${fileTrack.startSectorInFile}")
+                                                                    if (fileTrack.sectorCount > 0L) {
+                                                                        add("${fileTrack.sectorCount} sectors")
+                                                                        add(fileTrack.durationMsf)
+                                                                    }
+                                                                }.joinToString(" • ")
+                                                                Text(
+                                                                    text = detail,
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
                                                 OutlinedButton(
                                                     onClick = {
-                                                        onLocateTrackBinClick(fileTrack.fileIndex, fileTrack.binFilename)
+                                                        onLocateTrackBinClick(representative.fileIndex, representative.binFilename)
                                                     },
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                                     modifier = Modifier
                                                         .weight(1f)
                                                         .heightIn(min = 48.dp)
-                                                        .testTag("locate_track_bin_${fileTrack.trackNumber}")
+                                                        .testTag("locate_track_bin_${representative.trackNumber}")
                                                 ) {
                                                     Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(16.dp))
                                                     Spacer(Modifier.width(4.dp))
-                                                    Text("Locate BIN", maxLines = 1)
+                                                    Text("Locate BIN", maxLines = 1, softWrap = false)
                                                 }
                                                 FilledTonalButton(
                                                     onClick = {
-                                                        onLocateTrackBinClick(fileTrack.fileIndex, fileTrack.binFilename)
+                                                        onLocateTrackBinClick(representative.fileIndex, representative.binFilename)
                                                     },
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                                     modifier = Modifier
                                                         .weight(1f)
                                                         .heightIn(min = 48.dp)
-                                                        .testTag("select_track_bin_${fileTrack.trackNumber}")
+                                                        .testTag("select_track_bin_${representative.trackNumber}")
                                                 ) {
                                                     Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                                                     Spacer(Modifier.width(4.dp))
-                                                    Text("Select BIN", maxLines = 1)
+                                                    Text("Select BIN", maxLines = 1, softWrap = false)
                                                 }
                                             }
                                         }

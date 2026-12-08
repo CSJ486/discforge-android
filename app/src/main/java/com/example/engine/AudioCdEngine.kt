@@ -572,6 +572,7 @@ object AudioCdEngine {
                     isAudio = cur.isAudio,
                     fileIndex = cur.fileIndex,
                     binFilename = cur.binFilename,
+                    title = cur.title,
                     binUriString = fileUri,
                     fileByteSize = fileBytes,
                     startSectorInFile = startSector,

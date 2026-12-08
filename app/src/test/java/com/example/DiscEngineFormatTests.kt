@@ -2501,6 +2501,38 @@ class DiscEngineFormatTests {
         assertEquals("Main Menu Theme", title2)
         assertEquals("", artist2)
     }
+
+    @Test
+    fun `single bin pure audio cd cue keeps fileCount 1 and preserves track music titles`() {
+        val singleBinCue = """
+            TITLE "Virtual Flights"
+            PERFORMER "Stan Lepard"
+            FILE "Stan Lepard - Virtual Flights.bin" BINARY
+              TRACK 01 AUDIO
+                TITLE "Pacific Rim Flight"
+                INDEX 01 00:00:00
+              TRACK 02 AUDIO
+                TITLE "Alpine Glider"
+                INDEX 01 03:15:00
+              TRACK 03 AUDIO
+                TITLE "Sahara Horizon"
+                INDEX 01 06:40:00
+        """.trimIndent()
+
+        val parsed = AudioCdEngine.parseCueSheetMultiBin(
+            cueText = singleBinCue,
+            attachedBinsByKey = emptyMap(),
+            fallbackSingleBytes = 0L,
+            fallbackSingleUri = ""
+        )
+        assertEquals(1, parsed.fileCount)
+        assertEquals(0, parsed.dataTrackCount)
+        assertEquals(3, parsed.allFileTracks.size)
+        assertTrue(parsed.allFileTracks.all { it.fileIndex == 0 && it.isAudio })
+        assertEquals("Pacific Rim Flight", parsed.allFileTracks[0].title)
+        assertEquals("Alpine Glider", parsed.allFileTracks[1].title)
+        assertEquals("Sahara Horizon", parsed.allFileTracks[2].title)
+    }
 }
 
 

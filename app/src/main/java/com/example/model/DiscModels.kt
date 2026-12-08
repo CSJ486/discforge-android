@@ -533,6 +533,7 @@ data class InspectedCueFileTrack(
     val isAudio: Boolean,
     val fileIndex: Int,
     val binFilename: String,
+    val title: String = "",
     val binUriString: String = "",
     val fileByteSize: Long = 0L,
     val startSectorInFile: Long = 0L,

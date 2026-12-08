@@ -984,11 +984,15 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
     private fun resolveDataTargetFolderId(state: DiscProjectUiState): String {
         val current = state.currentFolder
         return when {
-            state.isMixedAudioDataProject && current.name.equals("AUDIO_TRACKS", ignoreCase = true) -> {
-                state.rootFolder.children
-                    .filterIsInstance<DiscFolder>()
-                    .firstOrNull { it.name.equals("DATA", ignoreCase = true) }
-                    ?.id ?: "root"
+            state.isMixedAudioDataProject -> {
+                if (current.id == "root" || current.name.equals("AUDIO_TRACKS", ignoreCase = true)) {
+                    state.rootFolder.children
+                        .filterIsInstance<DiscFolder>()
+                        .firstOrNull { it.name.equals("DATA", ignoreCase = true) }
+                        ?.id ?: "root"
+                } else {
+                    state.currentFolderId
+                }
             }
             state.capacityConfig.sectorMode == SectorMode.AUDIO_2352 && state.audioCdMetadata.isEnhancedCdExtra && current.id == "root" -> {
                 state.rootFolder.children
@@ -1096,7 +1100,17 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
             _processingMessage.value = "Processing..... Adding ${uris.size} file(s)..."
             try {
                 val snap = _projectState.value
-                val targetId = resolveDataTargetFolderId(snap)
+                var workingRoot = snap.rootFolder
+                val targetId = if (snap.isMixedAudioDataProject) {
+                    val resolved = resolveDataTargetFolderId(snap)
+                    if (resolved == "root") {
+                        val (r, dataId) = ensureSpecialFolder(workingRoot, "DATA")
+                        workingRoot = r
+                        dataId
+                    } else resolved
+                } else {
+                    resolveDataTargetFolderId(snap)
+                }
                 val files = withContext(Dispatchers.IO) {
                     uris.map { uri ->
                         runCatching {
@@ -1108,8 +1122,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                         SafDocumentHelper.resolveDocumentFile(appContext, uri, targetId)
                     }
                 }
-                val currentRoot = _projectState.value.rootFolder
-                val conflicts = DiscTreeManager.findConflictingNames(currentRoot, targetId, files)
+                val conflicts = DiscTreeManager.findConflictingNames(workingRoot, targetId, files)
                 val perEntryActions = mutableMapOf<String, FileConflictAction>()
                 var batchAction: FileConflictAction? = null
 
@@ -1117,7 +1130,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                     val chosen = batchAction ?: run {
                         val decision = requestConflictDecision(
                             filename = conflictName,
-                            targetLocation = DiscTreeManager.findFolder(currentRoot, targetId)?.name ?: "ROOT",
+                            targetLocation = DiscTreeManager.findFolder(workingRoot, targetId)?.name ?: "DATA",
                             detailMessage = "\"$conflictName\" already exists in this CD folder. Choose Overwrite, Copy, or Cancel.",
                             remainingConflictCount = (conflicts.size - idx - 1).coerceAtLeast(0)
                         )
@@ -1134,21 +1147,30 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 }
 
                 _projectState.update { state ->
+                    var baseRoot = state.rootFolder
+                    val finalTargetId = if (state.isMixedAudioDataProject &&
+                        (state.currentFolder.id == "root" || state.currentFolder.name.equals("AUDIO_TRACKS", ignoreCase = true))
+                    ) {
+                        val (r, dataId) = ensureSpecialFolder(baseRoot, "DATA")
+                        baseRoot = r
+                        dataId
+                    } else targetId
                     var newRoot = DiscTreeManager.addEntriesToFolder(
-                        root = state.rootFolder,
-                        targetFolderId = targetId,
+                        root = baseRoot,
+                        targetFolderId = finalTargetId,
                         newEntries = files,
                         perEntryActions = perEntryActions
                     )
                     if (state.activeTemplate?.id == DiscTemplateId.VCD_2_0) {
                         newRoot = VcdAuthoringEngine.regenerateVcdControlFiles(newRoot, state.metadata.volumeLabel)
                     }
+                    val destNote = if (state.isMixedAudioDataProject && DiscTreeManager.findFolder(newRoot, finalTargetId)?.name.equals("DATA", true)) " to DATA/" else ""
                     val banner = when {
-                        conflicts.isEmpty() -> "Added ${files.size} file(s)"
+                        conflicts.isEmpty() -> "Added ${files.size} file(s)$destNote"
                         addedCount == 0 -> "Cancelled adding conflicting file(s)"
-                        else -> "Processed ${files.size} file(s) ($addedCount applied)"
+                        else -> "Processed ${files.size} file(s)$destNote ($addedCount applied)"
                     }
-                    state.withSyncedCue(newRoot, banner)
+                    state.copy(currentFolderId = finalTargetId).withSyncedCue(newRoot, banner)
                 }
             } finally {
                 _processingMessage.value = null
@@ -1158,16 +1180,26 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun importFolderFromTreeUri(treeUri: Uri) {
         viewModelScope.launch {
-            val targetId = resolveDataTargetFolderId(_projectState.value)
+            val snap = _projectState.value
+            var workingRoot = snap.rootFolder
+            val targetId = if (snap.isMixedAudioDataProject) {
+                val resolved = resolveDataTargetFolderId(snap)
+                if (resolved == "root") {
+                    val (r, dataId) = ensureSpecialFolder(workingRoot, "DATA")
+                    workingRoot = r
+                    dataId
+                } else resolved
+            } else {
+                resolveDataTargetFolderId(snap)
+            }
             _processingMessage.value = "Processing..... Reading folder contents..."
             try {
                 val imported = SafDocumentHelper.importDocumentTree(appContext, treeUri, targetId)
-                val currentRoot = _projectState.value.rootFolder
-                val existing = DiscTreeManager.findEntryInFolderByName(currentRoot, targetId, imported.name)
+                val existing = DiscTreeManager.findEntryInFolderByName(workingRoot, targetId, imported.name)
                 val action = if (existing != null) {
                     requestConflictDecision(
                         filename = imported.name,
-                        targetLocation = DiscTreeManager.findFolder(currentRoot, targetId)?.name ?: "ROOT",
+                        targetLocation = DiscTreeManager.findFolder(workingRoot, targetId)?.name ?: "DATA",
                         detailMessage = "Folder \"${imported.name}\" already exists in this CD directory. Choose Overwrite, Copy, or Cancel."
                     ).action
                 } else FileConflictAction.OVERWRITE
@@ -1178,21 +1210,30 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 }
 
                 _projectState.update { state ->
+                    var baseRoot = state.rootFolder
+                    val finalTargetId = if (state.isMixedAudioDataProject &&
+                        (state.currentFolder.id == "root" || state.currentFolder.name.equals("AUDIO_TRACKS", ignoreCase = true))
+                    ) {
+                        val (r, dataId) = ensureSpecialFolder(baseRoot, "DATA")
+                        baseRoot = r
+                        dataId
+                    } else targetId
                     var newRoot = DiscTreeManager.addEntriesToFolder(
-                        root = state.rootFolder,
-                        targetFolderId = targetId,
+                        root = baseRoot,
+                        targetFolderId = finalTargetId,
                         newEntries = listOf(imported),
                         conflictAction = action
                     )
                     if (state.activeTemplate?.id == DiscTemplateId.VCD_2_0) {
                         newRoot = VcdAuthoringEngine.regenerateVcdControlFiles(newRoot, state.metadata.volumeLabel)
                     }
+                    val destNote = if (state.isMixedAudioDataProject && DiscTreeManager.findFolder(newRoot, finalTargetId)?.name.equals("DATA", true)) " into DATA/" else ""
                     val msg = if (action == FileConflictAction.COPY && existing != null) {
-                        "Copied folder '${imported.name}'"
+                        "Copied folder '${imported.name}'$destNote"
                     } else {
-                        "Imported folder '${imported.name}'"
+                        "Imported folder '${imported.name}'$destNote"
                     }
-                    state.withSyncedCue(newRoot, msg)
+                    state.copy(currentFolderId = finalTargetId).withSyncedCue(newRoot, msg)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Folder import failed", e)
@@ -1206,35 +1247,61 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
     fun createNewFolder(name: String) {
         val cleanName = name.trim().ifEmpty { "New Folder" }
         val state = _projectState.value
-        val targetId = resolveDataTargetFolderId(state)
-        val existing = DiscTreeManager.findEntryInFolderByName(state.rootFolder, targetId, cleanName)
+        var workingRoot = state.rootFolder
+        val targetId = if (state.isMixedAudioDataProject) {
+            val resolved = resolveDataTargetFolderId(state)
+            if (resolved == "root") {
+                val (r, dataId) = ensureSpecialFolder(workingRoot, "DATA")
+                workingRoot = r
+                dataId
+            } else resolved
+        } else {
+            resolveDataTargetFolderId(state)
+        }
+        val existing = DiscTreeManager.findEntryInFolderByName(workingRoot, targetId, cleanName)
         if (existing == null) {
             _projectState.update { s ->
-                val newRoot = DiscTreeManager.createSubfolder(s.rootFolder, targetId, cleanName)
-                s.withSyncedCue(newRoot)
+                var baseRoot = s.rootFolder
+                val finalTargetId = if (s.isMixedAudioDataProject &&
+                    (s.currentFolder.id == "root" || s.currentFolder.name.equals("AUDIO_TRACKS", ignoreCase = true))
+                ) {
+                    val (r, dataId) = ensureSpecialFolder(baseRoot, "DATA")
+                    baseRoot = r
+                    dataId
+                } else targetId
+                val newRoot = DiscTreeManager.createSubfolder(baseRoot, finalTargetId, cleanName)
+                s.copy(currentFolderId = finalTargetId).withSyncedCue(newRoot)
             }
             return
         }
         viewModelScope.launch {
             val action = requestConflictDecision(
                 filename = cleanName,
-                targetLocation = DiscTreeManager.findFolder(state.rootFolder, targetId)?.name ?: "ROOT",
+                targetLocation = DiscTreeManager.findFolder(workingRoot, targetId)?.name ?: "DATA",
                 detailMessage = "\"$cleanName\" already exists in this folder. Choose Overwrite, Copy, or Cancel."
             ).action
             if (action == FileConflictAction.CANCEL) return@launch
             _projectState.update { s ->
+                var baseRoot = s.rootFolder
+                val finalTargetId = if (s.isMixedAudioDataProject &&
+                    (s.currentFolder.id == "root" || s.currentFolder.name.equals("AUDIO_TRACKS", ignoreCase = true))
+                ) {
+                    val (r, dataId) = ensureSpecialFolder(baseRoot, "DATA")
+                    baseRoot = r
+                    dataId
+                } else targetId
                 val newFolder = DiscFolder(
                     id = "dir_${UUID.randomUUID()}",
                     name = cleanName,
-                    parentId = targetId
+                    parentId = finalTargetId
                 )
                 val newRoot = DiscTreeManager.addEntriesToFolder(
-                    root = s.rootFolder,
-                    targetFolderId = targetId,
+                    root = baseRoot,
+                    targetFolderId = finalTargetId,
                     newEntries = listOf(newFolder),
                     conflictAction = action
                 )
-                s.withSyncedCue(newRoot)
+                s.copy(currentFolderId = finalTargetId).withSyncedCue(newRoot)
             }
         }
     }
@@ -2535,13 +2602,14 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         _inspectedImage.value = result
         val linkedCount = result.cueFileTracks.count { it.isAttached }
         val totalTracks = result.cueFileTracks.size.coerceAtLeast(result.audioTracks.size)
+        val binFileCount = result.cueFileTracks.map { it.fileIndex }.distinct().size.coerceAtLeast(parsedHint.fileCount).coerceAtLeast(1)
         _explorerStatus.value = when {
             existingBin != null && result.cueFileTracks.all { it.isAttached } ->
                 "Loaded $cueName linked to ${existingBin.filename}"
             linkedCount > 0 ->
-                "Parsed $cueName ($linkedCount/$totalTracks track(s) linked). Use Locate .BIN / Auto-Match Folder for remaining tracks."
+                "Parsed $cueName ($linkedCount/$totalTracks track(s) linked across $binFileCount .BIN file(s))."
             else ->
-                "Parsed $cueName ($totalTracks track(s), ${parsedHint.fileCount.coerceAtLeast(1)} BIN file(s)). Tap 'Locate .BIN' or 'Auto-Match Folder'."
+                "Parsed $cueName ($binFileCount .BIN file(s), $totalTracks track(s)). Tap 'Locate BIN' or 'Select BIN'."
         }
     }
 
