@@ -48,7 +48,12 @@ import com.example.ui.screens.*
 import com.example.ui.theme.DiscForgeTheme
 import com.example.ui.theme.LiquidGlassBackdrop
 import com.example.ui.theme.LocalLiquidGlassConfig
+import com.example.ui.theme.LocalUiAnimationConfig
 import com.example.ui.theme.ThemeMode
+import com.example.ui.theme.discEnterTransition
+import com.example.ui.theme.discExitTransition
+import com.example.ui.theme.discPopEnterTransition
+import com.example.ui.theme.discPopExitTransition
 import com.example.ui.theme.liquidGlassBarRim
 import com.example.ui.theme.liquidGlassRailRim
 import com.example.ui.viewmodel.AppDestination
@@ -99,7 +104,8 @@ class MainActivity : ComponentActivity() {
                     themeMode = settings.themeMode,
                     dynamicColor = settings.dynamicColorEnabled,
                     liquidGlassEnabled = settings.liquidGlassEnabled,
-                    glassIntensity = settings.glassIntensity
+                    glassIntensity = settings.glassIntensity,
+                    animationStyle = settings.animationStyle
                 ) {
                     DiscForgeApp(
                         viewModel = viewModel,
@@ -555,6 +561,7 @@ fun DiscForgeApp(
     val primaryRoutes = remember { primaryNavItems.map { it.first.route }.toSet() }
 
     val glassConfig = LocalLiquidGlassConfig.current
+    val animConfig = LocalUiAnimationConfig.current
 
     LiquidGlassBackdrop(modifier = Modifier.fillMaxSize()) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -703,7 +710,11 @@ fun DiscForgeApp(
                 NavHost(
                     navController = navController,
                     startDestination = AppDestination.DASHBOARD.route,
-                    modifier = Modifier.weight(1f).fillMaxHeight()
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    enterTransition = discEnterTransition(animConfig, primaryRoutes),
+                    exitTransition = discExitTransition(animConfig, primaryRoutes),
+                    popEnterTransition = discPopEnterTransition(animConfig),
+                    popExitTransition = discPopExitTransition(animConfig)
                 ) {
                     composable(AppDestination.DASHBOARD.route) {
                         DashboardScreen(

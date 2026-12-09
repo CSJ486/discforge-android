@@ -2,6 +2,14 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -38,6 +46,7 @@ import com.example.ui.components.DiscDetailsDashboardCard
 import com.example.ui.theme.LaserError
 import com.example.ui.theme.LaserSuccess
 import com.example.ui.theme.LaserWarning
+import com.example.ui.theme.LocalUiAnimationConfig
 import com.example.ui.theme.glassCardColors
 import com.example.ui.theme.liquidGlassRim
 
@@ -71,6 +80,7 @@ fun IsoExplorerScreen(
     onDismissExtraction: () -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val animConfig = LocalUiAnimationConfig.current
     var currentPath by remember(inspected?.uriString, inspected?.filename) { mutableStateOf("") }
     var searchQuery by remember(inspected?.uriString, inspected?.filename) { mutableStateOf("") }
     var selectedRipFormat by remember { mutableStateOf(AudioRipFormat.WAV) }
@@ -930,7 +940,17 @@ fun IsoExplorerScreen(
                                                 }
                                             }
 
-                                            AnimatedVisibility(visible = isMultiBinGroupExpanded) {
+                                            AnimatedVisibility(
+                                                visible = isMultiBinGroupExpanded,
+                                                enter = if (animConfig.enabled) {
+                                                    expandVertically(tween(animConfig.navDurationMillis, easing = FastOutSlowInEasing)) +
+                                                        fadeIn(tween(animConfig.navDurationMillis, easing = FastOutSlowInEasing))
+                                                } else EnterTransition.None,
+                                                exit = if (animConfig.enabled) {
+                                                    shrinkVertically(tween(animConfig.navDurationMillis, easing = FastOutSlowInEasing)) +
+                                                        fadeOut(tween(animConfig.navDurationMillis, easing = FastOutSlowInEasing))
+                                                } else ExitTransition.None
+                                            ) {
                                                 Column(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
@@ -1148,7 +1168,17 @@ fun IsoExplorerScreen(
                                                     }
                                                 }
 
-                                                AnimatedVisibility(visible = isExpanded) {
+                                                AnimatedVisibility(
+                                                    visible = isExpanded,
+                                                    enter = if (animConfig.enabled) {
+                                                        expandVertically(tween(animConfig.navDurationMillis, easing = FastOutSlowInEasing)) +
+                                                            fadeIn(tween(animConfig.navDurationMillis, easing = FastOutSlowInEasing))
+                                                    } else EnterTransition.None,
+                                                    exit = if (animConfig.enabled) {
+                                                        shrinkVertically(tween(animConfig.navDurationMillis, easing = FastOutSlowInEasing)) +
+                                                            fadeOut(tween(animConfig.navDurationMillis, easing = FastOutSlowInEasing))
+                                                    } else ExitTransition.None
+                                                ) {
                                                     Column(
                                                         modifier = Modifier
                                                             .fillMaxWidth()

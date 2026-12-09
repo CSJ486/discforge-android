@@ -3178,7 +3178,42 @@ class DiscEngineFormatTests {
             assertTrue("Missing glassIntensityFrosted for ${lang.code}", strings.glassIntensityFrosted.isNotBlank())
         }
     }
+
+    @Test
+    fun `ui animation style defaults config and all 26 languages localize animation controls`() {
+        val defaults = com.example.storage.AppSettings()
+        assertEquals(com.example.ui.theme.UiAnimationStyle.FLUID, defaults.animationStyle)
+        assertEquals(4, com.example.ui.theme.UiAnimationStyle.entries.size)
+
+        val offCfg = com.example.ui.theme.UiAnimationConfig(com.example.ui.theme.UiAnimationStyle.OFF)
+        assertFalse(offCfg.enabled)
+        assertEquals(0, offCfg.navDurationMillis)
+        assertEquals(1f, offCfg.pressedScale)
+        assertEquals(0f, offCfg.backdropDriftMultiplier)
+
+        val fluidCfg = com.example.ui.theme.UiAnimationConfig(com.example.ui.theme.UiAnimationStyle.FLUID)
+        assertTrue(fluidCfg.enabled)
+        assertTrue(fluidCfg.navDurationMillis > 0)
+        assertTrue(fluidCfg.pressedScale < 1f)
+        assertEquals(1.0f, fluidCfg.backdropDriftMultiplier)
+
+        val expressiveCfg = com.example.ui.theme.UiAnimationConfig(com.example.ui.theme.UiAnimationStyle.EXPRESSIVE)
+        assertTrue(expressiveCfg.enabled)
+        assertTrue(expressiveCfg.navDurationMillis > fluidCfg.navDurationMillis)
+        assertTrue(expressiveCfg.pressedScale < fluidCfg.pressedScale)
+        assertTrue(expressiveCfg.backdropDriftMultiplier > fluidCfg.backdropDriftMultiplier)
+
+        val concreteLanguages = AppLanguage.entries.filter { it != AppLanguage.SYSTEM }
+        assertEquals(26, concreteLanguages.size)
+        concreteLanguages.forEach { lang ->
+            val strings = AppLocalization.stringsFor(lang)
+            assertTrue("Missing animationStyleTitle for ${lang.code}", strings.animationStyleTitle.isNotBlank())
+            assertTrue("Missing animationStyleDesc for ${lang.code}", strings.animationStyleDesc.isNotBlank())
+            assertTrue("Missing animOff for ${lang.code}", strings.animOff.isNotBlank())
+            assertTrue("Missing animSubtle for ${lang.code}", strings.animSubtle.isNotBlank())
+            assertTrue("Missing animFluid for ${lang.code}", strings.animFluid.isNotBlank())
+            assertTrue("Missing animExpressive for ${lang.code}", strings.animExpressive.isNotBlank())
+            assertTrue("Missing animPreviewHint for ${lang.code}", strings.animPreviewHint.isNotBlank())
+        }
+    }
 }
-
-
-

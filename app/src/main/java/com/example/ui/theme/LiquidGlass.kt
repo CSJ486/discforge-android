@@ -1,6 +1,12 @@
 package com.example.ui.theme
 
 import android.os.Build
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -13,6 +19,7 @@ import androidx.compose.material3.contentColorFor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -20,6 +27,7 @@ import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -63,6 +71,9 @@ fun LiquidGlassBackdrop(
     content: @Composable BoxScope.() -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val animConfig = LocalUiAnimationConfig.current
+    val driftMultiplier = if (config.enabled) animConfig.backdropDriftMultiplier else 0f
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -88,9 +99,40 @@ fun LiquidGlassBackdrop(
             } else {
                 Modifier
             }
+            val motionModifier = if (driftMultiplier > 0f) {
+                val infiniteTransition = rememberInfiniteTransition(label = "liquid_glass_orb_drift")
+                val driftX by infiniteTransition.animateFloat(
+                    initialValue = -1f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 12000, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "orb_drift_x"
+                )
+                val driftY by infiniteTransition.animateFloat(
+                    initialValue = 1f,
+                    targetValue = -1f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 15500, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "orb_drift_y"
+                )
+                Modifier.graphicsLayer {
+                    val ampPx = 22.dp.toPx() * driftMultiplier
+                    translationX = driftX * ampPx
+                    translationY = driftY * ampPx
+                    scaleX = 1.08f
+                    scaleY = 1.08f
+                }
+            } else {
+                Modifier
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(motionModifier)
                     .then(blurModifier)
                     .drawWithCache {
                         val w = size.width.coerceAtLeast(1f)

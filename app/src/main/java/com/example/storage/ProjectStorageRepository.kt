@@ -9,6 +9,7 @@ import com.example.model.DiscMediaPreset
 import com.example.model.FileSystemPreset
 import com.example.ui.theme.GlassIntensity
 import com.example.ui.theme.ThemeMode
+import com.example.ui.theme.UiAnimationStyle
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -20,6 +21,7 @@ data class AppSettings(
     val liquidGlassEnabled: Boolean = true,
     val dynamicColorEnabled: Boolean = true,
     val glassIntensity: GlassIntensity = GlassIntensity.BALANCED,
+    val animationStyle: UiAnimationStyle = UiAnimationStyle.FLUID,
     val defaultFileSystemPreset: FileSystemPreset = FileSystemPreset.ISO_9660_JOLIET,
     val defaultMediaPreset: DiscMediaPreset = DiscMediaPreset.CD_R_700,
     val preserveLegacyVcdFiles: Boolean = true,
@@ -38,6 +40,7 @@ class ProjectStorageRepository(private val context: Context) {
         val LIQUID_GLASS_ENABLED = booleanPreferencesKey("liquid_glass_enabled")
         val DYNAMIC_COLOR_ENABLED = booleanPreferencesKey("dynamic_color_enabled")
         val GLASS_INTENSITY = stringPreferencesKey("glass_intensity")
+        val UI_ANIMATION_STYLE = stringPreferencesKey("ui_animation_style")
         val DEFAULT_FS = stringPreferencesKey("default_fs")
         val DEFAULT_MEDIA = stringPreferencesKey("default_media")
         val PRESERVE_LEGACY_VCD = booleanPreferencesKey("preserve_legacy_vcd")
@@ -55,6 +58,7 @@ class ProjectStorageRepository(private val context: Context) {
             liquidGlassEnabled = prefs[Keys.LIQUID_GLASS_ENABLED] ?: true,
             dynamicColorEnabled = prefs[Keys.DYNAMIC_COLOR_ENABLED] ?: true,
             glassIntensity = prefs[Keys.GLASS_INTENSITY]?.let { runCatching { GlassIntensity.valueOf(it) }.getOrNull() } ?: GlassIntensity.BALANCED,
+            animationStyle = prefs[Keys.UI_ANIMATION_STYLE]?.let { runCatching { UiAnimationStyle.valueOf(it) }.getOrNull() } ?: UiAnimationStyle.FLUID,
             defaultFileSystemPreset = prefs[Keys.DEFAULT_FS]?.let { runCatching { FileSystemPreset.valueOf(it) }.getOrNull() } ?: FileSystemPreset.ISO_9660_JOLIET,
             defaultMediaPreset = prefs[Keys.DEFAULT_MEDIA]?.let { runCatching { DiscMediaPreset.valueOf(it) }.getOrNull() } ?: DiscMediaPreset.CD_R_700,
             preserveLegacyVcdFiles = prefs[Keys.PRESERVE_LEGACY_VCD] ?: true,
@@ -74,6 +78,7 @@ class ProjectStorageRepository(private val context: Context) {
                 liquidGlassEnabled = prefs[Keys.LIQUID_GLASS_ENABLED] ?: true,
                 dynamicColorEnabled = prefs[Keys.DYNAMIC_COLOR_ENABLED] ?: true,
                 glassIntensity = prefs[Keys.GLASS_INTENSITY]?.let { runCatching { GlassIntensity.valueOf(it) }.getOrNull() } ?: GlassIntensity.BALANCED,
+                animationStyle = prefs[Keys.UI_ANIMATION_STYLE]?.let { runCatching { UiAnimationStyle.valueOf(it) }.getOrNull() } ?: UiAnimationStyle.FLUID,
                 defaultFileSystemPreset = prefs[Keys.DEFAULT_FS]?.let { runCatching { FileSystemPreset.valueOf(it) }.getOrNull() } ?: FileSystemPreset.ISO_9660_JOLIET,
                 defaultMediaPreset = prefs[Keys.DEFAULT_MEDIA]?.let { runCatching { DiscMediaPreset.valueOf(it) }.getOrNull() } ?: DiscMediaPreset.CD_R_700,
                 preserveLegacyVcdFiles = prefs[Keys.PRESERVE_LEGACY_VCD] ?: true,
@@ -89,6 +94,7 @@ class ProjectStorageRepository(private val context: Context) {
             prefs[Keys.LIQUID_GLASS_ENABLED] = updated.liquidGlassEnabled
             prefs[Keys.DYNAMIC_COLOR_ENABLED] = updated.dynamicColorEnabled
             prefs[Keys.GLASS_INTENSITY] = updated.glassIntensity.name
+            prefs[Keys.UI_ANIMATION_STYLE] = updated.animationStyle.name
             prefs[Keys.DEFAULT_FS] = updated.defaultFileSystemPreset.name
             prefs[Keys.DEFAULT_MEDIA] = updated.defaultMediaPreset.name
             prefs[Keys.PRESERVE_LEGACY_VCD] = updated.preserveLegacyVcdFiles

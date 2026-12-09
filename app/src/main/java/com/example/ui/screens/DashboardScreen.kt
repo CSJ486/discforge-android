@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -28,6 +27,7 @@ import com.example.i18n.LocalAppStrings
 import com.example.model.ImageInspectionResult
 import com.example.ui.components.DiscDetailsDashboardCard
 import com.example.ui.components.DiscUsageIndicator
+import com.example.ui.theme.clickableWithSpring
 import com.example.ui.theme.glassCardColors
 import com.example.ui.theme.liquidGlassRim
 import com.example.ui.viewmodel.AppDestination
@@ -227,7 +227,7 @@ fun DashboardScreen(
                             .heightIn(min = 104.dp)
                             .liquidGlassRim(MaterialTheme.shapes.medium)
                             .testTag(item.testTag)
-                            .clickable(onClick = item.onClick),
+                            .clickableWithSpring(onClick = item.onClick),
                         colors = glassCardColors(
                             defaultContainerColor = MaterialTheme.colorScheme.surfaceContainer
                         )

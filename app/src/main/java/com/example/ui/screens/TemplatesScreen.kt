@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,6 +19,7 @@ import com.example.i18n.LocalAppStrings
 import com.example.model.DiscTemplateCategory
 import com.example.model.DiscTemplateId
 import com.example.model.DiscTemplateSpec
+import com.example.ui.theme.clickableWithSpring
 import com.example.ui.theme.glassCardColors
 import com.example.ui.theme.liquidGlassRim
 
@@ -110,7 +110,7 @@ fun TemplatesScreen(
                     .fillMaxWidth()
                     .liquidGlassRim(MaterialTheme.shapes.medium)
                     .testTag("template_${tpl.id.name.lowercase()}")
-                    .clickable { onSelectTemplate(tpl) },
+                    .clickableWithSpring { onSelectTemplate(tpl) },
                 colors = glassCardColors(
                     defaultContainerColor = if (isActive) MaterialTheme.colorScheme.primaryContainer
                     else MaterialTheme.colorScheme.surfaceContainer,

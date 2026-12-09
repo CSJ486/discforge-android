@@ -87,6 +87,7 @@ fun DiscForgeTheme(
     dynamicColor: Boolean = true,
     liquidGlassEnabled: Boolean = true,
     glassIntensity: GlassIntensity = GlassIntensity.BALANCED,
+    animationStyle: UiAnimationStyle = UiAnimationStyle.FLUID,
     content: @Composable () -> Unit
 ) {
     val darkTheme = when (themeMode) {
@@ -122,9 +123,11 @@ fun DiscForgeTheme(
         isDarkTheme = darkTheme,
         intensity = glassIntensity
     )
+    val animationConfig = UiAnimationConfig(style = animationStyle)
 
     CompositionLocalProvider(
-        LocalLiquidGlassConfig provides glassConfig
+        LocalLiquidGlassConfig provides glassConfig,
+        LocalUiAnimationConfig provides animationConfig
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
