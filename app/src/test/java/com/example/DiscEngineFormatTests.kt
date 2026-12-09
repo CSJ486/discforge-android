@@ -3151,6 +3151,33 @@ class DiscEngineFormatTests {
             )
         )
     }
+
+    @Test
+    fun `liquid glass settings default enabled and all 26 languages localize glass controls`() {
+        val defaults = com.example.storage.AppSettings()
+        assertTrue(defaults.liquidGlassEnabled)
+        assertTrue(defaults.dynamicColorEnabled)
+        assertEquals(com.example.ui.theme.GlassIntensity.BALANCED, defaults.glassIntensity)
+        assertEquals(3, com.example.ui.theme.GlassIntensity.entries.size)
+        assertFalse(defaults.copy(liquidGlassEnabled = false, dynamicColorEnabled = false).liquidGlassEnabled)
+
+        val concreteLanguages = AppLanguage.entries.filter { it != AppLanguage.SYSTEM }
+        assertEquals(26, concreteLanguages.size)
+        concreteLanguages.forEach { lang ->
+            val strings = AppLocalization.stringsFor(lang)
+            assertTrue("Missing liquidGlassTitle for ${lang.code}", strings.liquidGlassTitle.isNotBlank())
+            assertTrue("Missing liquidGlassDesc for ${lang.code}", strings.liquidGlassDesc.isNotBlank())
+            assertTrue("Missing dynamicColorTitle for ${lang.code}", strings.dynamicColorTitle.isNotBlank())
+            assertTrue("Missing dynamicColorDesc for ${lang.code}", strings.dynamicColorDesc.isNotBlank())
+            assertTrue("Missing glassPreviewTitle for ${lang.code}", strings.glassPreviewTitle.isNotBlank())
+            assertTrue("Missing glassPreviewActive for ${lang.code}", strings.glassPreviewActive.isNotBlank())
+            assertTrue("Missing glassPreviewOff for ${lang.code}", strings.glassPreviewOff.isNotBlank())
+            assertTrue("Missing glassIntensityLabel for ${lang.code}", strings.glassIntensityLabel.isNotBlank())
+            assertTrue("Missing glassIntensitySubtle for ${lang.code}", strings.glassIntensitySubtle.isNotBlank())
+            assertTrue("Missing glassIntensityBalanced for ${lang.code}", strings.glassIntensityBalanced.isNotBlank())
+            assertTrue("Missing glassIntensityFrosted for ${lang.code}", strings.glassIntensityFrosted.isNotBlank())
+        }
+    }
 }
 
 

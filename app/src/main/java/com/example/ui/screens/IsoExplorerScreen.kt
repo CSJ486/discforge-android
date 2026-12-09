@@ -38,6 +38,8 @@ import com.example.ui.components.DiscDetailsDashboardCard
 import com.example.ui.theme.LaserError
 import com.example.ui.theme.LaserSuccess
 import com.example.ui.theme.LaserWarning
+import com.example.ui.theme.glassCardColors
+import com.example.ui.theme.liquidGlassRim
 
 @Composable
 fun IsoExplorerScreen(
@@ -416,8 +418,11 @@ fun IsoExplorerScreen(
             if (inspected == null) {
                 item(key = "empty_explorer_card") {
                     Card(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 180.dp)
+                            .liquidGlassRim(MaterialTheme.shapes.medium),
+                        colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.surfaceContainerLow)
                     ) {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(24.dp),
@@ -447,7 +452,8 @@ fun IsoExplorerScreen(
             } else {
                 item(key = "image_summary_card") {
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+                        colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.surfaceContainer),
+                        modifier = Modifier.fillMaxWidth().liquidGlassRim(MaterialTheme.shapes.medium)
                     ) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(
@@ -767,8 +773,9 @@ fun IsoExplorerScreen(
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .liquidGlassRim(MaterialTheme.shapes.medium)
                                 .testTag("cue_track_bin_mapping_card"),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                            colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.surfaceContainerLow)
                         ) {
                             Column(
                                 modifier = Modifier
@@ -1238,7 +1245,8 @@ fun IsoExplorerScreen(
                 if (inspected.isAudioCd) {
                     item(key = "audio_ripper_format_card") {
                         Card(
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                            colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.secondaryContainer),
+                            modifier = Modifier.fillMaxWidth().liquidGlassRim(MaterialTheme.shapes.medium)
                         ) {
                             Column(
                                 modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -1469,11 +1477,16 @@ fun IsoExplorerScreen(
                                         Modifier
                                     }
                                 ),
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (isTrackChecked) {
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                            colors = glassCardColors(
+                                defaultContainerColor = if (isTrackChecked) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
                                 } else {
                                     MaterialTheme.colorScheme.surfaceContainerLow
+                                },
+                                contentColor = if (isTrackChecked) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
                                 }
                             )
                         ) {
@@ -1697,11 +1710,16 @@ fun IsoExplorerScreen(
                                         else -> onExtractFileClick(entry)
                                     }
                                 },
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (isEntryChecked) {
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                            colors = glassCardColors(
+                                defaultContainerColor = if (isEntryChecked) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
                                 } else {
                                     MaterialTheme.colorScheme.surfaceContainerLow
+                                },
+                                contentColor = if (isEntryChecked) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
                                 }
                             )
                         ) {
@@ -1856,7 +1874,8 @@ fun ImagePropertiesScreen(
             Card(
                 colors = CardDefaults.cardColors(
                     containerColor = if (inspected.integrity.isValid)
-                        LaserSuccess.copy(alpha = 0.14f) else LaserWarning.copy(alpha = 0.14f)
+                        LaserSuccess.copy(alpha = 0.14f) else LaserWarning.copy(alpha = 0.14f),
+                    contentColor = MaterialTheme.colorScheme.onSurface
                 )
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1878,7 +1897,13 @@ fun ImagePropertiesScreen(
             }
 
             // Checksums (MD5 / SHA-1 / SHA-256) Verification Card
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+            Card(
+                colors = glassCardColors(
+                    defaultContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    elevated = true
+                ),
+                modifier = Modifier.fillMaxWidth().liquidGlassRim(MaterialTheme.shapes.medium)
+            ) {
                 Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1914,7 +1939,10 @@ fun ImagePropertiesScreen(
                 }
             }
 
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+            Card(
+                colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.surfaceContainer),
+                modifier = Modifier.fillMaxWidth().liquidGlassRim(MaterialTheme.shapes.medium)
+            ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PropertyRow("Image Filename", inspected.filename)
                     PropertyRow("Image Format", inspected.imageFormat)

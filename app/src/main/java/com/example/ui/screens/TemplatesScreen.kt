@@ -20,6 +20,8 @@ import com.example.i18n.LocalAppStrings
 import com.example.model.DiscTemplateCategory
 import com.example.model.DiscTemplateId
 import com.example.model.DiscTemplateSpec
+import com.example.ui.theme.glassCardColors
+import com.example.ui.theme.liquidGlassRim
 
 @Composable
 fun TemplatesScreen(
@@ -71,7 +73,8 @@ fun TemplatesScreen(
 
         item {
             Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                modifier = Modifier.fillMaxWidth().liquidGlassRim(MaterialTheme.shapes.medium)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -105,11 +108,13 @@ fun TemplatesScreen(
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .liquidGlassRim(MaterialTheme.shapes.medium)
                     .testTag("template_${tpl.id.name.lowercase()}")
                     .clickable { onSelectTemplate(tpl) },
-                colors = CardDefaults.cardColors(
-                    containerColor = if (isActive) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.surfaceContainer
+                colors = glassCardColors(
+                    defaultContainerColor = if (isActive) MaterialTheme.colorScheme.primaryContainer
+                    else MaterialTheme.colorScheme.surfaceContainer,
+                    elevated = isActive
                 )
             ) {
                 Row(

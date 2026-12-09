@@ -19,6 +19,8 @@ import androidx.compose.ui.unit.dp
 import com.example.engine.CapacityCalculator
 import com.example.engine.DiscUtilsAnalysis
 import com.example.engine.DiscUtilsEngine
+import com.example.ui.theme.glassCardColors
+import com.example.ui.theme.liquidGlassRim
 
 @Composable
 fun DiscUtilsScreen(
@@ -82,7 +84,10 @@ fun DiscUtilsScreen(
         }
 
         if (analysis != null) {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+            Card(
+                colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.surfaceContainer),
+                modifier = Modifier.fillMaxWidth().liquidGlassRim(MaterialTheme.shapes.medium)
+            ) {
                 Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(analysis.detectedContainer, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(
@@ -127,7 +132,13 @@ fun DiscUtilsScreen(
             }
 
             // Sector Hex Inspector
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+            Card(
+                colors = glassCardColors(
+                    defaultContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    elevated = true
+                ),
+                modifier = Modifier.fillMaxWidth().liquidGlassRim(MaterialTheme.shapes.medium)
+            ) {
                 Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Sector Hex & ASCII Inspector", style = MaterialTheme.typography.titleMedium)
                     Row(
@@ -193,7 +204,10 @@ fun DiscUtilsScreen(
         }
 
         // Offline LBA <-> MSF <-> Byte Offset <-> CHS Calculator
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+        Card(
+            colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.surfaceContainer),
+            modifier = Modifier.fillMaxWidth().liquidGlassRim(MaterialTheme.shapes.medium)
+        ) {
             Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("LBA / MSF / Byte / CHS Calculator", style = MaterialTheme.typography.titleMedium)
                 Row(

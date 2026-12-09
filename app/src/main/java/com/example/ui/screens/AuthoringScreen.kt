@@ -769,7 +769,10 @@ private fun DiscContentTab(
             if (state.bootConfig.enabled && state.bootConfig.bootImageSource == null) {
                 item(key = "missing_boot_banner") {
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = LaserWarning.copy(alpha = 0.16f))
+                        colors = CardDefaults.cardColors(
+                            containerColor = LaserWarning.copy(alpha = 0.16f),
+                            contentColor = MaterialTheme.colorScheme.onSurface
+                        )
                     ) {
                         Row(
                             modifier = Modifier
@@ -909,6 +912,7 @@ private fun DiscContentTab(
                             if (audioTracksList.isNotEmpty()) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                                     shape = MaterialTheme.shapes.small
                                 ) {
                                     Row(
@@ -1247,7 +1251,8 @@ private fun DiscContentTab(
                     Card(
                         colors = CardDefaults.cardColors(
                             containerColor = if (firstIssue.severity == ValidationSeverity.ERROR)
-                                LaserError.copy(alpha = 0.14f) else LaserWarning.copy(alpha = 0.14f)
+                                LaserError.copy(alpha = 0.14f) else LaserWarning.copy(alpha = 0.14f),
+                            contentColor = MaterialTheme.colorScheme.onSurface
                         )
                     ) {
                         Row(
@@ -1875,7 +1880,10 @@ private fun BootAndOutputTab(
             state.isMixedAudioDataProject
         if (isMultiTrackAudioProject && !state.fsConfig.outputFormat.isRaw2352 && state.fsConfig.outputFormat != OutputImageFormat.NRG) {
             Card(
-                colors = CardDefaults.cardColors(containerColor = LaserWarning.copy(alpha = 0.16f)),
+                colors = CardDefaults.cardColors(
+                    containerColor = LaserWarning.copy(alpha = 0.16f),
+                    contentColor = MaterialTheme.colorScheme.onSurface
+                ),
                 modifier = Modifier.testTag("audio_iso_warning_card")
             ) {
                 Column(
@@ -2114,7 +2122,10 @@ private fun BootAndOutputTab(
                             candidates.take(3)
                         }
                         Card(
-                            colors = CardDefaults.cardColors(containerColor = LaserWarning.copy(alpha = 0.14f))
+                            colors = CardDefaults.cardColors(
+                                containerColor = LaserWarning.copy(alpha = 0.14f),
+                                contentColor = MaterialTheme.colorScheme.onSurface
+                            )
                         ) {
                             Column(
                                 modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -2803,7 +2814,9 @@ private fun CopyProtectionCard(
             .testTag("${testTagPrefix}_copy_protection_card"),
         colors = CardDefaults.cardColors(
             containerColor = if (enabled) MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f)
-            else MaterialTheme.colorScheme.surfaceContainerLow
+            else MaterialTheme.colorScheme.surfaceContainerLow,
+            contentColor = if (enabled) MaterialTheme.colorScheme.onTertiaryContainer
+            else MaterialTheme.colorScheme.onSurface
         )
     ) {
         Column(
@@ -2858,6 +2871,7 @@ private fun CopyProtectionCard(
                 Surface(
                     color = if (!outputFormat.isRaw2352) LaserWarning.copy(alpha = 0.16f)
                     else LaserSuccess.copy(alpha = 0.14f),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     shape = MaterialTheme.shapes.small
                 ) {
                     Column(

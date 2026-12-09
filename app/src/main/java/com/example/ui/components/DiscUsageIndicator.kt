@@ -26,6 +26,8 @@ import com.example.model.DiscCapacityStats
 import com.example.ui.theme.LaserError
 import com.example.ui.theme.LaserSuccess
 import com.example.ui.theme.LaserWarning
+import com.example.ui.theme.glassCardColors
+import com.example.ui.theme.liquidGlassRim
 
 /**
  * Reusable Compose indicator tracking total file sizes against target disc capacity
@@ -68,8 +70,9 @@ fun DiscUsageIndicator(
     Card(
         modifier = modifier
             .fillMaxWidth()
+            .liquidGlassRim(MaterialTheme.shapes.medium)
             .testTag("disc_usage_indicator"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.surfaceContainer),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
         Column(

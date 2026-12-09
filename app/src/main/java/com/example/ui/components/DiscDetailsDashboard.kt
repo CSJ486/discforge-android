@@ -21,6 +21,8 @@ import com.example.model.OpticalDiscType
 import com.example.ui.theme.LaserError
 import com.example.ui.theme.LaserSuccess
 import com.example.ui.theme.LaserWarning
+import com.example.ui.theme.glassCardColors
+import com.example.ui.theme.liquidGlassRim
 
 /**
  * Reusable 'Disc Details' dashboard card displaying optical metadata for a loaded disc image:
@@ -40,8 +42,9 @@ fun DiscDetailsDashboardCard(
         Card(
             modifier = modifier
                 .fillMaxWidth()
+                .liquidGlassRim(MaterialTheme.shapes.medium)
                 .testTag("disc_details_empty_card"),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+            colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.surfaceContainerLow)
         ) {
             Column(
                 modifier = Modifier
@@ -107,8 +110,12 @@ fun DiscDetailsDashboardCard(
     Card(
         modifier = modifier
             .fillMaxWidth()
+            .liquidGlassRim(MaterialTheme.shapes.medium)
             .testTag("disc_details_dashboard"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        colors = glassCardColors(
+            defaultContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            elevated = true
+        ),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column(

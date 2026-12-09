@@ -18,6 +18,8 @@ import com.example.engine.CapacityCalculator
 import com.example.engine.FloppyDiskEngine
 import com.example.engine.FloppyInputFile
 import com.example.model.FloppyPreset
+import com.example.ui.theme.glassCardColors
+import com.example.ui.theme.liquidGlassRim
 
 @Composable
 fun FloppyCreatorScreen(
@@ -67,7 +69,10 @@ fun FloppyCreatorScreen(
             }
         }
 
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+        Card(
+            colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.surfaceContainer),
+            modifier = Modifier.fillMaxWidth().liquidGlassRim(MaterialTheme.shapes.medium)
+        ) {
             Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Floppy Capacity Preset", style = MaterialTheme.typography.titleMedium)
                 FloppyPreset.entries.forEach { preset ->
@@ -129,7 +134,10 @@ fun FloppyCreatorScreen(
             }
         }
 
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+        Card(
+            colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.surfaceContainer),
+            modifier = Modifier.fillMaxWidth().liquidGlassRim(MaterialTheme.shapes.medium)
+        ) {
             Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("FAT12 Volume Parameters", style = MaterialTheme.typography.titleMedium)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -175,7 +183,10 @@ fun FloppyCreatorScreen(
             }
         }
 
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+        Card(
+            colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.surfaceContainer),
+            modifier = Modifier.fillMaxWidth().liquidGlassRim(MaterialTheme.shapes.medium)
+        ) {
             Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),

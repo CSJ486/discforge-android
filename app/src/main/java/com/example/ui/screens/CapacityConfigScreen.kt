@@ -19,6 +19,8 @@ import androidx.compose.ui.unit.dp
 import com.example.engine.CapacityCalculator
 import com.example.model.*
 import com.example.ui.components.DiscUsageIndicator
+import com.example.ui.theme.glassCardColors
+import com.example.ui.theme.liquidGlassRim
 import kotlin.math.roundToLong
 
 private enum class CustomEditField { CAPACITY, SECTORS }
@@ -133,7 +135,11 @@ fun CapacityConfigScreen(
 
             // Custom Capacity Builder for CD, DVD, Blu-ray & Custom
             Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
+                colors = glassCardColors(
+                    defaultContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    elevated = true
+                ),
+                modifier = Modifier.fillMaxWidth().liquidGlassRim(MaterialTheme.shapes.medium)
             ) {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -277,6 +283,7 @@ fun CapacityConfigScreen(
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .liquidGlassRim(MaterialTheme.shapes.medium)
                             .clickable {
                                 targetCategory = preset.category
                                 lastEditedField = CustomEditField.CAPACITY
@@ -289,9 +296,10 @@ fun CapacityConfigScreen(
                                 onApplyCapacity(nextConfig, labelDraft)
                             }
                             .testTag("capacity_preset_${preset.name.lowercase()}"),
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
-                            else MaterialTheme.colorScheme.surfaceContainer
+                        colors = glassCardColors(
+                            defaultContainerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surfaceContainer,
+                            elevated = selected
                         )
                     ) {
                         Row(
@@ -373,7 +381,10 @@ fun CapacityConfigScreen(
                 )
             }
 
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+            Card(
+                colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                modifier = Modifier.fillMaxWidth().liquidGlassRim(MaterialTheme.shapes.medium)
+            ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("Exact Telemetry", style = MaterialTheme.typography.titleSmall)
                     Text("Exact Capacity: ${capacityConfig.totalUserCapacityBytes} bytes", style = MaterialTheme.typography.labelSmall)

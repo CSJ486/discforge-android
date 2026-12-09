@@ -23,6 +23,8 @@ import com.example.model.ImageCreationProgress
 import com.example.ui.theme.LaserError
 import com.example.ui.theme.LaserSuccess
 import com.example.ui.theme.LaserWarning
+import com.example.ui.theme.glassCardColors
+import com.example.ui.theme.liquidGlassRim
 
 @Composable
 fun DiscCapacityMeterCard(
@@ -54,7 +56,11 @@ fun ImageBuildProgressDialog(
     ) {
         Card(
             shape = MaterialTheme.shapes.large,
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
+            colors = glassCardColors(
+                defaultContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                elevated = true
+            ),
+            modifier = Modifier.liquidGlassRim(MaterialTheme.shapes.large)
         ) {
             Column(
                 modifier = Modifier

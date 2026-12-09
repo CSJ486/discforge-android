@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -45,7 +46,11 @@ import com.example.storage.SafDocumentHelper
 import com.example.ui.components.ImageBuildProgressDialog
 import com.example.ui.screens.*
 import com.example.ui.theme.DiscForgeTheme
+import com.example.ui.theme.LiquidGlassBackdrop
+import com.example.ui.theme.LocalLiquidGlassConfig
 import com.example.ui.theme.ThemeMode
+import com.example.ui.theme.liquidGlassBarRim
+import com.example.ui.theme.liquidGlassRailRim
 import com.example.ui.viewmodel.AppDestination
 import com.example.ui.viewmodel.DiscForgeViewModel
 
@@ -90,7 +95,12 @@ class MainActivity : ComponentActivity() {
                 LocalAppStrings provides appStrings,
                 LocalLayoutDirection provides layoutDirection
             ) {
-                DiscForgeTheme(themeMode = settings.themeMode) {
+                DiscForgeTheme(
+                    themeMode = settings.themeMode,
+                    dynamicColor = settings.dynamicColorEnabled,
+                    liquidGlassEnabled = settings.liquidGlassEnabled,
+                    glassIntensity = settings.glassIntensity
+                ) {
                     DiscForgeApp(
                         viewModel = viewModel,
                         incomingUri = intent?.data
@@ -544,98 +554,139 @@ fun DiscForgeApp(
     )
     val primaryRoutes = remember { primaryNavItems.map { it.first.route }.toSet() }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val isWideScreen = maxWidth >= 700.dp
+    val glassConfig = LocalLiquidGlassConfig.current
 
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            snackbarHost = { SnackbarHost(snackbarHostState) },
-            topBar = {
-                TopAppBar(
-                    title = {
-                        val dest = AppDestination.entries.firstOrNull { it.route == currentRoute }
-                        val titleText = when (dest) {
-                            AppDestination.DASHBOARD -> strings.titleDashboard
-                            AppDestination.AUTHOR -> strings.titleAuthor
-                            AppDestination.EXPLORER -> strings.titleExplorer
-                            AppDestination.TEMPLATES -> strings.titleTemplates
-                            AppDestination.CAPACITY -> strings.titleCapacity
-                            AppDestination.PROPERTIES -> strings.titleDiscDetails
-                            AppDestination.FLOPPY_CREATOR -> strings.titleFloppyCreator
-                            AppDestination.CONVERTER -> strings.titleConverter
-                            AppDestination.DISCUTILS -> strings.titleDiscUtils
-                            AppDestination.SETTINGS -> strings.titleSettings
-                            AppDestination.ABOUT -> strings.titleAbout
-                            AppDestination.LICENSE -> strings.titleLicense
-                            AppDestination.OPEN_SOURCE_LICENSES -> strings.titleOssLicenses
-                            AppDestination.PRIVACY_POLICY -> strings.titlePrivacyPolicy
-                            null -> "DiscForge"
-                        }
-                        Text(titleText)
-                    },
-                    navigationIcon = {
-                        if (currentRoute !in primaryRoutes) {
-                            IconButton(
-                                onClick = { navController.popBackStack() },
-                                modifier = Modifier.testTag("top_back_button")
-                            ) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = strings.back)
-                            }
-                        }
-                    },
-                    actions = {
-                        val activeBuild = buildProgress
-                        if (activeBuild != null && isBuildDialogMinimized &&
-                            !activeBuild.isCompleted && !activeBuild.isCancelled && activeBuild.errorMessage == null
-                        ) {
-                            FilledTonalButton(
-                                onClick = viewModel::reopenBuildDialog,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                modifier = Modifier.testTag("top_resume_build_chip")
-                            ) {
-                                Text("Building ${(activeBuild.percentage * 100f).toInt()}%", style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
-                    }
-                )
-            },
-            bottomBar = {
-                if (!isWideScreen) {
-                    NavigationBar {
-                        primaryNavItems.forEach { (dest, icon, shortLabel) ->
-                            NavigationBarItem(
-                                selected = currentRoute == dest.route,
-                                onClick = { switchPrimaryTab(dest) },
-                                icon = { Icon(icon, contentDescription = shortLabel) },
-                                label = {
-                                    Text(
-                                        text = shortLabel,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                        fontSize = 11.sp
-                                    )
-                                },
-                                modifier = Modifier.testTag("nav_${dest.route}")
+    LiquidGlassBackdrop(modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val isWideScreen = maxWidth >= 700.dp
+
+            Scaffold(
+                modifier = Modifier.fillMaxSize(),
+                containerColor = if (glassConfig.enabled) Color.Transparent else MaterialTheme.colorScheme.background,
+                contentColor = MaterialTheme.colorScheme.onBackground,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                topBar = {
+                    TopAppBar(
+                        modifier = Modifier.liquidGlassBarRim(isTopBar = true),
+                        colors = if (glassConfig.enabled) {
+                            TopAppBarDefaults.topAppBarColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(
+                                    alpha = if (glassConfig.isDarkTheme) 0.66f else 0.76f
+                                ),
+                                scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(
+                                    alpha = if (glassConfig.isDarkTheme) 0.78f else 0.86f
+                                ),
+                                titleContentColor = MaterialTheme.colorScheme.onSurface,
+                                navigationIconContentColor = MaterialTheme.colorScheme.onSurface,
+                                actionIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        } else {
+                            TopAppBarDefaults.topAppBarColors()
+                        },
+                        title = {
+                            val dest = AppDestination.entries.firstOrNull { it.route == currentRoute }
+                            val titleText = when (dest) {
+                                AppDestination.DASHBOARD -> strings.titleDashboard
+                                AppDestination.AUTHOR -> strings.titleAuthor
+                                AppDestination.EXPLORER -> strings.titleExplorer
+                                AppDestination.TEMPLATES -> strings.titleTemplates
+                                AppDestination.CAPACITY -> strings.titleCapacity
+                                AppDestination.PROPERTIES -> strings.titleDiscDetails
+                                AppDestination.FLOPPY_CREATOR -> strings.titleFloppyCreator
+                                AppDestination.CONVERTER -> strings.titleConverter
+                                AppDestination.DISCUTILS -> strings.titleDiscUtils
+                                AppDestination.SETTINGS -> strings.titleSettings
+                                AppDestination.ABOUT -> strings.titleAbout
+                                AppDestination.LICENSE -> strings.titleLicense
+                                AppDestination.OPEN_SOURCE_LICENSES -> strings.titleOssLicenses
+                                AppDestination.PRIVACY_POLICY -> strings.titlePrivacyPolicy
+                                null -> "DiscForge"
+                            }
+                            Text(titleText)
+                        },
+                        navigationIcon = {
+                            if (currentRoute !in primaryRoutes) {
+                                IconButton(
+                                    onClick = { navController.popBackStack() },
+                                    modifier = Modifier.testTag("top_back_button")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = strings.back)
+                                }
+                            }
+                        },
+                        actions = {
+                            val activeBuild = buildProgress
+                            if (activeBuild != null && isBuildDialogMinimized &&
+                                !activeBuild.isCompleted && !activeBuild.isCancelled && activeBuild.errorMessage == null
+                            ) {
+                                FilledTonalButton(
+                                    onClick = viewModel::reopenBuildDialog,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.testTag("top_resume_build_chip")
+                                ) {
+                                    Text("Building ${(activeBuild.percentage * 100f).toInt()}%", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                    )
+                },
+                bottomBar = {
+                    if (!isWideScreen) {
+                        NavigationBar(
+                            modifier = Modifier.liquidGlassBarRim(isTopBar = false),
+                            containerColor = if (glassConfig.enabled) {
+                                MaterialTheme.colorScheme.surfaceContainer.copy(
+                                    alpha = if (glassConfig.isDarkTheme) 0.68f else 0.78f
+                                )
+                            } else {
+                                NavigationBarDefaults.containerColor
+                            },
+                            contentColor = MaterialTheme.colorScheme.onSurface
+                        ) {
+                            primaryNavItems.forEach { (dest, icon, shortLabel) ->
+                                NavigationBarItem(
+                                    selected = currentRoute == dest.route,
+                                    onClick = { switchPrimaryTab(dest) },
+                                    icon = { Icon(icon, contentDescription = shortLabel) },
+                                    label = {
+                                        Text(
+                                            text = shortLabel,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                            fontSize = 11.sp
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("nav_${dest.route}")
+                                )
+                            }
                         }
                     }
                 }
-            }
-        ) { innerPadding ->
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-            ) {
-                if (isWideScreen) {
-                    NavigationRail {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) { innerPadding ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    if (isWideScreen) {
+                        NavigationRail(
+                            modifier = Modifier.liquidGlassRailRim(),
+                            containerColor = if (glassConfig.enabled) {
+                                MaterialTheme.colorScheme.surfaceContainer.copy(
+                                    alpha = if (glassConfig.isDarkTheme) 0.66f else 0.76f
+                                )
+                            } else {
+                                NavigationRailDefaults.ContainerColor
+                            },
+                            contentColor = MaterialTheme.colorScheme.onSurface
                         ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
                             primaryNavItems.forEach { (dest, icon, shortLabel) ->
                                 NavigationRailItem(
                                     selected = currentRoute == dest.route,
@@ -1035,6 +1086,7 @@ fun DiscForgeApp(
                     }
                 }
             }
+        }
         }
     }
 

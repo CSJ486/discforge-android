@@ -28,6 +28,8 @@ import com.example.i18n.LocalAppStrings
 import com.example.model.ImageInspectionResult
 import com.example.ui.components.DiscDetailsDashboardCard
 import com.example.ui.components.DiscUsageIndicator
+import com.example.ui.theme.glassCardColors
+import com.example.ui.theme.liquidGlassRim
 import com.example.ui.viewmodel.AppDestination
 import com.example.ui.viewmodel.DiscProjectUiState
 
@@ -103,6 +105,7 @@ fun DashboardScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(190.dp)
+                    .liquidGlassRim(MaterialTheme.shapes.large, drawInnerSheen = false)
                     .clip(MaterialTheme.shapes.large)
             ) {
                 Image(
@@ -222,10 +225,11 @@ fun DashboardScreen(
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 104.dp)
+                            .liquidGlassRim(MaterialTheme.shapes.medium)
                             .testTag(item.testTag)
                             .clickable(onClick = item.onClick),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer
+                        colors = glassCardColors(
+                            defaultContainerColor = MaterialTheme.colorScheme.surfaceContainer
                         )
                     ) {
                         Column(
