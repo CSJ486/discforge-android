@@ -19,8 +19,7 @@ import androidx.compose.ui.unit.dp
 import com.example.engine.CapacityCalculator
 import com.example.model.*
 import com.example.ui.components.DiscUsageIndicator
-import com.example.ui.theme.glassCardColors
-import com.example.ui.theme.liquidGlassRim
+import com.example.ui.theme.LocalContentBarPadding
 import kotlin.math.roundToLong
 
 private enum class CustomEditField { CAPACITY, SECTORS }
@@ -110,12 +109,19 @@ fun CapacityConfigScreen(
         )
     }
 
+    val barPadding = LocalContentBarPadding.current
+
     Column(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
+                .padding(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = barPadding.calculateTopPadding() + 16.dp,
+                    bottom = 16.dp
+                ),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text("Optical Disc Capacity Configuration", style = MaterialTheme.typography.headlineSmall)
@@ -135,11 +141,11 @@ fun CapacityConfigScreen(
 
             // Custom Capacity Builder for CD, DVD, Blu-ray & Custom
             Card(
-                colors = glassCardColors(
-                    defaultContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    elevated = true
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface
                 ),
-                modifier = Modifier.fillMaxWidth().liquidGlassRim(MaterialTheme.shapes.medium)
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -283,7 +289,6 @@ fun CapacityConfigScreen(
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .liquidGlassRim(MaterialTheme.shapes.medium)
                             .clickable {
                                 targetCategory = preset.category
                                 lastEditedField = CustomEditField.CAPACITY
@@ -296,10 +301,11 @@ fun CapacityConfigScreen(
                                 onApplyCapacity(nextConfig, labelDraft)
                             }
                             .testTag("capacity_preset_${preset.name.lowercase()}"),
-                        colors = glassCardColors(
-                            defaultContainerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
                             else MaterialTheme.colorScheme.surfaceContainer,
-                            elevated = selected
+                            contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                            else MaterialTheme.colorScheme.onSurface
                         )
                     ) {
                         Row(
@@ -382,8 +388,11 @@ fun CapacityConfigScreen(
             }
 
             Card(
-                colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                modifier = Modifier.fillMaxWidth().liquidGlassRim(MaterialTheme.shapes.medium)
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    contentColor = MaterialTheme.colorScheme.onSurface
+                ),
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("Exact Telemetry", style = MaterialTheme.typography.titleSmall)
@@ -404,7 +413,12 @@ fun CapacityConfigScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 10.dp,
+                        bottom = barPadding.calculateBottomPadding() + 10.dp
+                    ),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {

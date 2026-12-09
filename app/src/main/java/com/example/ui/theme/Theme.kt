@@ -85,9 +85,6 @@ enum class ThemeMode {
 fun DiscForgeTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     dynamicColor: Boolean = true,
-    liquidGlassEnabled: Boolean = true,
-    glassIntensity: GlassIntensity = GlassIntensity.BALANCED,
-    animationStyle: UiAnimationStyle = UiAnimationStyle.FLUID,
     content: @Composable () -> Unit
 ) {
     val darkTheme = when (themeMode) {
@@ -117,28 +114,15 @@ fun DiscForgeTheme(
         }
     }
 
-    val glassConfig = LiquidGlassConfig(
-        enabled = liquidGlassEnabled,
-        dynamicColorEnabled = dynamicColor,
-        isDarkTheme = darkTheme,
-        intensity = glassIntensity
-    )
-    val animationConfig = UiAnimationConfig(style = animationStyle)
-
-    CompositionLocalProvider(
-        LocalLiquidGlassConfig provides glassConfig,
-        LocalUiAnimationConfig provides animationConfig
+    MaterialTheme(
+        colorScheme = colorScheme,
+        typography = DiscForgeTypography,
+        shapes = DiscForgeShapes
     ) {
-        MaterialTheme(
-            colorScheme = colorScheme,
-            typography = DiscForgeTypography,
-            shapes = DiscForgeShapes
+        CompositionLocalProvider(
+            LocalContentColor provides colorScheme.onBackground
         ) {
-            CompositionLocalProvider(
-                LocalContentColor provides colorScheme.onBackground
-            ) {
-                content()
-            }
+            content()
         }
     }
 }

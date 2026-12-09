@@ -47,8 +47,7 @@ import com.example.model.DiscConvertFormat
 import com.example.model.Iso9660Level
 import com.example.model.ParsedCueOrCcdSheet
 import com.example.model.UdfRevision
-import com.example.ui.theme.glassCardColors
-import com.example.ui.theme.liquidGlassRim
+import com.example.ui.theme.LocalContentBarPadding
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -103,19 +102,25 @@ fun DiscConverterScreen(
         !isConverting
 
     val activeFormatText = conv.formatText(targetFormat)
+    val barPadding = LocalContentBarPadding.current
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+            .padding(
+                start = 16.dp,
+                end = 16.dp,
+                top = barPadding.calculateTopPadding() + 16.dp,
+                bottom = barPadding.calculateBottomPadding() + 16.dp
+            ),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // Hero Banner
         Surface(
             shape = RoundedCornerShape(18.dp),
             tonalElevation = 2.dp,
-            modifier = Modifier.fillMaxWidth().liquidGlassRim(RoundedCornerShape(18.dp))
+            modifier = Modifier.fillMaxWidth()
         ) {
             Box(
                 modifier = Modifier
@@ -157,8 +162,8 @@ fun DiscConverterScreen(
 
         // 1. Source Disc Image Card
         Card(
-            colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.surfaceContainer),
-            modifier = Modifier.fillMaxWidth().liquidGlassRim(MaterialTheme.shapes.medium)
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            modifier = Modifier.fillMaxWidth()
         ) {
             Column(
                 modifier = Modifier
@@ -462,8 +467,8 @@ fun DiscConverterScreen(
 
         // 2. Output Format Card (Grouped by Filesystem vs Container/Raw)
         Card(
-            colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.surfaceContainer),
-            modifier = Modifier.fillMaxWidth().liquidGlassRim(MaterialTheme.shapes.medium)
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            modifier = Modifier.fillMaxWidth()
         ) {
             Column(
                 modifier = Modifier
@@ -641,8 +646,8 @@ fun DiscConverterScreen(
 
         // 3. Conversion Options Card
         Card(
-            colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.surfaceContainer),
-            modifier = Modifier.fillMaxWidth().liquidGlassRim(MaterialTheme.shapes.medium)
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            modifier = Modifier.fillMaxWidth()
         ) {
             Column(
                 modifier = Modifier
@@ -1055,11 +1060,8 @@ fun DiscConverterScreen(
         // Progress Card
         if (isConverting) {
             Card(
-                colors = glassCardColors(
-                    defaultContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    elevated = true
-                ),
-                modifier = Modifier.fillMaxWidth().liquidGlassRim(MaterialTheme.shapes.medium)
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
                     modifier = Modifier
@@ -1115,13 +1117,9 @@ fun DiscConverterScreen(
         // Conversion Report & Sidecar Preview Card
         lastReport?.let { report ->
             Card(
-                colors = glassCardColors(
-                    defaultContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    elevated = true
-                ),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .liquidGlassRim(MaterialTheme.shapes.medium)
                     .testTag("converter_report_card")
             ) {
                 Column(

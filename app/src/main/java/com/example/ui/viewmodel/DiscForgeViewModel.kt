@@ -1426,26 +1426,32 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun moveEntry(entryId: String, destinationFolderId: String) {
         val state = _projectState.value
-        val sourceFolder = DiscTreeManager.findFolder(state.rootFolder, state.currentFolderId)
-        val entry = sourceFolder?.children?.firstOrNull { it.id == entryId }
-        val existingInDest = entry?.let {
-            DiscTreeManager.findEntryInFolderByName(state.rootFolder, destinationFolderId, it.name)
-                ?.takeIf { found -> found.id != entryId }
+        val entry = DiscTreeManager.findEntry(state.rootFolder, entryId) ?: return
+        val currentParentId = DiscTreeManager.findParentFolder(state.rootFolder, entryId)?.id ?: entry.parentId
+        if (entryId == state.rootFolder.id || entryId == destinationFolderId || currentParentId == destinationFolderId) {
+            return
         }
+        if (entry is DiscFolder && DiscTreeManager.isDescendant(entry, destinationFolderId)) {
+            return
+        }
+        val destFolder = DiscTreeManager.findFolder(state.rootFolder, destinationFolderId) ?: return
+        val destDisplay = if (destFolder.parentId == null) "Root Optical Disc (/)" else destFolder.name
+        val existingInDest = DiscTreeManager.findEntryInFolderByName(state.rootFolder, destinationFolderId, entry.name)
+            ?.takeIf { found -> found.id != entryId }
         if (existingInDest == null) {
             _projectState.update { s ->
                 var newRoot = DiscTreeManager.moveEntry(s.rootFolder, entryId, destinationFolderId)
                 if (s.activeTemplate?.id == DiscTemplateId.VCD_2_0) {
                     newRoot = VcdAuthoringEngine.regenerateVcdControlFiles(newRoot, s.metadata.volumeLabel)
                 }
-                s.withSyncedCue(newRoot)
+                s.withSyncedCue(newRoot).copy(statusBanner = "Moved \"${entry.name}\" to $destDisplay.")
             }
             return
         }
         viewModelScope.launch {
             val action = requestConflictDecision(
                 filename = entry.name,
-                targetLocation = DiscTreeManager.findFolder(state.rootFolder, destinationFolderId)?.name ?: "ROOT",
+                targetLocation = destDisplay,
                 detailMessage = "\"${entry.name}\" already exists in destination folder. Choose Overwrite, Copy, or Cancel."
             ).action
             if (action == FileConflictAction.CANCEL) return@launch
@@ -1460,7 +1466,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 if (s.activeTemplate?.id == DiscTemplateId.VCD_2_0) {
                     newRoot = VcdAuthoringEngine.regenerateVcdControlFiles(newRoot, s.metadata.volumeLabel)
                 }
-                s.withSyncedCue(newRoot)
+                s.withSyncedCue(newRoot).copy(statusBanner = "Moved \"${entry.name}\" to $destDisplay.")
             }
         }
     }

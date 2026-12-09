@@ -14,17 +14,19 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.engine.CapacityCalculator
 import com.example.model.DiscCapacityConfig
 import com.example.model.DiscCapacityStats
 import com.example.model.ImageCreationProgress
+import com.example.ui.theme.ApplyWindowBackdropBlur
 import com.example.ui.theme.LaserError
 import com.example.ui.theme.LaserSuccess
 import com.example.ui.theme.LaserWarning
-import com.example.ui.theme.glassCardColors
-import com.example.ui.theme.liquidGlassRim
+import com.example.ui.theme.LocalBackdropCapture
+import com.example.ui.theme.TranslucentBlurFullscreenOverlay
 
 @Composable
 fun DiscCapacityMeterCard(
@@ -49,18 +51,18 @@ fun ImageBuildProgressDialog(
     onMinimize: (() -> Unit)? = null
 ) {
     val isFinished = progress.isCompleted || progress.isCancelled || progress.errorMessage != null
+    val hasCapture = LocalBackdropCapture.current != null
+    val isDark = isSystemInDarkTheme()
 
-    Dialog(
-        onDismissRequest = { if (isFinished) onDismiss() },
-        properties = DialogProperties(dismissOnBackPress = isFinished, dismissOnClickOutside = false)
-    ) {
+    val cardContent: @Composable () -> Unit = {
         Card(
-            shape = MaterialTheme.shapes.large,
-            colors = glassCardColors(
-                defaultContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                elevated = true
+            shape = MaterialTheme.shapes.extraLarge,
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurface
             ),
-            modifier = Modifier.liquidGlassRim(MaterialTheme.shapes.large)
+            elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
+            modifier = Modifier.widthIn(max = 520.dp)
         ) {
             Column(
                 modifier = Modifier
@@ -174,6 +176,28 @@ fun ImageBuildProgressDialog(
                     }
                 }
             }
+        }
+    }
+
+    if (hasCapture) {
+        TranslucentBlurFullscreenOverlay(
+            visible = true,
+            isDarkTheme = isDark,
+            onDismiss = { if (isFinished) onDismiss() },
+            dismissOnBackdropClick = false
+        ) {
+            cardContent()
+        }
+    } else {
+        Dialog(
+            onDismissRequest = { if (isFinished) onDismiss() },
+            properties = DialogProperties(
+                dismissOnBackPress = isFinished,
+                dismissOnClickOutside = false
+            )
+        ) {
+            ApplyWindowBackdropBlur()
+            cardContent()
         }
     }
 }

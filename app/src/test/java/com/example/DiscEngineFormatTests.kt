@@ -3153,67 +3153,84 @@ class DiscEngineFormatTests {
     }
 
     @Test
-    fun `liquid glass settings default enabled and all 26 languages localize glass controls`() {
+    fun `app settings preserve themeMode and dynamicColor defaults cleanly`() {
         val defaults = com.example.storage.AppSettings()
-        assertTrue(defaults.liquidGlassEnabled)
+        assertEquals(com.example.ui.theme.ThemeMode.SYSTEM, defaults.themeMode)
         assertTrue(defaults.dynamicColorEnabled)
-        assertEquals(com.example.ui.theme.GlassIntensity.BALANCED, defaults.glassIntensity)
-        assertEquals(3, com.example.ui.theme.GlassIntensity.entries.size)
-        assertFalse(defaults.copy(liquidGlassEnabled = false, dynamicColorEnabled = false).liquidGlassEnabled)
+        assertFalse(defaults.copy(dynamicColorEnabled = false).dynamicColorEnabled)
 
         val concreteLanguages = AppLanguage.entries.filter { it != AppLanguage.SYSTEM }
         assertEquals(26, concreteLanguages.size)
         concreteLanguages.forEach { lang ->
             val strings = AppLocalization.stringsFor(lang)
-            assertTrue("Missing liquidGlassTitle for ${lang.code}", strings.liquidGlassTitle.isNotBlank())
-            assertTrue("Missing liquidGlassDesc for ${lang.code}", strings.liquidGlassDesc.isNotBlank())
             assertTrue("Missing dynamicColorTitle for ${lang.code}", strings.dynamicColorTitle.isNotBlank())
             assertTrue("Missing dynamicColorDesc for ${lang.code}", strings.dynamicColorDesc.isNotBlank())
-            assertTrue("Missing glassPreviewTitle for ${lang.code}", strings.glassPreviewTitle.isNotBlank())
-            assertTrue("Missing glassPreviewActive for ${lang.code}", strings.glassPreviewActive.isNotBlank())
-            assertTrue("Missing glassPreviewOff for ${lang.code}", strings.glassPreviewOff.isNotBlank())
-            assertTrue("Missing glassIntensityLabel for ${lang.code}", strings.glassIntensityLabel.isNotBlank())
-            assertTrue("Missing glassIntensitySubtle for ${lang.code}", strings.glassIntensitySubtle.isNotBlank())
-            assertTrue("Missing glassIntensityBalanced for ${lang.code}", strings.glassIntensityBalanced.isNotBlank())
-            assertTrue("Missing glassIntensityFrosted for ${lang.code}", strings.glassIntensityFrosted.isNotBlank())
         }
     }
 
     @Test
-    fun `ui animation style defaults config and all 26 languages localize animation controls`() {
-        val defaults = com.example.storage.AppSettings()
-        assertEquals(com.example.ui.theme.UiAnimationStyle.FLUID, defaults.animationStyle)
-        assertEquals(4, com.example.ui.theme.UiAnimationStyle.entries.size)
+    fun `author drag and drop moveEntry moves files and folders into target folder or root optical disc`() {
+        val fileA = com.example.model.DiscFile(
+            id = "file_a",
+            name = "setup.exe",
+            extension = "EXE",
+            source = com.example.model.FileContentSource.InMemoryBytes(byteArrayOf(1, 2, 3)),
+            parentId = "root"
+        )
+        val fileNested = com.example.model.DiscFile(
+            id = "file_nested",
+            name = "readme.txt",
+            extension = "TXT",
+            source = com.example.model.FileContentSource.InMemoryBytes(byteArrayOf(4, 5)),
+            parentId = "dir_sub"
+        )
+        val subFolder = com.example.model.DiscFolder(
+            id = "dir_sub",
+            name = "DOCS",
+            parentId = "dir_main",
+            children = listOf(fileNested)
+        )
+        val mainFolder = com.example.model.DiscFolder(
+            id = "dir_main",
+            name = "ASSETS",
+            parentId = "root",
+            children = listOf(subFolder)
+        )
+        val root = com.example.model.DiscFolder(
+            id = "root",
+            name = "DISC_ROOT",
+            parentId = null,
+            children = listOf(fileA, mainFolder)
+        )
 
-        val offCfg = com.example.ui.theme.UiAnimationConfig(com.example.ui.theme.UiAnimationStyle.OFF)
-        assertFalse(offCfg.enabled)
-        assertEquals(0, offCfg.navDurationMillis)
-        assertEquals(1f, offCfg.pressedScale)
-        assertEquals(0f, offCfg.backdropDriftMultiplier)
+        // Move root file into subfolder DOCS
+        val afterMoveToSub = com.example.engine.DiscTreeManager.moveEntry(root, "file_a", "dir_sub")
+        assertNull(afterMoveToSub.children.firstOrNull { it.id == "file_a" })
+        val movedFileInSub = com.example.engine.DiscTreeManager.findFolder(afterMoveToSub, "dir_sub")
+            ?.children?.firstOrNull { it.id == "file_a" }
+        assertNotNull(movedFileInSub)
+        assertEquals("dir_sub", movedFileInSub!!.parentId)
 
-        val fluidCfg = com.example.ui.theme.UiAnimationConfig(com.example.ui.theme.UiAnimationStyle.FLUID)
-        assertTrue(fluidCfg.enabled)
-        assertTrue(fluidCfg.navDurationMillis > 0)
-        assertTrue(fluidCfg.pressedScale < 1f)
-        assertEquals(1.0f, fluidCfg.backdropDriftMultiplier)
+        // Move nested file directly to Root Optical Disc ("root") on release
+        val afterMoveToRoot = com.example.engine.DiscTreeManager.moveEntry(afterMoveToSub, "file_nested", "root")
+        val movedToRoot = afterMoveToRoot.children.firstOrNull { it.id == "file_nested" }
+        assertNotNull(movedToRoot)
+        assertEquals("root", movedToRoot!!.parentId)
+        assertNull(
+            com.example.engine.DiscTreeManager.findFolder(afterMoveToRoot, "dir_sub")
+                ?.children?.firstOrNull { it.id == "file_nested" }
+        )
 
-        val expressiveCfg = com.example.ui.theme.UiAnimationConfig(com.example.ui.theme.UiAnimationStyle.EXPRESSIVE)
-        assertTrue(expressiveCfg.enabled)
-        assertTrue(expressiveCfg.navDurationMillis > fluidCfg.navDurationMillis)
-        assertTrue(expressiveCfg.pressedScale < fluidCfg.pressedScale)
-        assertTrue(expressiveCfg.backdropDriftMultiplier > fluidCfg.backdropDriftMultiplier)
+        // Move folder DOCS from ASSETS directly to Root Optical Disc ("root")
+        val afterFolderMove = com.example.engine.DiscTreeManager.moveEntry(afterMoveToRoot, "dir_sub", "root")
+        assertNotNull(afterFolderMove.children.firstOrNull { it.id == "dir_sub" })
+        assertTrue(
+            com.example.engine.DiscTreeManager.findFolder(afterFolderMove, "dir_main")
+                ?.children?.none { it.id == "dir_sub" } == true
+        )
 
-        val concreteLanguages = AppLanguage.entries.filter { it != AppLanguage.SYSTEM }
-        assertEquals(26, concreteLanguages.size)
-        concreteLanguages.forEach { lang ->
-            val strings = AppLocalization.stringsFor(lang)
-            assertTrue("Missing animationStyleTitle for ${lang.code}", strings.animationStyleTitle.isNotBlank())
-            assertTrue("Missing animationStyleDesc for ${lang.code}", strings.animationStyleDesc.isNotBlank())
-            assertTrue("Missing animOff for ${lang.code}", strings.animOff.isNotBlank())
-            assertTrue("Missing animSubtle for ${lang.code}", strings.animSubtle.isNotBlank())
-            assertTrue("Missing animFluid for ${lang.code}", strings.animFluid.isNotBlank())
-            assertTrue("Missing animExpressive for ${lang.code}", strings.animExpressive.isNotBlank())
-            assertTrue("Missing animPreviewHint for ${lang.code}", strings.animPreviewHint.isNotBlank())
-        }
+        // Guard: moving a folder into itself or a descendant is a safe no-op
+        val selfGuard = com.example.engine.DiscTreeManager.moveEntry(afterMoveToRoot, "dir_main", "dir_sub")
+        assertEquals(afterMoveToRoot, selfGuard)
     }
 }

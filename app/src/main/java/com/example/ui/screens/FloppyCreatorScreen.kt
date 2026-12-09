@@ -18,8 +18,7 @@ import com.example.engine.CapacityCalculator
 import com.example.engine.FloppyDiskEngine
 import com.example.engine.FloppyInputFile
 import com.example.model.FloppyPreset
-import com.example.ui.theme.glassCardColors
-import com.example.ui.theme.liquidGlassRim
+import com.example.ui.theme.LocalContentBarPadding
 
 @Composable
 fun FloppyCreatorScreen(
@@ -49,11 +48,18 @@ fun FloppyCreatorScreen(
     }
     val usedBytes = remember(attachedFiles) { attachedFiles.sumOf { it.source.sizeBytes } }
 
+    val barPadding = LocalContentBarPadding.current
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+            .padding(
+                start = 16.dp,
+                end = 16.dp,
+                top = barPadding.calculateTopPadding() + 16.dp,
+                bottom = barPadding.calculateBottomPadding() + 16.dp
+            ),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text("Floppy Disk Creator (FAT12 .img / .ima)", style = MaterialTheme.typography.headlineSmall)
@@ -70,8 +76,11 @@ fun FloppyCreatorScreen(
         }
 
         Card(
-            colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.surfaceContainer),
-            modifier = Modifier.fillMaxWidth().liquidGlassRim(MaterialTheme.shapes.medium)
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                contentColor = MaterialTheme.colorScheme.onSurface
+            ),
+            modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Floppy Capacity Preset", style = MaterialTheme.typography.titleMedium)
@@ -135,8 +144,11 @@ fun FloppyCreatorScreen(
         }
 
         Card(
-            colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.surfaceContainer),
-            modifier = Modifier.fillMaxWidth().liquidGlassRim(MaterialTheme.shapes.medium)
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                contentColor = MaterialTheme.colorScheme.onSurface
+            ),
+            modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("FAT12 Volume Parameters", style = MaterialTheme.typography.titleMedium)
@@ -184,8 +196,11 @@ fun FloppyCreatorScreen(
         }
 
         Card(
-            colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.surfaceContainer),
-            modifier = Modifier.fillMaxWidth().liquidGlassRim(MaterialTheme.shapes.medium)
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                contentColor = MaterialTheme.colorScheme.onSurface
+            ),
+            modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(

@@ -159,6 +159,8 @@ object DiscTreeManager {
     fun moveEntry(root: DiscFolder, entryId: String, destinationFolderId: String): DiscFolder {
         if (entryId == root.id || entryId == destinationFolderId) return root
         val entry = findEntry(root, entryId) ?: return root
+        val currentParentId = findParentFolder(root, entryId)?.id ?: entry.parentId
+        if (currentParentId == destinationFolderId) return root
         if (entry is DiscFolder && isDescendant(entry, destinationFolderId)) {
             return root // Cannot move folder into itself/descendant
         }
@@ -237,7 +239,7 @@ object DiscTreeManager {
         return total
     }
 
-    private fun findEntry(root: DiscFolder, entryId: String): DiscEntry? {
+    fun findEntry(root: DiscFolder, entryId: String): DiscEntry? {
         for (child in root.children) {
             if (child.id == entryId) return child
             if (child is DiscFolder) {
@@ -248,7 +250,18 @@ object DiscTreeManager {
         return null
     }
 
-    private fun isDescendant(folder: DiscFolder, candidateId: String): Boolean {
+    fun findParentFolder(root: DiscFolder, entryId: String): DiscFolder? {
+        for (child in root.children) {
+            if (child.id == entryId) return root
+            if (child is DiscFolder) {
+                val found = findParentFolder(child, entryId)
+                if (found != null) return found
+            }
+        }
+        return null
+    }
+
+    fun isDescendant(folder: DiscFolder, candidateId: String): Boolean {
         if (folder.id == candidateId) return true
         return folder.children.filterIsInstance<DiscFolder>().any { isDescendant(it, candidateId) }
     }

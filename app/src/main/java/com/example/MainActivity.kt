@@ -13,6 +13,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -22,15 +23,25 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -45,17 +56,13 @@ import com.example.service.DiscNotificationHelper
 import com.example.storage.SafDocumentHelper
 import com.example.ui.components.ImageBuildProgressDialog
 import com.example.ui.screens.*
+import com.example.ui.theme.BackdropCaptureState
 import com.example.ui.theme.DiscForgeTheme
-import com.example.ui.theme.LiquidGlassBackdrop
-import com.example.ui.theme.LocalLiquidGlassConfig
-import com.example.ui.theme.LocalUiAnimationConfig
+import com.example.ui.theme.LocalBackdropCapture
+import com.example.ui.theme.LocalContentBarPadding
 import com.example.ui.theme.ThemeMode
-import com.example.ui.theme.discEnterTransition
-import com.example.ui.theme.discExitTransition
-import com.example.ui.theme.discPopEnterTransition
-import com.example.ui.theme.discPopExitTransition
-import com.example.ui.theme.liquidGlassBarRim
-import com.example.ui.theme.liquidGlassRailRim
+import com.example.ui.theme.TranslucentBlurAppBarSurface
+import com.example.ui.theme.TranslucentBlurFullscreenOverlay
 import com.example.ui.viewmodel.AppDestination
 import com.example.ui.viewmodel.DiscForgeViewModel
 
@@ -102,10 +109,7 @@ class MainActivity : ComponentActivity() {
             ) {
                 DiscForgeTheme(
                     themeMode = settings.themeMode,
-                    dynamicColor = settings.dynamicColorEnabled,
-                    liquidGlassEnabled = settings.liquidGlassEnabled,
-                    glassIntensity = settings.glassIntensity,
-                    animationStyle = settings.animationStyle
+                    dynamicColor = settings.dynamicColorEnabled
                 ) {
                     DiscForgeApp(
                         viewModel = viewModel,
@@ -560,162 +564,97 @@ fun DiscForgeApp(
     )
     val primaryRoutes = remember { primaryNavItems.map { it.first.route }.toSet() }
 
-    val glassConfig = LocalLiquidGlassConfig.current
-    val animConfig = LocalUiAnimationConfig.current
+    val isDarkTheme = when (settings.themeMode) {
+        ThemeMode.SYSTEM -> isSystemInDarkTheme()
+        ThemeMode.DARK -> true
+        ThemeMode.LIGHT -> false
+    }
+    val density = LocalDensity.current
+    val contentLayer = rememberGraphicsLayer()
+    var contentOriginInWindow by remember { mutableStateOf(Offset.Zero) }
+    val backdropCapture = remember(contentLayer) {
+        BackdropCaptureState(
+            layer = contentLayer,
+            rootOriginProvider = { contentOriginInWindow }
+        )
+    }
 
-    LiquidGlassBackdrop(modifier = Modifier.fillMaxSize()) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    var topBarHeightPx by remember { mutableIntStateOf(0) }
+    var bottomBarHeightPx by remember { mutableIntStateOf(0) }
+    val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBarBottomDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val effectiveTopPadding = if (topBarHeightPx > 0) {
+        with(density) { topBarHeightPx.toDp() }
+    } else {
+        statusBarTopDp + 64.dp
+    }
+
+    CompositionLocalProvider(LocalBackdropCapture provides backdropCapture) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+        ) {
             val isWideScreen = maxWidth >= 700.dp
+            val effectiveBottomPadding = if (isWideScreen) {
+                navBarBottomDp
+            } else if (bottomBarHeightPx > 0) {
+                with(density) { bottomBarHeightPx.toDp() }
+            } else {
+                navBarBottomDp + 80.dp
+            }
+            val barPadding = remember(effectiveTopPadding, effectiveBottomPadding) {
+                PaddingValues(top = effectiveTopPadding, bottom = effectiveBottomPadding)
+            }
 
-            Scaffold(
-                modifier = Modifier.fillMaxSize(),
-                containerColor = if (glassConfig.enabled) Color.Transparent else MaterialTheme.colorScheme.background,
-                contentColor = MaterialTheme.colorScheme.onBackground,
-                snackbarHost = { SnackbarHost(snackbarHostState) },
-                topBar = {
-                    TopAppBar(
-                        modifier = Modifier.liquidGlassBarRim(isTopBar = true),
-                        colors = if (glassConfig.enabled) {
-                            TopAppBarDefaults.topAppBarColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(
-                                    alpha = if (glassConfig.isDarkTheme) 0.66f else 0.76f
-                                ),
-                                scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(
-                                    alpha = if (glassConfig.isDarkTheme) 0.78f else 0.86f
-                                ),
-                                titleContentColor = MaterialTheme.colorScheme.onSurface,
-                                navigationIconContentColor = MaterialTheme.colorScheme.onSurface,
-                                actionIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        } else {
-                            TopAppBarDefaults.topAppBarColors()
-                        },
-                        title = {
-                            val dest = AppDestination.entries.firstOrNull { it.route == currentRoute }
-                            val titleText = when (dest) {
-                                AppDestination.DASHBOARD -> strings.titleDashboard
-                                AppDestination.AUTHOR -> strings.titleAuthor
-                                AppDestination.EXPLORER -> strings.titleExplorer
-                                AppDestination.TEMPLATES -> strings.titleTemplates
-                                AppDestination.CAPACITY -> strings.titleCapacity
-                                AppDestination.PROPERTIES -> strings.titleDiscDetails
-                                AppDestination.FLOPPY_CREATOR -> strings.titleFloppyCreator
-                                AppDestination.CONVERTER -> strings.titleConverter
-                                AppDestination.DISCUTILS -> strings.titleDiscUtils
-                                AppDestination.SETTINGS -> strings.titleSettings
-                                AppDestination.ABOUT -> strings.titleAbout
-                                AppDestination.LICENSE -> strings.titleLicense
-                                AppDestination.OPEN_SOURCE_LICENSES -> strings.titleOssLicenses
-                                AppDestination.PRIVACY_POLICY -> strings.titlePrivacyPolicy
-                                null -> "DiscForge"
-                            }
-                            Text(titleText)
-                        },
-                        navigationIcon = {
-                            if (currentRoute !in primaryRoutes) {
-                                IconButton(
-                                    onClick = { navController.popBackStack() },
-                                    modifier = Modifier.testTag("top_back_button")
-                                ) {
-                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = strings.back)
-                                }
-                            }
-                        },
-                        actions = {
-                            val activeBuild = buildProgress
-                            if (activeBuild != null && isBuildDialogMinimized &&
-                                !activeBuild.isCompleted && !activeBuild.isCancelled && activeBuild.errorMessage == null
-                            ) {
-                                FilledTonalButton(
-                                    onClick = viewModel::reopenBuildDialog,
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    modifier = Modifier.testTag("top_resume_build_chip")
-                                ) {
-                                    Text("Building ${(activeBuild.percentage * 100f).toInt()}%", style = MaterialTheme.typography.labelMedium)
-                                }
-                            }
+            // Underlying scrollable content captured once per draw pass for live app-bar & overlay blur
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onGloballyPositioned { coords ->
+                        if (coords.isAttached) {
+                            contentOriginInWindow = coords.positionInWindow()
                         }
-                    )
-                },
-                bottomBar = {
-                    if (!isWideScreen) {
-                        NavigationBar(
-                            modifier = Modifier.liquidGlassBarRim(isTopBar = false),
-                            containerColor = if (glassConfig.enabled) {
-                                MaterialTheme.colorScheme.surfaceContainer.copy(
-                                    alpha = if (glassConfig.isDarkTheme) 0.68f else 0.78f
-                                )
-                            } else {
-                                NavigationBarDefaults.containerColor
-                            },
-                            contentColor = MaterialTheme.colorScheme.onSurface
-                        ) {
-                            primaryNavItems.forEach { (dest, icon, shortLabel) ->
-                                NavigationBarItem(
-                                    selected = currentRoute == dest.route,
-                                    onClick = { switchPrimaryTab(dest) },
-                                    icon = { Icon(icon, contentDescription = shortLabel) },
-                                    label = {
-                                        Text(
-                                            text = shortLabel,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis,
-                                            fontSize = 11.sp
+                    }
+                    .drawWithContent {
+                        contentLayer.record {
+                            this@drawWithContent.drawContent()
+                        }
+                        drawLayer(contentLayer)
+                    }
+            ) {
+                CompositionLocalProvider(LocalContentBarPadding provides barPadding) {
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        if (isWideScreen) {
+                            NavigationRail(
+                                modifier = Modifier.padding(top = effectiveTopPadding),
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                contentColor = MaterialTheme.colorScheme.onSurface
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    primaryNavItems.forEach { (dest, icon, shortLabel) ->
+                                        NavigationRailItem(
+                                            selected = currentRoute == dest.route,
+                                            onClick = { switchPrimaryTab(dest) },
+                                            icon = { Icon(icon, contentDescription = shortLabel) },
+                                            label = { Text(shortLabel) },
+                                            modifier = Modifier.testTag("rail_${dest.route}")
                                         )
-                                    },
-                                    modifier = Modifier.testTag("nav_${dest.route}")
-                                )
+                                    }
+                                }
                             }
                         }
-                    }
-                }
-            ) { innerPadding ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                ) {
-                    if (isWideScreen) {
-                        NavigationRail(
-                            modifier = Modifier.liquidGlassRailRim(),
-                            containerColor = if (glassConfig.enabled) {
-                                MaterialTheme.colorScheme.surfaceContainer.copy(
-                                    alpha = if (glassConfig.isDarkTheme) 0.66f else 0.76f
-                                )
-                            } else {
-                                NavigationRailDefaults.ContainerColor
-                            },
-                            contentColor = MaterialTheme.colorScheme.onSurface
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxHeight()
-                                    .verticalScroll(rememberScrollState()),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                            primaryNavItems.forEach { (dest, icon, shortLabel) ->
-                                NavigationRailItem(
-                                    selected = currentRoute == dest.route,
-                                    onClick = { switchPrimaryTab(dest) },
-                                    icon = { Icon(icon, contentDescription = shortLabel) },
-                                    label = { Text(shortLabel) },
-                                    modifier = Modifier.testTag("rail_${dest.route}")
-                                )
-                            }
-                        }
-                    }
-                }
 
-                NavHost(
-                    navController = navController,
-                    startDestination = AppDestination.DASHBOARD.route,
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
-                    enterTransition = discEnterTransition(animConfig, primaryRoutes),
-                    exitTransition = discExitTransition(animConfig, primaryRoutes),
-                    popEnterTransition = discPopEnterTransition(animConfig),
-                    popExitTransition = discPopExitTransition(animConfig)
-                ) {
+                        NavHost(
+                            navController = navController,
+                            startDestination = AppDestination.DASHBOARD.route,
+                            modifier = Modifier.weight(1f).fillMaxHeight()
+                        ) {
                     composable(AppDestination.DASHBOARD.route) {
                         DashboardScreen(
                             projectState = projectState,
@@ -1097,140 +1036,291 @@ fun DiscForgeApp(
                     }
                 }
             }
-        }
-        }
-    }
+            }
+            }
 
-    val currentProgress = buildProgress
-    if (currentProgress != null && !isBuildDialogMinimized) {
-        ImageBuildProgressDialog(
-            progress = currentProgress,
-            onCancel = viewModel::cancelImageBuild,
-            onDismiss = viewModel::dismissBuildProgress,
-            onMinimize = viewModel::minimizeBuildDialog
-        )
-    }
-
-    val currentConflict = fileConflictPrompt
-    if (currentConflict != null) {
-        var applyToAll by remember(currentConflict.id) { mutableStateOf(false) }
-        AlertDialog(
-            onDismissRequest = { viewModel.resolveFileConflict(FileConflictAction.CANCEL, applyToAll) },
-            icon = {
-                Icon(
-                    imageVector = Icons.Filled.FileCopy,
-                    contentDescription = "File already exists",
-                    tint = MaterialTheme.colorScheme.primary
+            // Floating Translucent Blur TopAppBar
+            TranslucentBlurAppBarSurface(
+                isDarkTheme = isDarkTheme,
+                isTopBar = true,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .zIndex(20f)
+                    .onSizeChanged { topBarHeightPx = it.height }
+            ) {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color.Transparent,
+                        scrolledContainerColor = Color.Transparent,
+                        titleContentColor = MaterialTheme.colorScheme.onSurface,
+                        navigationIconContentColor = MaterialTheme.colorScheme.onSurface,
+                        actionIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    ),
+                    title = {
+                        val dest = AppDestination.entries.firstOrNull { it.route == currentRoute }
+                        val titleText = when (dest) {
+                            AppDestination.DASHBOARD -> strings.titleDashboard
+                            AppDestination.AUTHOR -> strings.titleAuthor
+                            AppDestination.EXPLORER -> strings.titleExplorer
+                            AppDestination.TEMPLATES -> strings.titleTemplates
+                            AppDestination.CAPACITY -> strings.titleCapacity
+                            AppDestination.PROPERTIES -> strings.titleDiscDetails
+                            AppDestination.FLOPPY_CREATOR -> strings.titleFloppyCreator
+                            AppDestination.CONVERTER -> strings.titleConverter
+                            AppDestination.DISCUTILS -> strings.titleDiscUtils
+                            AppDestination.SETTINGS -> strings.titleSettings
+                            AppDestination.ABOUT -> strings.titleAbout
+                            AppDestination.LICENSE -> strings.titleLicense
+                            AppDestination.OPEN_SOURCE_LICENSES -> strings.titleOssLicenses
+                            AppDestination.PRIVACY_POLICY -> strings.titlePrivacyPolicy
+                            null -> "DiscForge"
+                        }
+                        Text(titleText)
+                    },
+                    navigationIcon = {
+                        if (currentRoute !in primaryRoutes) {
+                            IconButton(
+                                onClick = { navController.popBackStack() },
+                                modifier = Modifier.testTag("top_back_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = strings.back)
+                            }
+                        }
+                    },
+                    actions = {
+                        val activeBuild = buildProgress
+                        if (activeBuild != null && isBuildDialogMinimized &&
+                            !activeBuild.isCompleted && !activeBuild.isCancelled && activeBuild.errorMessage == null
+                        ) {
+                            FilledTonalButton(
+                                onClick = viewModel::reopenBuildDialog,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.testTag("top_resume_build_chip")
+                            ) {
+                                Text("Building ${(activeBuild.percentage * 100f).toInt()}%", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
                 )
-            },
-            title = { Text("File Already Exists") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = currentConflict.detailMessage,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        shape = MaterialTheme.shapes.small
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = currentConflict.filename,
-                                style = MaterialTheme.typography.titleSmall,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "Location: ${currentConflict.targetLocation}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    if (currentConflict.remainingConflictCount > 0) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp),
-                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
-                        ) {
-                            Checkbox(
-                                checked = applyToAll,
-                                onCheckedChange = { applyToAll = it },
-                                modifier = Modifier.testTag("conflict_apply_all_checkbox")
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = "Apply to remaining files (${currentConflict.remainingConflictCount} more)",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+            }
+
+            // Floating Translucent Blur Bottom NavigationBar
+            if (!isWideScreen) {
+                TranslucentBlurAppBarSurface(
+                    isDarkTheme = isDarkTheme,
+                    isTopBar = false,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .zIndex(20f)
+                        .onSizeChanged { bottomBarHeightPx = it.height }
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    NavigationBar(
+                        containerColor = Color.Transparent,
+                        contentColor = MaterialTheme.colorScheme.onSurface
                     ) {
-                        FilledTonalButton(
-                            onClick = { viewModel.resolveFileConflict(FileConflictAction.COPY, applyToAll) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("conflict_copy_button")
-                        ) {
-                            Text("COPY", maxLines = 1)
+                        primaryNavItems.forEach { (dest, icon, shortLabel) ->
+                            NavigationBarItem(
+                                selected = currentRoute == dest.route,
+                                onClick = { switchPrimaryTab(dest) },
+                                icon = { Icon(icon, contentDescription = shortLabel) },
+                                label = {
+                                    Text(
+                                        text = shortLabel,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                        fontSize = 11.sp
+                                    )
+                                },
+                                modifier = Modifier.testTag("nav_${dest.route}")
+                            )
                         }
-                        Button(
-                            onClick = { viewModel.resolveFileConflict(FileConflictAction.OVERWRITE, applyToAll) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("conflict_overwrite_button")
-                        ) {
-                            Text("OVERWRITE", maxLines = 1)
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = { viewModel.resolveFileConflict(FileConflictAction.CANCEL, applyToAll) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("conflict_cancel_button")
-                    ) {
-                        Text("CANCEL", maxLines = 1)
                     }
                 }
             }
-        )
-    } else {
-        processingMessage?.let { msg ->
-            AlertDialog(
-                onDismissRequest = {},
-                title = { Text("Processing.....") },
-                text = {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
-                        Text(msg, style = MaterialTheme.typography.bodyMedium)
-                    }
-                },
-                confirmButton = {}
+
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = effectiveBottomPadding + 8.dp)
             )
+
+            // Full-Screen Translucent Blur Overlays (Build Progress, Conflict Prompt, Processing)
+            val currentProgress = buildProgress
+            if (currentProgress != null && !isBuildDialogMinimized) {
+                ImageBuildProgressDialog(
+                    progress = currentProgress,
+                    onCancel = viewModel::cancelImageBuild,
+                    onDismiss = viewModel::dismissBuildProgress,
+                    onMinimize = viewModel::minimizeBuildDialog
+                )
+            }
+
+            val currentConflict = fileConflictPrompt
+            if (currentConflict != null) {
+                var applyToAll by remember(currentConflict.id) { mutableStateOf(false) }
+                TranslucentBlurFullscreenOverlay(
+                    visible = true,
+                    isDarkTheme = isDarkTheme,
+                    onDismiss = { viewModel.resolveFileConflict(FileConflictAction.CANCEL, applyToAll) },
+                    dismissOnBackdropClick = false
+                ) {
+                    Card(
+                        shape = MaterialTheme.shapes.extraLarge,
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurface
+                        ),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
+                        modifier = Modifier.widthIn(max = 520.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.FileCopy,
+                                    contentDescription = "File already exists",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = "File Already Exists",
+                                    style = MaterialTheme.typography.titleLarge
+                                )
+                            }
+                            Text(
+                                text = currentConflict.detailMessage,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                shape = MaterialTheme.shapes.small
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = currentConflict.filename,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "Location: ${currentConflict.targetLocation}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            if (currentConflict.remainingConflictCount > 0) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = applyToAll,
+                                        onCheckedChange = { applyToAll = it },
+                                        modifier = Modifier.testTag("conflict_apply_all_checkbox")
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = "Apply to remaining files (${currentConflict.remainingConflictCount} more)",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                            }
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    FilledTonalButton(
+                                        onClick = { viewModel.resolveFileConflict(FileConflictAction.COPY, applyToAll) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("conflict_copy_button")
+                                    ) {
+                                        Text("COPY", maxLines = 1)
+                                    }
+                                    Button(
+                                        onClick = { viewModel.resolveFileConflict(FileConflictAction.OVERWRITE, applyToAll) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("conflict_overwrite_button")
+                                    ) {
+                                        Text("OVERWRITE", maxLines = 1)
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = { viewModel.resolveFileConflict(FileConflictAction.CANCEL, applyToAll) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("conflict_cancel_button")
+                                ) {
+                                    Text("CANCEL", maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                processingMessage?.let { msg ->
+                    TranslucentBlurFullscreenOverlay(
+                        visible = true,
+                        isDarkTheme = isDarkTheme,
+                        dismissOnBackdropClick = false
+                    ) {
+                        Card(
+                            shape = MaterialTheme.shapes.extraLarge,
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurface
+                            ),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
+                            modifier = Modifier.widthIn(max = 420.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(24.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                Text("Processing.....", style = MaterialTheme.typography.titleLarge)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
+                                    Text(msg, style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

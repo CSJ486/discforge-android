@@ -2,14 +2,6 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -43,12 +35,11 @@ import com.example.model.ImageInspectionResult
 import com.example.model.InspectedAudioTrack
 import com.example.model.InspectedDiscEntry
 import com.example.ui.components.DiscDetailsDashboardCard
+import com.example.ui.theme.ApplyWindowBackdropBlur
 import com.example.ui.theme.LaserError
 import com.example.ui.theme.LaserSuccess
 import com.example.ui.theme.LaserWarning
-import com.example.ui.theme.LocalUiAnimationConfig
-import com.example.ui.theme.glassCardColors
-import com.example.ui.theme.liquidGlassRim
+import com.example.ui.theme.LocalContentBarPadding
 
 @Composable
 fun IsoExplorerScreen(
@@ -80,7 +71,7 @@ fun IsoExplorerScreen(
     onDismissExtraction: () -> Unit
 ) {
     val strings = LocalAppStrings.current
-    val animConfig = LocalUiAnimationConfig.current
+    val barPadding = LocalContentBarPadding.current
     var currentPath by remember(inspected?.uriString, inspected?.filename) { mutableStateOf("") }
     var searchQuery by remember(inspected?.uriString, inspected?.filename) { mutableStateOf("") }
     var selectedRipFormat by remember { mutableStateOf(AudioRipFormat.WAV) }
@@ -125,7 +116,11 @@ fun IsoExplorerScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(16.dp),
+            .padding(
+                start = 16.dp,
+                end = 16.dp,
+                top = barPadding.calculateTopPadding() + 16.dp
+            ),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
@@ -294,6 +289,7 @@ fun IsoExplorerScreen(
 
         LazyColumn(
             modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(bottom = barPadding.calculateBottomPadding() + 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (isInspecting) {
@@ -430,9 +426,8 @@ fun IsoExplorerScreen(
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 180.dp)
-                            .liquidGlassRim(MaterialTheme.shapes.medium),
-                        colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                            .heightIn(min = 180.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
                     ) {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(24.dp),
@@ -462,8 +457,8 @@ fun IsoExplorerScreen(
             } else {
                 item(key = "image_summary_card") {
                     Card(
-                        colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.surfaceContainer),
-                        modifier = Modifier.fillMaxWidth().liquidGlassRim(MaterialTheme.shapes.medium)
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(
@@ -783,9 +778,8 @@ fun IsoExplorerScreen(
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .liquidGlassRim(MaterialTheme.shapes.medium)
                                 .testTag("cue_track_bin_mapping_card"),
-                            colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
                         ) {
                             Column(
                                 modifier = Modifier
@@ -941,15 +935,7 @@ fun IsoExplorerScreen(
                                             }
 
                                             AnimatedVisibility(
-                                                visible = isMultiBinGroupExpanded,
-                                                enter = if (animConfig.enabled) {
-                                                    expandVertically(tween(animConfig.navDurationMillis, easing = FastOutSlowInEasing)) +
-                                                        fadeIn(tween(animConfig.navDurationMillis, easing = FastOutSlowInEasing))
-                                                } else EnterTransition.None,
-                                                exit = if (animConfig.enabled) {
-                                                    shrinkVertically(tween(animConfig.navDurationMillis, easing = FastOutSlowInEasing)) +
-                                                        fadeOut(tween(animConfig.navDurationMillis, easing = FastOutSlowInEasing))
-                                                } else ExitTransition.None
+                                                visible = isMultiBinGroupExpanded
                                             ) {
                                                 Column(
                                                     modifier = Modifier
@@ -1169,15 +1155,7 @@ fun IsoExplorerScreen(
                                                 }
 
                                                 AnimatedVisibility(
-                                                    visible = isExpanded,
-                                                    enter = if (animConfig.enabled) {
-                                                        expandVertically(tween(animConfig.navDurationMillis, easing = FastOutSlowInEasing)) +
-                                                            fadeIn(tween(animConfig.navDurationMillis, easing = FastOutSlowInEasing))
-                                                    } else EnterTransition.None,
-                                                    exit = if (animConfig.enabled) {
-                                                        shrinkVertically(tween(animConfig.navDurationMillis, easing = FastOutSlowInEasing)) +
-                                                            fadeOut(tween(animConfig.navDurationMillis, easing = FastOutSlowInEasing))
-                                                    } else ExitTransition.None
+                                                    visible = isExpanded
                                                 ) {
                                                     Column(
                                                         modifier = Modifier
@@ -1275,8 +1253,8 @@ fun IsoExplorerScreen(
                 if (inspected.isAudioCd) {
                     item(key = "audio_ripper_format_card") {
                         Card(
-                            colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.secondaryContainer),
-                            modifier = Modifier.fillMaxWidth().liquidGlassRim(MaterialTheme.shapes.medium)
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
                                 modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -1507,8 +1485,8 @@ fun IsoExplorerScreen(
                                         Modifier
                                     }
                                 ),
-                            colors = glassCardColors(
-                                defaultContainerColor = if (isTrackChecked) {
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (isTrackChecked) {
                                     MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
                                 } else {
                                     MaterialTheme.colorScheme.surfaceContainerLow
@@ -1740,8 +1718,8 @@ fun IsoExplorerScreen(
                                         else -> onExtractFileClick(entry)
                                     }
                                 },
-                            colors = glassCardColors(
-                                defaultContainerColor = if (isEntryChecked) {
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (isEntryChecked) {
                                     MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
                                 } else {
                                     MaterialTheme.colorScheme.surfaceContainerLow
@@ -1809,6 +1787,7 @@ fun IsoExplorerScreen(
             onDismissRequest = { showCueSheetDialog = false },
             title = { Text(inspected.filename) },
             text = {
+                ApplyWindowBackdropBlur()
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerHighest,
                     shape = MaterialTheme.shapes.small,
@@ -1853,12 +1832,18 @@ fun ImagePropertiesScreen(
 ) {
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
+    val barPadding = LocalContentBarPadding.current
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+            .padding(
+                start = 16.dp,
+                end = 16.dp,
+                top = barPadding.calculateTopPadding() + 16.dp,
+                bottom = barPadding.calculateBottomPadding() + 16.dp
+            ),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Row(
@@ -1928,11 +1913,8 @@ fun ImagePropertiesScreen(
 
             // Checksums (MD5 / SHA-1 / SHA-256) Verification Card
             Card(
-                colors = glassCardColors(
-                    defaultContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    elevated = true
-                ),
-                modifier = Modifier.fillMaxWidth().liquidGlassRim(MaterialTheme.shapes.medium)
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
@@ -1970,8 +1952,8 @@ fun ImagePropertiesScreen(
             }
 
             Card(
-                colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.surfaceContainer),
-                modifier = Modifier.fillMaxWidth().liquidGlassRim(MaterialTheme.shapes.medium)
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PropertyRow("Image Filename", inspected.filename)

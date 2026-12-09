@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -19,9 +20,7 @@ import com.example.i18n.LocalAppStrings
 import com.example.model.DiscTemplateCategory
 import com.example.model.DiscTemplateId
 import com.example.model.DiscTemplateSpec
-import com.example.ui.theme.clickableWithSpring
-import com.example.ui.theme.glassCardColors
-import com.example.ui.theme.liquidGlassRim
+import com.example.ui.theme.LocalContentBarPadding
 
 @Composable
 fun TemplatesScreen(
@@ -37,9 +36,16 @@ fun TemplatesScreen(
         else TemplateRepository.allTemplates.filter { it.category == selectedCategory }
     }
 
+    val barPadding = LocalContentBarPadding.current
+
     LazyColumn(
         modifier = Modifier.fillMaxSize().testTag("templates_list"),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = barPadding.calculateTopPadding() + 16.dp,
+            bottom = barPadding.calculateBottomPadding() + 16.dp
+        ),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -73,8 +79,11 @@ fun TemplatesScreen(
 
         item {
             Card(
-                colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                modifier = Modifier.fillMaxWidth().liquidGlassRim(MaterialTheme.shapes.medium)
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    contentColor = MaterialTheme.colorScheme.onSurface
+                ),
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -108,13 +117,13 @@ fun TemplatesScreen(
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .liquidGlassRim(MaterialTheme.shapes.medium)
                     .testTag("template_${tpl.id.name.lowercase()}")
-                    .clickableWithSpring { onSelectTemplate(tpl) },
-                colors = glassCardColors(
-                    defaultContainerColor = if (isActive) MaterialTheme.colorScheme.primaryContainer
+                    .clickable { onSelectTemplate(tpl) },
+                colors = CardDefaults.cardColors(
+                    containerColor = if (isActive) MaterialTheme.colorScheme.primaryContainer
                     else MaterialTheme.colorScheme.surfaceContainer,
-                    elevated = isActive
+                    contentColor = if (isActive) MaterialTheme.colorScheme.onPrimaryContainer
+                    else MaterialTheme.colorScheme.onSurface
                 )
             ) {
                 Row(

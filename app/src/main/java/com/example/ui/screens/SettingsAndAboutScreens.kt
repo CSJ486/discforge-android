@@ -3,18 +3,7 @@ package com.example.ui.screens
 import android.app.LocaleManager
 import android.os.Build
 import android.os.LocaleList
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -28,7 +17,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
@@ -41,18 +29,11 @@ import com.example.i18n.AppLanguage
 import com.example.i18n.LocalAppStrings
 import com.example.model.FileSystemPreset
 import com.example.storage.AppSettings
-import androidx.compose.foundation.background
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.draw.clip
-import com.example.ui.theme.GlassIntensity
+import com.example.ui.theme.ApplyWindowBackdropBlur
 import com.example.ui.theme.LaserSuccess
 import com.example.ui.theme.LaserWarning
-import com.example.ui.theme.LocalUiAnimationConfig
+import com.example.ui.theme.LocalContentBarPadding
 import com.example.ui.theme.ThemeMode
-import com.example.ui.theme.UiAnimationStyle
-import com.example.ui.theme.clickableWithSpring
-import com.example.ui.theme.glassCardColors
-import com.example.ui.theme.liquidGlassRim
 
 private data class SocialLinkItem(
     val platform: String,
@@ -82,12 +63,18 @@ fun SettingsScreen(
     val resolvedSystemLanguage = remember(settings.languageCode) {
         AppLanguage.resolveEffective(settings.languageCode)
     }
+    val barPadding = LocalContentBarPadding.current
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+            .padding(
+                start = 16.dp,
+                end = 16.dp,
+                top = barPadding.calculateTopPadding() + 16.dp,
+                bottom = barPadding.calculateBottomPadding() + 16.dp
+            ),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text(strings.titleSettings, style = MaterialTheme.typography.headlineSmall)
@@ -100,12 +87,12 @@ fun SettingsScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Card(
-            colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .liquidGlassRim(MaterialTheme.shapes.medium)
                 .testTag("settings_language_button")
-                .clickableWithSpring {
+                .clickable {
                     languageSearchQuery = ""
                     showLanguageDialog = true
                 }
@@ -179,351 +166,50 @@ fun SettingsScreen(
             }
         }
 
-        // Liquid Glass (GlassyUI) & Dynamic Color Matching Controls + Live Preview
+        // Clean Material 3 Dynamic Color Matching Card
         Card(
-            colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-            modifier = Modifier
-                .fillMaxWidth()
-                .liquidGlassRim(MaterialTheme.shapes.medium)
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .clickable {
+                        onUpdateSettings { it.copy(dynamicColorEnabled = !settings.dynamicColorEnabled) }
+                    }
                     .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clickable {
-                            onUpdateSettings { it.copy(liquidGlassEnabled = !settings.liquidGlassEnabled) }
-                        },
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.BlurOn,
-                            contentDescription = strings.liquidGlassTitle,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(strings.liquidGlassTitle, style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                strings.liquidGlassDesc,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Switch(
-                        checked = settings.liquidGlassEnabled,
-                        onCheckedChange = { checked ->
-                            onUpdateSettings { it.copy(liquidGlassEnabled = checked) }
-                        },
-                        modifier = Modifier.testTag("settings_liquid_glass_switch")
-                    )
-                }
-
-                HorizontalDivider()
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clickable {
-                            onUpdateSettings { it.copy(dynamicColorEnabled = !settings.dynamicColorEnabled) }
-                        },
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.ColorLens,
-                            contentDescription = strings.dynamicColorTitle,
-                            tint = MaterialTheme.colorScheme.secondary
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(strings.dynamicColorTitle, style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                strings.dynamicColorDesc,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Switch(
-                        checked = settings.dynamicColorEnabled,
-                        onCheckedChange = { checked ->
-                            onUpdateSettings { it.copy(dynamicColorEnabled = checked) }
-                        },
-                        modifier = Modifier.testTag("settings_dynamic_color_switch")
-                    )
-                }
-
-                AnimatedVisibility(visible = settings.liquidGlassEnabled) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        HorizontalDivider()
-                        Text(
-                            text = strings.glassIntensityLabel,
-                            style = MaterialTheme.typography.titleSmall
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            GlassIntensity.entries.forEach { intensity ->
-                                val intensityText = when (intensity) {
-                                    GlassIntensity.SUBTLE -> strings.glassIntensitySubtle
-                                    GlassIntensity.BALANCED -> strings.glassIntensityBalanced
-                                    GlassIntensity.FROSTED -> strings.glassIntensityFrosted
-                                }
-                                FilterChip(
-                                    selected = settings.glassIntensity == intensity,
-                                    onClick = {
-                                        onUpdateSettings { it.copy(glassIntensity = intensity) }
-                                    },
-                                    label = {
-                                        Text(
-                                            text = intensityText,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        labelColor = MaterialTheme.colorScheme.onSurface,
-                                        selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
-                                    ),
-                                    modifier = Modifier.testTag("glass_intensity_${intensity.name.lowercase()}")
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Card(
-                    colors = glassCardColors(
-                        defaultContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        elevated = true
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .liquidGlassRim(MaterialTheme.shapes.medium)
-                        .testTag("settings_glass_preview_card")
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = strings.glassPreviewTitle,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = if (settings.liquidGlassEnabled) strings.glassPreviewActive else strings.glassPreviewOff,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .size(14.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary)
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .size(14.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.secondary)
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .size(14.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.tertiary)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // UI Animation Style Card + Interactive Preview
-        val animConfig = LocalUiAnimationConfig.current
-        var previewPulseCount by remember { mutableIntStateOf(0) }
-        val previewRotation by animateFloatAsState(
-            targetValue = if (animConfig.enabled) previewPulseCount * 180f else 0f,
-            animationSpec = if (animConfig.enabled) {
-                spring(
-                    dampingRatio = animConfig.springDamping,
-                    stiffness = animConfig.springStiffness
-                )
-            } else {
-                tween(durationMillis = 0)
-            },
-            label = "settings_anim_preview_rotation"
-        )
-        val styleLabel = fun(style: UiAnimationStyle): String = when (style) {
-            UiAnimationStyle.OFF -> strings.animOff
-            UiAnimationStyle.SUBTLE -> strings.animSubtle
-            UiAnimationStyle.FLUID -> strings.animFluid
-            UiAnimationStyle.EXPRESSIVE -> strings.animExpressive
-        }
-
-        Card(
-            colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-            modifier = Modifier
-                .fillMaxWidth()
-                .liquidGlassRim(MaterialTheme.shapes.medium)
-                .animateContentSize(
-                    animationSpec = if (animConfig.enabled) {
-                        tween(durationMillis = animConfig.navDurationMillis, easing = FastOutSlowInEasing)
-                    } else {
-                        tween(durationMillis = 0)
-                    }
-                )
-                .testTag("settings_animation_style_card")
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Animation,
-                        contentDescription = strings.animationStyleTitle,
+                        imageVector = Icons.Filled.ColorLens,
+                        contentDescription = strings.dynamicColorTitle,
                         tint = MaterialTheme.colorScheme.primary
                     )
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(strings.animationStyleTitle, style = MaterialTheme.typography.titleSmall)
+                        Text(strings.dynamicColorTitle, style = MaterialTheme.typography.titleSmall)
                         Text(
-                            strings.animationStyleDesc,
+                            strings.dynamicColorDesc,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    UiAnimationStyle.entries.forEach { style ->
-                        FilterChip(
-                            selected = settings.animationStyle == style,
-                            onClick = { onUpdateSettings { it.copy(animationStyle = style) } },
-                            label = {
-                                Text(
-                                    text = styleLabel(style),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                labelColor = MaterialTheme.colorScheme.onSurface,
-                                selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
-                            ),
-                            modifier = Modifier.testTag("anim_style_${style.name.lowercase()}")
-                        )
-                    }
-                }
-
-                Card(
-                    colors = glassCardColors(
-                        defaultContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        elevated = true
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .liquidGlassRim(MaterialTheme.shapes.medium)
-                        .testTag("settings_animation_preview_card")
-                        .clickableWithSpring { previewPulseCount++ }
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 52.dp)
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.TouchApp,
-                                contentDescription = strings.animPreviewHint,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.graphicsLayer {
-                                    rotationZ = previewRotation
-                                }
-                            )
-                            Text(
-                                text = strings.animPreviewHint,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            shape = RoundedCornerShape(50)
-                        ) {
-                            AnimatedContent(
-                                targetState = settings.animationStyle,
-                                transitionSpec = {
-                                    val dur = if (animConfig.enabled) animConfig.navDurationMillis else 0
-                                    fadeIn(tween(dur)) togetherWith fadeOut(tween(dur))
-                                },
-                                label = "anim_style_badge"
-                            ) { activeStyle ->
-                                Text(
-                                    text = styleLabel(activeStyle),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-                    }
-                }
+                Spacer(Modifier.width(8.dp))
+                Switch(
+                    checked = settings.dynamicColorEnabled,
+                    onCheckedChange = { checked ->
+                        onUpdateSettings { it.copy(dynamicColorEnabled = checked) }
+                    },
+                    modifier = Modifier.testTag("settings_dynamic_color_switch")
+                )
             }
         }
 
@@ -646,6 +332,7 @@ fun SettingsScreen(
             },
             title = { Text(strings.selectLanguageTitle) },
             text = {
+                ApplyWindowBackdropBlur()
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -819,11 +506,17 @@ fun AboutScreen(
         Triple("Direct Hardware Optical Burner Drive", "Not Supported on Android API", false)
     )
 
+    val barPadding = LocalContentBarPadding.current
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+            .padding(
+                start = 16.dp,
+                end = 16.dp,
+                top = barPadding.calculateTopPadding() + 16.dp,
+                bottom = barPadding.calculateBottomPadding() + 16.dp
+            ),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text(strings.aboutTitle, style = MaterialTheme.typography.headlineSmall)
@@ -832,8 +525,8 @@ fun AboutScreen(
             style = MaterialTheme.typography.bodyMedium
         )
         Card(
-            colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-            modifier = Modifier.fillMaxWidth().liquidGlassRim(MaterialTheme.shapes.medium)
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Application ID: ${BuildConfig.APPLICATION_ID}", style = MaterialTheme.typography.labelMedium)
@@ -847,11 +540,10 @@ fun AboutScreen(
 
         Text(strings.creatorTitle, style = MaterialTheme.typography.titleMedium)
         Card(
-            colors = glassCardColors(
-                defaultContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                elevated = true
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
             ),
-            modifier = Modifier.fillMaxWidth().liquidGlassRim(MaterialTheme.shapes.medium)
+            modifier = Modifier.fillMaxWidth()
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -886,8 +578,8 @@ fun AboutScreen(
 
         Text(strings.followSocial, style = MaterialTheme.typography.titleMedium)
         Card(
-            colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.surfaceContainer),
-            modifier = Modifier.fillMaxWidth().liquidGlassRim(MaterialTheme.shapes.medium)
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 socialLinks.forEachIndexed { index, item ->
@@ -939,8 +631,8 @@ fun AboutScreen(
 
         Text("Format Compatibility Matrix", style = MaterialTheme.typography.titleMedium)
         Card(
-            colors = glassCardColors(defaultContainerColor = MaterialTheme.colorScheme.surfaceContainer),
-            modifier = Modifier.fillMaxWidth().liquidGlassRim(MaterialTheme.shapes.medium)
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 matrix.forEach { (format, status, full) ->

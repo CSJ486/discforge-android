@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -27,9 +28,7 @@ import com.example.i18n.LocalAppStrings
 import com.example.model.ImageInspectionResult
 import com.example.ui.components.DiscDetailsDashboardCard
 import com.example.ui.components.DiscUsageIndicator
-import com.example.ui.theme.clickableWithSpring
-import com.example.ui.theme.glassCardColors
-import com.example.ui.theme.liquidGlassRim
+import com.example.ui.theme.LocalContentBarPadding
 import com.example.ui.viewmodel.AppDestination
 import com.example.ui.viewmodel.DiscProjectUiState
 
@@ -93,10 +92,16 @@ fun DashboardScreen(
 
     val columns = if (isWideScreen) 3 else 2
     val chunkedActions = actions.chunked(columns)
+    val barPadding = LocalContentBarPadding.current
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = barPadding.calculateTopPadding() + 16.dp,
+            bottom = barPadding.calculateBottomPadding() + 16.dp
+        ),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // Hero Banner Card
@@ -105,7 +110,6 @@ fun DashboardScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(190.dp)
-                    .liquidGlassRim(MaterialTheme.shapes.large, drawInnerSheen = false)
                     .clip(MaterialTheme.shapes.large)
             ) {
                 Image(
@@ -225,11 +229,11 @@ fun DashboardScreen(
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 104.dp)
-                            .liquidGlassRim(MaterialTheme.shapes.medium)
                             .testTag(item.testTag)
-                            .clickableWithSpring(onClick = item.onClick),
-                        colors = glassCardColors(
-                            defaultContainerColor = MaterialTheme.colorScheme.surfaceContainer
+                            .clickable(onClick = item.onClick),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                            contentColor = MaterialTheme.colorScheme.onSurface
                         )
                     ) {
                         Column(

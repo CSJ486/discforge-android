@@ -9,11 +9,14 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -28,13 +31,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
 import androidx.compose.ui.draganddrop.toAndroidDragEvent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.example.engine.AudioCdEngine
 import com.example.engine.CapacityCalculator
 import com.example.engine.CcdCueSheetParser
@@ -44,9 +60,11 @@ import com.example.engine.OpticalContainerCodec
 import com.example.i18n.LocalAppStrings
 import com.example.model.*
 import com.example.ui.components.DiscUsageIndicator
+import com.example.ui.theme.ApplyWindowBackdropBlur
 import com.example.ui.theme.LaserError
 import com.example.ui.theme.LaserSuccess
 import com.example.ui.theme.LaserWarning
+import com.example.ui.theme.LocalContentBarPadding
 import com.example.ui.viewmodel.AppDestination
 import com.example.ui.viewmodel.DiscProjectUiState
 import kotlinx.coroutines.delay
@@ -153,7 +171,12 @@ fun AuthoringScreen(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    val barPadding = LocalContentBarPadding.current
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(top = barPadding.calculateTopPadding())
+    ) {
         // Top Action Bar for Create Image & Quick Links
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -329,6 +352,7 @@ fun AuthoringScreen(
                 onAutoFixIssue = onAutoFixIssue,
                 onRename = { renameTarget = it },
                 onMove = { moveTarget = it },
+                onMoveEntryToFolder = { entryId, destFolderId -> onMoveEntry(entryId, destFolderId) },
                 onMoveOrder = { entry, delta -> onMoveEntryOrder(entry.id, delta) },
                 onExportWav = onExportAudioAsWav,
                 onInfo = { infoTarget = it },
@@ -386,7 +410,10 @@ fun AuthoringScreen(
         AlertDialog(
             onDismissRequest = { showClearConfirmDialog = false },
             title = { Text(a.clearWorkspaceTitle) },
-            text = { Text(a.clearWorkspaceDesc) },
+            text = {
+                ApplyWindowBackdropBlur()
+                Text(a.clearWorkspaceDesc)
+            },
             confirmButton = {
                 Button(
                     onClick = {
@@ -409,6 +436,7 @@ fun AuthoringScreen(
             onDismissRequest = { showNewFolderDialog = false },
             title = { Text(a.createFolderTitle) },
             text = {
+                ApplyWindowBackdropBlur()
                 OutlinedTextField(
                     value = folderName,
                     onValueChange = { folderName = it },
@@ -439,6 +467,7 @@ fun AuthoringScreen(
             onDismissRequest = { renameTarget = null },
             title = { Text(a.renameItemTitle) },
             text = {
+                ApplyWindowBackdropBlur()
                 OutlinedTextField(
                     value = newName,
                     onValueChange = { newName = it },
@@ -465,6 +494,7 @@ fun AuthoringScreen(
             onDismissRequest = { moveTarget = null },
             title = { Text("${a.moveToTitle}: ${entry.name}") },
             text = {
+                ApplyWindowBackdropBlur()
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     for ((folder, path) in allFolders) {
                         if (folder.id != entry.id) {
@@ -493,6 +523,7 @@ fun AuthoringScreen(
             onDismissRequest = { infoTarget = null },
             title = { Text(entry.name) },
             text = {
+                ApplyWindowBackdropBlur()
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("${a.sortType}: ${if (entry is DiscFolder) a.foldersUnit else "${(entry as DiscFile).extension.ifBlank { "BIN" }}"}")
                     val size = when (entry) {
@@ -575,6 +606,7 @@ private fun DiscContentTab(
     onAutoFixIssue: (FilenameValidationIssue) -> Unit,
     onRename: (DiscEntry) -> Unit,
     onMove: (DiscEntry) -> Unit,
+    onMoveEntryToFolder: (String, String) -> Unit,
     onMoveOrder: (DiscEntry, Int) -> Unit,
     onExportWav: (DiscFile) -> Unit,
     onInfo: (DiscEntry) -> Unit,
@@ -584,7 +616,50 @@ private fun DiscContentTab(
 ) {
     val context = LocalContext.current
     val strings = LocalAppStrings.current
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val barPadding = LocalContentBarPadding.current
     var isDragHover by remember { mutableStateOf(false) }
+
+    // Internal Drag & Drop Move state (files & folders)
+    var draggingEntry by remember(state.rootFolder) { mutableStateOf<DiscEntry?>(null) }
+    var dragPointerInWindow by remember { mutableStateOf(Offset.Zero) }
+    var containerOriginInWindow by remember { mutableStateOf(Offset.Zero) }
+    val dropZones = remember { mutableStateMapOf<String, DropZoneTarget>() }
+
+    val draggedParentId = remember(draggingEntry, state.rootFolder) {
+        val dragged = draggingEntry ?: return@remember null
+        DiscTreeManager.findParentFolder(state.rootFolder, dragged.id)?.id ?: dragged.parentId
+    }
+
+    val isValidDropDestination: (DiscEntry, String) -> Boolean = remember(state.rootFolder, draggedParentId) {
+        { dragged, destFolderId ->
+            destFolderId != dragged.id &&
+                destFolderId != draggedParentId &&
+                !(dragged is DiscFolder && DiscTreeManager.isDescendant(dragged, destFolderId))
+        }
+    }
+
+    val hoveredDropTarget = remember(draggingEntry, dragPointerInWindow, dropZones.toMap()) {
+        val dragged = draggingEntry ?: return@remember null
+        val candidates = dropZones.entries
+            .filter { (_, target) ->
+                target.boundsInWindow.contains(dragPointerInWindow) &&
+                    isValidDropDestination(dragged, target.folderId)
+            }
+        // Prefer pinned Root / Breadcrumb / Sidebar drop zones first if overlapping
+        candidates.sortedBy { it.value.priority }.firstOrNull()?.value
+    }
+
+    val finishInternalDrag: () -> Unit = {
+        val dragged = draggingEntry
+        val target = hoveredDropTarget
+        if (dragged != null && target != null) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onMoveEntryToFolder(dragged.id, target.folderId)
+        }
+        draggingEntry = null
+    }
 
     val dropTarget = remember(context) {
         object : DragAndDropTarget {
@@ -624,67 +699,194 @@ private fun DiscContentTab(
     val isInPureAudioTracks = isAudioCd && !state.currentFolder.name.equals("EXTRAS_DATA", ignoreCase = true) && state.currentFolderId == "root"
     val isTrackRowAudio = isInPureAudioTracks || isInMixedAudioTracks
 
-    Row(modifier = Modifier.fillMaxSize()) {
-        // Folder Tree sidebar on Tablet / Wide Screens (hidden for standard folder-less Audio CDs unless CD-Extra / Mixed-Mode)
-        if (isWideScreen && showFolderSidebar) {
-            Surface(
-                modifier = Modifier
-                    .width(240.dp)
-                    .fillMaxHeight(),
-                color = MaterialTheme.colorScheme.surfaceContainerLow
-            ) {
-                LazyColumn(
-                    contentPadding = PaddingValues(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { coords ->
+                if (coords.isAttached) {
+                    containerOriginInWindow = coords.positionInWindow()
+                }
+            }
+    ) {
+        Row(modifier = Modifier.fillMaxSize()) {
+            // Folder Tree sidebar on Tablet / Wide Screens (hidden for standard folder-less Audio CDs unless CD-Extra / Mixed-Mode)
+            if (isWideScreen && showFolderSidebar) {
+                Surface(
+                    modifier = Modifier
+                        .width(240.dp)
+                        .fillMaxHeight(),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow
                 ) {
-                    item {
-                        Text(
-                            strings.author.directoryTree,
-                            style = MaterialTheme.typography.titleSmall,
-                            modifier = Modifier.padding(bottom = 6.dp)
-                        )
-                    }
-                    items(allFolders) { (folder, path) ->
-                        val selected = folder.id == state.currentFolderId
-                        NavigationDrawerItem(
-                            label = { Text(path, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            icon = { Icon(Icons.Filled.Folder, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                            selected = selected,
-                            onClick = { onNavigateFolder(folder.id) },
-                            modifier = Modifier.height(44.dp)
-                        )
+                    LazyColumn(
+                        contentPadding = PaddingValues(
+                            start = 12.dp,
+                            top = 12.dp,
+                            end = 12.dp,
+                            bottom = barPadding.calculateBottomPadding() + 12.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        item {
+                            Text(
+                                strings.author.directoryTree,
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.padding(bottom = 6.dp)
+                            )
+                        }
+                        items(allFolders, key = { it.first.id }) { (folder, path) ->
+                            val selected = folder.id == state.currentFolderId
+                            val treeZoneKey = "tree_${folder.id}"
+                            val treeLabel = if (folder.parentId == null) "Root Optical Disc (/)" else folder.name
+                            val canDropHere = draggingEntry?.let { isValidDropDestination(it, folder.id) } ?: false
+                            val isHoveredHere = canDropHere && hoveredDropTarget?.folderId == folder.id
+
+                            DisposableEffect(treeZoneKey) {
+                                onDispose { dropZones.remove(treeZoneKey) }
+                            }
+
+                            NavigationDrawerItem(
+                                label = { Text(path, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                icon = { Icon(Icons.Filled.Folder, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                selected = selected || isHoveredHere,
+                                onClick = { onNavigateFolder(folder.id) },
+                                modifier = Modifier
+                                    .height(44.dp)
+                                    .testTag(if (folder.parentId == null) "author_tree_folder_root" else "author_tree_folder_${folder.id}")
+                                    .onGloballyPositioned { coords ->
+                                        if (coords.isAttached) {
+                                            dropZones[treeZoneKey] = DropZoneTarget(
+                                                folderId = folder.id,
+                                                label = treeLabel,
+                                                boundsInWindow = coords.boundsInWindow(),
+                                                priority = if (folder.parentId == null) 1 else 2
+                                            )
+                                        }
+                                    }
+                                    .then(
+                                        if (isHoveredHere) {
+                                            Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(24.dp))
+                                        } else Modifier
+                                    )
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        val entriesToShow = if (state.searchQuery.isNotBlank()) {
-            state.searchResults.map { it.first }
-        } else {
-            state.displayedEntries
-        }
+            val entriesToShow = if (state.searchQuery.isNotBlank()) {
+                state.searchResults.map { it.first }
+            } else {
+                state.displayedEntries
+            }
 
-        LazyColumn(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight()
-                .testTag("author_content_list")
-                .dragAndDropTarget(
-                    shouldStartDragAndDrop = { event ->
-                        val androidEvent = event.toAndroidDragEvent()
-                        androidEvent.clipDescription?.hasMimeType(ClipDescription.MIMETYPE_TEXT_URILIST) == true ||
-                            (androidEvent.clipDescription?.mimeTypeCount ?: 0) > 0
-                    },
-                    target = dropTarget
-                )
-                .then(
-                    if (isDragHover) {
-                        Modifier.border(2.dp, MaterialTheme.colorScheme.primary)
-                    } else Modifier
-                ),
-            contentPadding = PaddingValues(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+            Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                // Dedicated Pinned "Root Optical Disc (/)" Drop Target while dragging
+                AnimatedVisibility(visible = draggingEntry != null) {
+                    val activeDragged = draggingEntry
+                    val canDropToRoot = activeDragged != null && isValidDropDestination(activeDragged, state.rootFolder.id)
+                    val isRootHovered = canDropToRoot && hoveredDropTarget?.folderId == state.rootFolder.id
+                    val rootBannerKey = "pinned_root_drop"
+
+                    DisposableEffect(rootBannerKey) {
+                        onDispose { dropZones.remove(rootBannerKey) }
+                    }
+
+                    Surface(
+                        color = when {
+                            isRootHovered -> MaterialTheme.colorScheme.primaryContainer
+                            canDropToRoot -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)
+                            else -> MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                            .testTag("author_drop_root_zone")
+                            .onGloballyPositioned { coords ->
+                                if (coords.isAttached) {
+                                    dropZones[rootBannerKey] = DropZoneTarget(
+                                        folderId = state.rootFolder.id,
+                                        label = "Root Optical Disc (/)",
+                                        boundsInWindow = coords.boundsInWindow(),
+                                        priority = 0
+                                    )
+                                }
+                            }
+                            .then(
+                                if (canDropToRoot) {
+                                    Modifier.border(
+                                        width = if (isRootHovered) 2.dp else 1.dp,
+                                        color = if (isRootHovered) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                                        shape = RoundedCornerShape(14.dp)
+                                    )
+                                } else Modifier
+                            )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Album,
+                                contentDescription = "Root Optical Disc",
+                                tint = if (isRootHovered) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (canDropToRoot) {
+                                        if (isRootHovered) "Release to move to Root Optical Disc (/)"
+                                        else "Drop here to move to Root Optical Disc (/)"
+                                    } else {
+                                        "Already in Root Optical Disc (/)"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isRootHovered) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = if (canDropToRoot) {
+                                        "Or drop directly onto any folder below"
+                                    } else {
+                                        "Drag onto a folder below to move into it"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .testTag("author_content_list")
+                        .dragAndDropTarget(
+                            shouldStartDragAndDrop = { event ->
+                                val androidEvent = event.toAndroidDragEvent()
+                                androidEvent.clipDescription?.hasMimeType(ClipDescription.MIMETYPE_TEXT_URILIST) == true ||
+                                    (androidEvent.clipDescription?.mimeTypeCount ?: 0) > 0
+                            },
+                            target = dropTarget
+                        )
+                        .then(
+                            if (isDragHover) {
+                                Modifier.border(2.dp, MaterialTheme.colorScheme.primary)
+                            } else Modifier
+                        ),
+                    userScrollEnabled = draggingEntry == null,
+                    contentPadding = PaddingValues(
+                        start = 14.dp,
+                        top = 14.dp,
+                        end = 14.dp,
+                        bottom = barPadding.calculateBottomPadding() + 14.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
             item(key = "capacity_meter") {
                 DiscUsageIndicator(
                     stats = capacityStats,
@@ -1211,7 +1413,7 @@ private fun DiscContentTab(
                 }
             }
 
-            // Breadcrumbs & Current Directory Count
+            // Breadcrumbs & Current Directory Count (each breadcrumb is also a Drop Target)
             item(key = "breadcrumbs_row") {
                 Row(
                     modifier = Modifier
@@ -1230,8 +1432,39 @@ private fun DiscContentTab(
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            TextButton(onClick = { onNavigateFolder(folder.id) }) {
-                                Text(if (folder.parentId == null) "/" else folder.name)
+                            val crumbZoneKey = "crumb_${folder.id}"
+                            val crumbTitle = if (folder.parentId == null) "Root Optical Disc (/)" else folder.name
+                            val canDropCrumb = draggingEntry?.let { isValidDropDestination(it, folder.id) } ?: false
+                            val isCrumbHovered = canDropCrumb && hoveredDropTarget?.folderId == folder.id
+
+                            DisposableEffect(crumbZoneKey) {
+                                onDispose { dropZones.remove(crumbZoneKey) }
+                            }
+
+                            Surface(
+                                color = if (isCrumbHovered) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface.copy(alpha = 0f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .testTag(if (folder.parentId == null) "author_breadcrumb_root" else "author_breadcrumb_${folder.id}")
+                                    .onGloballyPositioned { coords ->
+                                        if (coords.isAttached) {
+                                            dropZones[crumbZoneKey] = DropZoneTarget(
+                                                folderId = folder.id,
+                                                label = crumbTitle,
+                                                boundsInWindow = coords.boundsInWindow(),
+                                                priority = 1
+                                            )
+                                        }
+                                    }
+                                    .then(
+                                        if (isCrumbHovered) {
+                                            Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(10.dp))
+                                        } else Modifier
+                                    )
+                            ) {
+                                TextButton(onClick = { onNavigateFolder(folder.id) }) {
+                                    Text(if (folder.parentId == null) "/" else folder.name)
+                                }
                             }
                         }
                     }
@@ -1331,6 +1564,23 @@ private fun DiscContentTab(
                         val fileOrdinal = entriesToShow.take(idx + 1).count { it is DiscFile }
                         if (isMixedCd) fileOrdinal + 1 else fileOrdinal
                     } else null
+                    val isProtectedContainerFolder = state.currentFolderId == "root" &&
+                        (isMixedCd || state.audioCdMetadata.isEnhancedCdExtra) &&
+                        entry is DiscFolder &&
+                        entry.name.uppercase() in setOf("DATA", "AUDIO_TRACKS", "EXTRAS_DATA")
+                    val canDragEntry = !(isAudioCd && !state.audioCdMetadata.isEnhancedCdExtra) && !isProtectedContainerFolder
+
+                    val rowZoneKey = "entry_folder_${entry.id}"
+                    val canAcceptDrop = entry is DiscFolder &&
+                        (draggingEntry?.let { isValidDropDestination(it, entry.id) } ?: false)
+                    val isDropTargetHovered = canAcceptDrop && hoveredDropTarget?.folderId == entry.id
+
+                    if (entry is DiscFolder) {
+                        DisposableEffect(rowZoneKey) {
+                            onDispose { dropZones.remove(rowZoneKey) }
+                        }
+                    }
+
                     DiscEntryRow(
                         entry = entry,
                         trackNumber = seqTrackNumber,
@@ -1339,6 +1589,29 @@ private fun DiscContentTab(
                         canReorder = isAudioEntry && state.searchQuery.isBlank(),
                         canMoveUp = entriesToShow.take(idx).any { it is DiscFile } || (!isAudioEntry && idx > 0),
                         canMoveDown = idx < entriesToShow.lastIndex,
+                        canDragMove = canDragEntry,
+                        isBeingDragged = draggingEntry?.id == entry.id,
+                        isDropTargetHovered = isDropTargetHovered,
+                        onFolderBoundsChanged = { bounds ->
+                            if (entry is DiscFolder) {
+                                dropZones[rowZoneKey] = DropZoneTarget(
+                                    folderId = entry.id,
+                                    label = entry.name,
+                                    boundsInWindow = bounds,
+                                    priority = 3
+                                )
+                            }
+                        },
+                        onDragStart = { startWindowOffset ->
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            draggingEntry = entry
+                            dragPointerInWindow = startWindowOffset
+                        },
+                        onDragDelta = { delta ->
+                            dragPointerInWindow += delta
+                        },
+                        onDragEnd = { finishInternalDrag() },
+                        onDragCancel = { draggingEntry = null },
                         onMoveUp = { onMoveOrder(entry, -1) },
                         onMoveDown = { onMoveOrder(entry, 1) },
                         onOpenFolder = { if (entry is DiscFolder) onNavigateFolder(entry.id) },
@@ -1355,9 +1628,78 @@ private fun DiscContentTab(
                     )
                 }
             }
+                }
+            }
+        }
+
+        // Floating Drag Ghost Pill following pointer while dragging an entry
+        val activeDrag = draggingEntry
+        if (activeDrag != null) {
+            val liftOffsetPx = with(density) { 42.dp.roundToPx() }
+            val localX = (dragPointerInWindow.x - containerOriginInWindow.x).roundToInt()
+            val localY = (dragPointerInWindow.y - containerOriginInWindow.y).roundToInt() - liftOffsetPx
+            val activeTarget = hoveredDropTarget
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = if (activeTarget != null) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHighest
+                },
+                contentColor = if (activeTarget != null) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                shadowElevation = 10.dp,
+                modifier = Modifier
+                    .zIndex(20f)
+                    .offset { IntOffset((localX - 110).coerceAtLeast(8), localY.coerceAtLeast(8)) }
+                    .widthIn(min = 180.dp, max = 280.dp)
+                    .testTag("author_drag_ghost_pill")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = if (activeDrag is DiscFolder) Icons.Filled.Folder else Icons.AutoMirrored.Filled.InsertDriveFile,
+                        contentDescription = null,
+                        tint = if (activeDrag is DiscFolder) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column {
+                        Text(
+                            text = activeDrag.name,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = when {
+                                activeTarget?.folderId == state.rootFolder.id -> "Move to Root Optical Disc (/)"
+                                activeTarget != null -> "Drop into \"${activeTarget.label}\""
+                                else -> "Drag onto folder or Root (/)"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (activeTarget != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
         }
     }
 }
+
+private data class DropZoneTarget(
+    val folderId: String,
+    val label: String,
+    val boundsInWindow: Rect,
+    val priority: Int
+)
 
 @Composable
 private fun DiscEntryRow(
@@ -1368,6 +1710,14 @@ private fun DiscEntryRow(
     canReorder: Boolean,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
+    canDragMove: Boolean,
+    isBeingDragged: Boolean,
+    isDropTargetHovered: Boolean,
+    onFolderBoundsChanged: (Rect) -> Unit,
+    onDragStart: (Offset) -> Unit,
+    onDragDelta: (Offset) -> Unit,
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onOpenFolder: () -> Unit,
@@ -1381,12 +1731,58 @@ private fun DiscEntryRow(
     val strings = LocalAppStrings.current
     val a = strings.author
     var menuExpanded by remember { mutableStateOf(false) }
+    var rowCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var handleCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .testTag("author_entry_row_${entry.id}")
+            .onGloballyPositioned { coords ->
+                rowCoords = coords
+                if (coords.isAttached && entry is DiscFolder) {
+                    onFolderBoundsChanged(coords.boundsInWindow())
+                }
+            }
+            .graphicsLayer {
+                alpha = if (isBeingDragged) 0.42f else 1f
+            }
+            .then(
+                if (isDropTargetHovered) {
+                    Modifier.border(2.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.medium)
+                } else Modifier
+            )
+            .then(
+                if (canDragMove) {
+                    Modifier.pointerInput(entry.id) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { localOffset ->
+                                val coords = rowCoords
+                                val winPos = if (coords != null && coords.isAttached) {
+                                    coords.localToWindow(localOffset)
+                                } else {
+                                    localOffset
+                                }
+                                onDragStart(winPos)
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                onDragDelta(dragAmount)
+                            },
+                            onDragEnd = onDragEnd,
+                            onDragCancel = onDragCancel
+                        )
+                    }
+                } else Modifier
+            )
             .clickable { if (entry is DiscFolder) onOpenFolder() else onInfo() },
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+        colors = CardDefaults.cardColors(
+            containerColor = if (isDropTargetHovered) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.surfaceContainer
+            }
+        )
     ) {
         Row(
             modifier = Modifier
@@ -1395,6 +1791,42 @@ private fun DiscEntryRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (canDragMove) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("author_drag_handle_${entry.id}")
+                        .onGloballyPositioned { coords ->
+                            handleCoords = coords
+                        }
+                        .pointerInput(entry.id) {
+                            detectDragGestures(
+                                onDragStart = { localOffset ->
+                                    val coords = handleCoords
+                                    val winPos = if (coords != null && coords.isAttached) {
+                                        coords.localToWindow(localOffset)
+                                    } else {
+                                        localOffset
+                                    }
+                                    onDragStart(winPos)
+                                },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    onDragDelta(dragAmount)
+                                },
+                                onDragEnd = onDragEnd,
+                                onDragCancel = onDragCancel
+                            )
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.DragIndicator,
+                        contentDescription = "Drag to move ${entry.name}",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
             Icon(
                 imageVector = when {
                     entry is DiscFolder -> Icons.Filled.Folder
@@ -1413,7 +1845,11 @@ private fun DiscEntryRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 val subtitle = when (entry) {
-                    is DiscFolder -> "${entry.children.size} ${a.itemsUnit} • ${CapacityCalculator.formatBytes(DiscTreeManager.computeFolderSize(entry))}"
+                    is DiscFolder -> if (isDropTargetHovered) {
+                        "Release to drop into ${entry.name}"
+                    } else {
+                        "${entry.children.size} ${a.itemsUnit} • ${CapacityCalculator.formatBytes(DiscTreeManager.computeFolderSize(entry))}"
+                    }
                     is DiscFile -> {
                         val extLabel = entry.extension.ifBlank { "FILE" }
                         val estMsf = if (trackNumber != null) {
@@ -1439,7 +1875,7 @@ private fun DiscEntryRow(
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (isDropTargetHovered) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             if (canReorder) {
@@ -1518,11 +1954,17 @@ private fun FilesystemMetadataTab(
     onNavigateTemplates: () -> Unit
 ) {
     val a = LocalAppStrings.current.author
+    val barPadding = LocalContentBarPadding.current
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+            .padding(
+                start = 16.dp,
+                top = 16.dp,
+                end = 16.dp,
+                bottom = barPadding.calculateBottomPadding() + 16.dp
+            ),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         if (state.capacityConfig.sectorMode == SectorMode.AUDIO_2352 || state.isMixedAudioDataProject) {
@@ -1754,11 +2196,17 @@ private fun BootAndOutputTab(
     onNavigateCapacity: () -> Unit
 ) {
     val a = LocalAppStrings.current.author
+    val barPadding = LocalContentBarPadding.current
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+            .padding(
+                start = 16.dp,
+                top = 16.dp,
+                end = 16.dp,
+                bottom = barPadding.calculateBottomPadding() + 16.dp
+            ),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text(a.outputContainerFormat, style = MaterialTheme.typography.titleMedium)
@@ -2327,6 +2775,7 @@ private fun AudioCdDiscMetadataDialog(
         onDismissRequest = onDismiss,
         title = { Text("Audio CD Metadata & Subcodes") },
         text = {
+            ApplyWindowBackdropBlur()
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -2477,6 +2926,7 @@ private fun AudioTrackMetadataDialog(
         onDismissRequest = onDismiss,
         title = { Text("Track Subcodes & Metadata") },
         text = {
+            ApplyWindowBackdropBlur()
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
