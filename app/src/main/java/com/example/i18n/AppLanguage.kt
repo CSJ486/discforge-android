@@ -5,6 +5,7 @@ import com.example.model.DiscConvertFormat
 import com.example.model.DiscTemplateCategory
 import com.example.model.DiscTemplateId
 import com.example.model.FileSystemPreset
+import com.example.model.OutputImageFormat
 import java.util.Locale
 
 enum class AppLanguage(
@@ -295,6 +296,27 @@ data class AuthorExtendedStrings(
     val loadCue: String = "Load .CUE",
     val saveCue: String = "Save .CUE",
     val cueSheetScriptLabel: String = "CUE Sheet Script (.cue)",
+    val outputCategoryFilesystem: String = "ISO & Optical Filesystem (.iso)",
+    val outputCategoryContainerRaw: String = "CD Track, Raw & Archive",
+    val outputIso9660Desc: String = "Pure ECMA-119 ISO 9660 standard directory tree for DOS, BIOS & broad OS compatibility.",
+    val outputIsoJolietDesc: String = "ISO 9660 with Joliet UCS-2 Unicode long filenames for Windows & modern desktops.",
+    val outputIsoRockRidgeDesc: String = "ISO 9660 with POSIX Rock Ridge (SUSP/NM) long names & Unix metadata for Linux/BSD.",
+    val outputUdfDesc: String = "Universal Disk Format (UDF 1.02 / 2.50) for DVD-Video, HD-DVD, Blu-ray & >4 GB files.",
+    val outputIsoUdfBridgeDesc: String = "Hybrid ISO 9660 + UDF dual bridge readable by both legacy BIOS/DOS & modern OSes.",
+    val outputCcdBinDesc: String = "CloneCD raw 2352 B/sector image (.bin) paired with CloneCD control sheet (.ccd).",
+    val outputTocBinDesc: String = "cdrdao raw 2352 B/sector disc image (.bin) paired with TOC sheet (.toc) & CD-TEXT.",
+    val outputNrgDesc: String = "Nero Burning ROM container (.nrg) with NER5/ETN2 single or multi-track footer.",
+    val outputCsoDesc: String = "Zlib block-compressed ISO archive (.cso) with 2048-byte sector index table.",
+    val outputChdDesc: String = "MAME Compressed Hunks of Data (.chd) lossless optical disc archive.",
+    val outputMdfMdsDesc: String = "Alcohol 120% raw disc image (.mdf) paired with Media Descriptor sheet (.mds).",
+    val outputImgRawDesc: String = "Standalone raw 2352 B/sector optical .IMG image without a sidecar cue file.",
+    val audioDataIsoWarning: String = "Multi-track Audio CD and Mixed-Mode projects require BIN/CUE, TOC/BIN, CCD/BIN, MDF/MDS, or NRG to preserve audio tracks. Exporting as plain .ISO writes only data.",
+    val editSheetFormat: String = "Edit .%s",
+    val sheetEditorTitleFormat: String = ".%s Sheet Editor",
+    val sheetSyntaxValidFormat: String = "Syntax valid • Ready for .%s export",
+    val loadSheetFormat: String = "Load .%s",
+    val saveSheetFormat: String = "Save .%s",
+    val sheetScriptLabelFormat: String = "%s Sheet Script (.%s)",
     val audioCdNoBootNotice: String = "Audio CD (Red Book CD-DA) outputs 16-bit 44.1 kHz PCM tracks as .BIN + .CUE. El Torito bootable disc options are disabled for Audio CDs.",
     val audioCdMetadataSubcodesTitle: String = "Audio CD Disc Metadata & Subcodes",
     val editMetadataButton: String = "Edit Metadata",
@@ -330,7 +352,39 @@ data class AuthorExtendedStrings(
     val sessionExtrasChip: String = "Session 2: EXTRAS_DATA/",
 
     val presetDescriptions: Map<FileSystemPreset, String> = emptyMap()
-)
+) {
+    fun outputFormatDescription(fmt: OutputImageFormat): String = when (fmt) {
+        OutputImageFormat.ISO -> isoOutputDesc
+        OutputImageFormat.BIN_CUE -> binCueOutputDesc
+        OutputImageFormat.CCD_BIN -> outputCcdBinDesc
+        OutputImageFormat.TOC_BIN -> outputTocBinDesc
+        OutputImageFormat.NRG -> outputNrgDesc
+        OutputImageFormat.CSO -> outputCsoDesc
+        OutputImageFormat.CHD -> outputChdDesc
+        OutputImageFormat.MDF_MDS -> outputMdfMdsDesc
+        OutputImageFormat.IMG_RAW -> outputImgRawDesc
+    }
+
+    fun editSheetLabel(extUpper: String): String =
+        editSheetFormat.replace("%s", extUpper)
+
+    fun sheetEditorTitle(extUpper: String): String =
+        sheetEditorTitleFormat.replace("%s", extUpper)
+
+    fun sheetSyntaxValidLabel(pairLabel: String): String =
+        sheetSyntaxValidFormat.replace("%s", pairLabel)
+
+    fun loadSheetLabel(extUpper: String): String =
+        loadSheetFormat.replace("%s", extUpper)
+
+    fun saveSheetLabel(extUpper: String): String =
+        saveSheetFormat.replace("%s", extUpper)
+
+    fun sheetScriptLabel(extUpper: String): String {
+        val withFirst = sheetScriptLabelFormat.replaceFirst("%s", extUpper)
+        return withFirst.replaceFirst("%s", extUpper.lowercase(Locale.ROOT))
+    }
+}
 
 data class AppStrings(
     // Navigation & Destination Titles

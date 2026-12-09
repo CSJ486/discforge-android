@@ -37,8 +37,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.engine.AudioCdEngine
 import com.example.engine.CapacityCalculator
+import com.example.engine.CcdCueSheetParser
 import com.example.engine.DiscFormatRules
 import com.example.engine.DiscTreeManager
+import com.example.engine.OpticalContainerCodec
 import com.example.i18n.LocalAppStrings
 import com.example.model.*
 import com.example.ui.components.DiscUsageIndicator
@@ -47,6 +49,7 @@ import com.example.ui.theme.LaserSuccess
 import com.example.ui.theme.LaserWarning
 import com.example.ui.viewmodel.AppDestination
 import com.example.ui.viewmodel.DiscProjectUiState
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 @Composable
@@ -65,6 +68,7 @@ fun AuthoringScreen(
     onToggleUdf: (Boolean) -> Unit,
     onSelectUdfRevision: (UdfRevision) -> Unit,
     onSelectOutputFormat: (OutputImageFormat) -> Unit,
+    onSelectIsoFilesystemOutput: (FileSystemPreset, Boolean, Boolean, Boolean, UdfRevision) -> Unit = { _, _, _, _, _ -> },
     onSelectSectorMode: (SectorMode) -> Unit,
     onToggleCopyProtection: (Boolean) -> Unit = {},
     onToggleLegacyVcdFiles: (Boolean) -> Unit,
@@ -118,6 +122,28 @@ fun AuthoringScreen(
     var infoTarget by remember { mutableStateOf<DiscEntry?>(null) }
     var trackMetaTarget by remember { mutableStateOf<DiscFile?>(null) }
 
+    val memoCapacityStats = remember(
+        state.rootFolder,
+        state.fsConfig,
+        state.capacityConfig,
+        state.bootConfig,
+        state.isMixedAudioDataProject
+    ) { state.capacityStats }
+
+    val memoCompressionEstimate = remember(
+        state.rootFolder,
+        state.capacityConfig.sectorMode,
+        state.manualCompressionRatioPercent,
+        state.isMixedAudioDataProject
+    ) { state.compressionEstimate }
+
+    val memoValidationIssues = remember(
+        state.rootFolder,
+        state.fsConfig,
+        state.audioCdMetadata.isEnhancedCdExtra,
+        state.isMixedAudioDataProject
+    ) { state.validationIssues }
+
     BackHandler(enabled = state.searchQuery.isNotBlank() || state.currentFolderId != "root") {
         when {
             state.searchQuery.isNotBlank() -> onSearchChange("")
@@ -153,18 +179,19 @@ fun AuthoringScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        val fmtPair = state.fsConfig.outputFormat.primaryPlusSidecarLabel
                         val modeSubtitle = when {
                             state.isMixedAudioDataProject ->
-                                "Audio / Data CD (Mixed-Mode Track 01 + Audio) • BIN + CUE"
-                            state.fsConfig.outputFormat == OutputImageFormat.BIN_CUE &&
+                                "Audio / Data CD (Mixed-Mode Track 01 + Audio) • $fmtPair"
+                            state.fsConfig.outputFormat.isRaw2352 &&
                                 state.capacityConfig.sectorMode == SectorMode.AUDIO_2352 &&
                                 state.audioCdMetadata.isEnhancedCdExtra ->
-                                "Enhanced Audio CD (CD-Extra Session 2) • BIN + CUE"
-                            state.fsConfig.outputFormat == OutputImageFormat.BIN_CUE &&
+                                "Enhanced Audio CD (CD-Extra Session 2) • $fmtPair"
+                            state.fsConfig.outputFormat.isRaw2352 &&
                                 state.capacityConfig.sectorMode == SectorMode.AUDIO_2352 ->
-                                "Audio CD (CD-DA 16-bit PCM) • BIN + CUE"
+                                "Audio CD (CD-DA 16-bit PCM) • $fmtPair"
                             else ->
-                                "${state.fsConfig.summaryLabel()} • ${state.fsConfig.outputFormat.extension.uppercase()}"
+                                "${state.fsConfig.summaryLabel()} • $fmtPair"
                         }
                         Text(
                             text = modeSubtitle,
@@ -185,12 +212,12 @@ fun AuthoringScreen(
                         }
                         Button(
                             onClick = onCreateImageClick,
-                            enabled = !state.capacityStats.exceedsCapacity,
+                            enabled = !memoCapacityStats.exceedsCapacity,
                             modifier = Modifier.testTag("create_image_button")
                         ) {
                             Icon(Icons.Filled.Album, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("${strings.createButton} ${if (state.fsConfig.outputFormat == OutputImageFormat.BIN_CUE) "BIN+CUE" else "ISO"}")
+                            Text("${strings.createButton} ${state.fsConfig.outputFormat.primaryPlusSidecarLabel}")
                         }
                     }
                 }
@@ -213,18 +240,19 @@ fun AuthoringScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        val fmtPair = state.fsConfig.outputFormat.primaryPlusSidecarLabel
                         val modeSubtitle = when {
                             state.isMixedAudioDataProject ->
-                                "Audio / Data CD (Mixed-Mode Track 01 + Audio) • BIN + CUE"
-                            state.fsConfig.outputFormat == OutputImageFormat.BIN_CUE &&
+                                "Audio / Data CD (Mixed-Mode Track 01 + Audio) • $fmtPair"
+                            state.fsConfig.outputFormat.isRaw2352 &&
                                 state.capacityConfig.sectorMode == SectorMode.AUDIO_2352 &&
                                 state.audioCdMetadata.isEnhancedCdExtra ->
-                                "Enhanced Audio CD (CD-Extra Session 2) • BIN + CUE"
-                            state.fsConfig.outputFormat == OutputImageFormat.BIN_CUE &&
+                                "Enhanced Audio CD (CD-Extra Session 2) • $fmtPair"
+                            state.fsConfig.outputFormat.isRaw2352 &&
                                 state.capacityConfig.sectorMode == SectorMode.AUDIO_2352 ->
-                                "Audio CD (CD-DA 16-bit PCM) • BIN + CUE"
+                                "Audio CD (CD-DA 16-bit PCM) • $fmtPair"
                             else ->
-                                "${state.fsConfig.summaryLabel()} • ${state.fsConfig.outputFormat.extension.uppercase()}"
+                                "${state.fsConfig.summaryLabel()} • $fmtPair"
                         }
                         Text(
                             text = modeSubtitle,
@@ -250,12 +278,12 @@ fun AuthoringScreen(
                         }
                         Button(
                             onClick = onCreateImageClick,
-                            enabled = !state.capacityStats.exceedsCapacity,
+                            enabled = !memoCapacityStats.exceedsCapacity,
                             modifier = Modifier.testTag("create_image_button")
                         ) {
                             Icon(Icons.Filled.Album, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("${strings.createButton} ${state.fsConfig.outputFormat.extension.uppercase()}")
+                            Text("${strings.createButton} ${state.fsConfig.outputFormat.primaryPlusSidecarLabel}")
                         }
                     }
                 }
@@ -277,6 +305,9 @@ fun AuthoringScreen(
         when (selectedTab) {
             0 -> DiscContentTab(
                 state = state,
+                capacityStats = memoCapacityStats,
+                compressionEstimate = memoCompressionEstimate,
+                validationIssues = memoValidationIssues,
                 isWideScreen = isWideScreen,
                 onNavigateFolder = onNavigateFolder,
                 onAddFilesClick = onAddFilesClick,
@@ -327,6 +358,7 @@ fun AuthoringScreen(
             2 -> BootAndOutputTab(
                 state = state,
                 onSelectOutputFormat = onSelectOutputFormat,
+                onSelectIsoFilesystemOutput = onSelectIsoFilesystemOutput,
                 onSelectSectorMode = onSelectSectorMode,
                 onToggleCopyProtection = onToggleCopyProtection,
                 onCueSheetChange = onCueSheetChange,
@@ -519,6 +551,9 @@ fun AuthoringScreen(
 @Composable
 private fun DiscContentTab(
     state: DiscProjectUiState,
+    capacityStats: DiscCapacityStats,
+    compressionEstimate: DiscCompressionEstimate,
+    validationIssues: List<FilenameValidationIssue>,
     isWideScreen: Boolean,
     onNavigateFolder: (String) -> Unit,
     onAddFilesClick: () -> Unit,
@@ -652,7 +687,7 @@ private fun DiscContentTab(
         ) {
             item(key = "capacity_meter") {
                 DiscUsageIndicator(
-                    stats = state.capacityStats,
+                    stats = capacityStats,
                     capacityConfig = state.capacityConfig,
                     onChangeCapacityClick = onOpenCapacity
                 )
@@ -660,7 +695,7 @@ private fun DiscContentTab(
 
             item(key = "compression_ratio_card") {
                 AuthorCompressionRatioCard(
-                    estimate = state.compressionEstimate,
+                    estimate = compressionEstimate,
                     onSetManualRatio = onSetManualCompressionRatio
                 )
             }
@@ -1010,15 +1045,18 @@ private fun DiscContentTab(
                             Spacer(Modifier.width(6.dp))
                             Text(strings.albumAndSubcodes)
                         }
-                        FilledTonalButton(
-                            onClick = onOpenCueEditor,
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("open_cue_editor_button")
-                        ) {
-                            Icon(Icons.Filled.EditNote, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(strings.editCue)
+                        if (state.fsConfig.outputFormat.hasSidecarSheet) {
+                            val extUpper = (state.fsConfig.outputFormat.sidecarExtension ?: "cue").uppercase()
+                            FilledTonalButton(
+                                onClick = onOpenCueEditor,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("open_cue_editor_button")
+                            ) {
+                                Icon(Icons.Filled.EditNote, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(a.editSheetLabel(extUpper))
+                            }
                         }
                     } else {
                         Button(
@@ -1067,7 +1105,8 @@ private fun DiscContentTab(
                                 Text(strings.albumAndSubcodes)
                             }
                         }
-                        if (state.fsConfig.outputFormat == OutputImageFormat.BIN_CUE) {
+                        if (state.fsConfig.outputFormat.hasSidecarSheet) {
+                            val extUpper = (state.fsConfig.outputFormat.sidecarExtension ?: "cue").uppercase()
                             FilledTonalButton(
                                 onClick = onOpenCueEditor,
                                 modifier = Modifier
@@ -1076,7 +1115,7 @@ private fun DiscContentTab(
                             ) {
                                 Icon(Icons.Filled.EditNote, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(strings.editCue)
+                                Text(a.editSheetLabel(extUpper))
                             }
                         }
                         if (!isAudioCd || state.audioCdMetadata.isEnhancedCdExtra) {
@@ -1202,9 +1241,9 @@ private fun DiscContentTab(
             }
 
             // Filename Validation Warnings
-            if (state.validationIssues.isNotEmpty()) {
+            if (validationIssues.isNotEmpty()) {
                 item(key = "validation_warning") {
-                    val firstIssue = state.validationIssues.first()
+                    val firstIssue = validationIssues.first()
                     Card(
                         colors = CardDefaults.cardColors(
                             containerColor = if (firstIssue.severity == ValidationSeverity.ERROR)
@@ -1220,7 +1259,7 @@ private fun DiscContentTab(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    "${state.validationIssues.size} filesystem naming notice(s)",
+                                    "${validationIssues.size} filesystem naming notice(s)",
                                     style = MaterialTheme.typography.titleSmall
                                 )
                                 Text(
@@ -1689,6 +1728,7 @@ private fun FilesystemMetadataTab(
 private fun BootAndOutputTab(
     state: DiscProjectUiState,
     onSelectOutputFormat: (OutputImageFormat) -> Unit,
+    onSelectIsoFilesystemOutput: (FileSystemPreset, Boolean, Boolean, Boolean, UdfRevision) -> Unit,
     onSelectSectorMode: (SectorMode) -> Unit,
     onToggleCopyProtection: (Boolean) -> Unit,
     onCueSheetChange: (String) -> Unit,
@@ -1717,24 +1757,137 @@ private fun BootAndOutputTab(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text(a.outputContainerFormat, style = MaterialTheme.typography.titleMedium)
-        OutputImageFormat.entries.forEach { fmt ->
-            val selected = state.fsConfig.outputFormat == fmt
+
+        Text(
+            text = a.outputCategoryFilesystem,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary
+        )
+        val isIsoOut = state.fsConfig.outputFormat == OutputImageFormat.ISO
+        val isoProfiles = listOf(
+            Triple(
+                "ISO 9660 (.iso)",
+                a.outputIso9660Desc,
+                isIsoOut && state.fsConfig.usesIso9660 && !state.fsConfig.usesJoliet && !state.fsConfig.includeRockRidge && !state.fsConfig.usesUdf
+            ) to {
+                onSelectIsoFilesystemOutput(FileSystemPreset.ISO_9660, false, false, false, UdfRevision.REV_1_02)
+            },
+            Triple(
+                "ISO 9660 + Joliet (.iso)",
+                a.outputIsoJolietDesc,
+                isIsoOut && state.fsConfig.usesIso9660 && state.fsConfig.usesJoliet && !state.fsConfig.includeRockRidge && !state.fsConfig.usesUdf
+            ) to {
+                onSelectIsoFilesystemOutput(FileSystemPreset.ISO_9660_JOLIET, true, false, false, UdfRevision.REV_1_02)
+            },
+            Triple(
+                "ISO 9660 + Rock Ridge (.iso)",
+                a.outputIsoRockRidgeDesc,
+                isIsoOut && state.fsConfig.usesIso9660 && state.fsConfig.includeRockRidge && !state.fsConfig.usesUdf
+            ) to {
+                onSelectIsoFilesystemOutput(FileSystemPreset.ISO_9660_JOLIET, false, true, false, UdfRevision.REV_1_02)
+            },
+            Triple(
+                "UDF (.iso)",
+                a.outputUdfDesc,
+                isIsoOut && !state.fsConfig.usesIso9660 && state.fsConfig.usesUdf
+            ) to {
+                val targetUdf = if (state.fsConfig.usesUdf) state.fsConfig.udfRevision else UdfRevision.REV_2_01
+                onSelectIsoFilesystemOutput(FileSystemPreset.UDF_ONLY, false, false, true, targetUdf)
+            },
+            Triple(
+                "ISO 9660 + UDF Bridge (.iso)",
+                a.outputIsoUdfBridgeDesc,
+                isIsoOut && state.fsConfig.usesIso9660 && state.fsConfig.usesUdf
+            ) to {
+                val targetUdf = if (state.fsConfig.usesUdf) state.fsConfig.udfRevision else UdfRevision.REV_1_02
+                onSelectIsoFilesystemOutput(FileSystemPreset.ISO_9660_UDF, false, false, true, targetUdf)
+            }
+        )
+        isoProfiles.forEachIndexed { idx, (meta, onPick) ->
+            val (title, desc, selected) = meta
             Card(
-                modifier = Modifier.fillMaxWidth().clickable { onSelectOutputFormat(fmt) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onPick() }
+                    .testTag("output_fs_profile_$idx"),
                 colors = CardDefaults.cardColors(
                     containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
                     else MaterialTheme.colorScheme.surfaceContainer
                 )
             ) {
-                Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(selected = selected, onClick = { onSelectOutputFormat(fmt) })
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(
+                        selected = selected,
+                        onClick = onPick,
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    )
+                    Column {
+                        Text(title, style = MaterialTheme.typography.titleSmall)
+                        Text(desc, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider()
+        Text(
+            text = a.outputCategoryContainerRaw,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary
+        )
+        OutputImageFormat.entries.forEach { fmt ->
+            val selected = state.fsConfig.outputFormat == fmt
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onSelectOutputFormat(fmt) }
+                    .testTag("output_format_${fmt.name.lowercase()}"),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
+                    else MaterialTheme.colorScheme.surfaceContainer
+                )
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(
+                        selected = selected,
+                        onClick = { onSelectOutputFormat(fmt) },
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    )
                     Column {
                         Text(fmt.label, style = MaterialTheme.typography.titleSmall)
                         Text(
-                            if (fmt == OutputImageFormat.ISO) a.isoOutputDesc
-                            else a.binCueOutputDesc,
+                            a.outputFormatDescription(fmt),
                             style = MaterialTheme.typography.bodySmall
                         )
+                    }
+                }
+            }
+        }
+
+        val isMultiTrackAudioProject = state.capacityConfig.sectorMode == SectorMode.AUDIO_2352 ||
+            state.activeTemplate?.id == DiscTemplateId.AUDIO_CD ||
+            state.isMixedAudioDataProject
+        if (isMultiTrackAudioProject && !state.fsConfig.outputFormat.isRaw2352 && state.fsConfig.outputFormat != OutputImageFormat.NRG) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = LaserWarning.copy(alpha = 0.16f)),
+                modifier = Modifier.testTag("audio_iso_warning_card")
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(a.audioDataIsoWarning, style = MaterialTheme.typography.bodySmall)
+                    FilledTonalButton(
+                        onClick = { onSelectOutputFormat(OutputImageFormat.BIN_CUE) },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("audio_switch_bincue_button")
+                    ) {
+                        Text(a.switchToBinCueButton)
                     }
                 }
             }
@@ -1750,7 +1903,8 @@ private fun BootAndOutputTab(
             )
         }
 
-        AnimatedVisibility(visible = state.fsConfig.outputFormat == OutputImageFormat.BIN_CUE) {
+        val showRawSectorOptions = state.fsConfig.outputFormat.isRaw2352 || state.fsConfig.outputFormat == OutputImageFormat.NRG
+        AnimatedVisibility(visible = showRawSectorOptions) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(a.binCueTrackMode, style = MaterialTheme.typography.titleSmall)
                 Row(
@@ -1767,81 +1921,112 @@ private fun BootAndOutputTab(
                     }
                 }
 
-                // .CUE Sheet Editor Card
-                val cueIssues = remember(state.cueSheetText) {
-                    if (state.cueSheetText.isBlank()) emptyList()
-                    else AudioCdEngine.validateCueSheet(state.cueSheetText)
-                }
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                AnimatedVisibility(visible = state.fsConfig.outputFormat.hasSidecarSheet) {
+                    val activeFmt = state.fsConfig.outputFormat
+                    val sidecarUpper = (activeFmt.sidecarExtension ?: "cue").uppercase()
+                    var sheetDraft by remember(activeFmt) { mutableStateOf(state.cueSheetText) }
+                    LaunchedEffect(state.cueSheetText) {
+                        if (state.cueSheetText != sheetDraft) {
+                            sheetDraft = state.cueSheetText
+                        }
+                    }
+                    var sheetIssues by remember(activeFmt) { mutableStateOf<List<String>>(emptyList()) }
+                    LaunchedEffect(sheetDraft, activeFmt) {
+                        delay(180L)
+                        sheetIssues = if (sheetDraft.isBlank()) {
+                            emptyList()
+                        } else {
+                            when (activeFmt) {
+                                OutputImageFormat.CCD_BIN -> CcdCueSheetParser.validateCcdSheet(sheetDraft)
+                                OutputImageFormat.TOC_BIN -> OpticalContainerCodec.validateTocSheet(sheetDraft)
+                                OutputImageFormat.MDF_MDS -> CcdCueSheetParser.validateMdsSheet(sheetDraft)
+                                else -> AudioCdEngine.validateCueSheet(sheetDraft)
+                            }
+                        }
+                    }
+
+                    val sheetPlaceholder = when (activeFmt) {
+                        OutputImageFormat.TOC_BIN -> "CD_DA\nTRACK AUDIO\nFILE \"disc_image.bin\" 0"
+                        OutputImageFormat.CCD_BIN -> "[CloneCD]\nVersion=3\n\n[Disc]\nTocEntries=1\nSessions=1"
+                        OutputImageFormat.MDF_MDS -> "[Alcohol120-MDS]\nVersion=1.4\nImage=disc_image.mdf\n\n[TRACK 01]\nMode=MODE1_RAW"
+                        else -> "FILE \"disc_image.bin\" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00"
+                    }
+
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                        modifier = Modifier.testTag("sheet_editor_card")
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(a.cueSheetEditorTitle, style = MaterialTheme.typography.titleMedium)
-                                Text(
-                                    if (cueIssues.isEmpty()) a.cueSyntaxValid
-                                    else "${cueIssues.size}: ${cueIssues.first()}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (cueIssues.isEmpty()) LaserSuccess else LaserWarning
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(a.sheetEditorTitle(sidecarUpper), style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        if (sheetIssues.isEmpty()) a.sheetSyntaxValidLabel(activeFmt.primaryPlusSidecarLabel)
+                                        else "${sheetIssues.size}: ${sheetIssues.first()}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (sheetIssues.isEmpty()) LaserSuccess else LaserWarning
+                                    )
+                                }
+                                Icon(
+                                    imageVector = if (sheetIssues.isEmpty()) Icons.Filled.CheckCircle else Icons.Filled.Warning,
+                                    contentDescription = null,
+                                    tint = if (sheetIssues.isEmpty()) LaserSuccess else LaserWarning
                                 )
                             }
-                            Icon(
-                                imageVector = if (cueIssues.isEmpty()) Icons.Filled.CheckCircle else Icons.Filled.Warning,
-                                contentDescription = null,
-                                tint = if (cueIssues.isEmpty()) LaserSuccess else LaserWarning
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilledTonalButton(
+                                    onClick = onRegenerateCue,
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("sync_cue_button")
+                                ) {
+                                    Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(a.syncTracks)
+                                }
+                                OutlinedButton(
+                                    onClick = onLoadCueFile,
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("load_cue_button")
+                                ) {
+                                    Icon(Icons.Filled.FileOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(a.loadSheetLabel(sidecarUpper))
+                                }
+                                OutlinedButton(
+                                    onClick = onSaveCueFile,
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("save_cue_button")
+                                ) {
+                                    Icon(Icons.Filled.SaveAs, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(a.saveSheetLabel(sidecarUpper))
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = sheetDraft,
+                                onValueChange = { updated ->
+                                    sheetDraft = updated
+                                    onCueSheetChange(updated)
+                                },
+                                label = { Text(a.sheetScriptLabel(sidecarUpper)) },
+                                placeholder = { Text(sheetPlaceholder) },
+                                minLines = 6,
+                                maxLines = 14,
+                                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("cue_sheet_editor_input")
                             )
                         }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            FilledTonalButton(
-                                onClick = onRegenerateCue,
-                                modifier = Modifier.testTag("sync_cue_button")
-                            ) {
-                                Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(a.syncTracks)
-                            }
-                            OutlinedButton(
-                                onClick = onLoadCueFile,
-                                modifier = Modifier.testTag("load_cue_button")
-                            ) {
-                                Icon(Icons.Filled.FileOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(a.loadCue)
-                            }
-                            OutlinedButton(
-                                onClick = onSaveCueFile,
-                                modifier = Modifier.testTag("save_cue_button")
-                            ) {
-                                Icon(Icons.Filled.SaveAs, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(a.saveCue)
-                            }
-                        }
-
-                        OutlinedTextField(
-                            value = state.cueSheetText,
-                            onValueChange = onCueSheetChange,
-                            label = { Text(a.cueSheetScriptLabel) },
-                            placeholder = { Text("FILE \"disc_image.bin\" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00") },
-                            minLines = 6,
-                            maxLines = 14,
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("cue_sheet_editor_input")
-                        )
                     }
                 }
             }
@@ -2671,7 +2856,7 @@ private fun CopyProtectionCard(
 
             AnimatedVisibility(visible = enabled) {
                 Surface(
-                    color = if (outputFormat == OutputImageFormat.ISO) LaserWarning.copy(alpha = 0.16f)
+                    color = if (!outputFormat.isRaw2352) LaserWarning.copy(alpha = 0.16f)
                     else LaserSuccess.copy(alpha = 0.14f),
                     shape = MaterialTheme.shapes.small
                 ) {
@@ -2682,14 +2867,14 @@ private fun CopyProtectionCard(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = if (outputFormat == OutputImageFormat.ISO) {
+                            text = if (!outputFormat.isRaw2352) {
                                 a.copyProtectionIsoModeNote
                             } else {
                                 a.copyProtectionBinCueNote
                             },
                             style = MaterialTheme.typography.labelSmall
                         )
-                        if (outputFormat == OutputImageFormat.ISO) {
+                        if (!outputFormat.isRaw2352) {
                             OutlinedButton(
                                 onClick = onSwitchToBinCue,
                                 modifier = Modifier.testTag("${testTagPrefix}_switch_bincue_button")

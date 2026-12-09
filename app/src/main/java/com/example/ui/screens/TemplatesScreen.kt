@@ -172,6 +172,6 @@ private fun templateIcon(id: DiscTemplateId): ImageVector = when (id) {
     DiscTemplateId.AUDIO_DATA_CD -> Icons.Filled.LibraryMusic
     DiscTemplateId.BOOTABLE_DVD, DiscTemplateId.BOOTABLE_DATA_CD, DiscTemplateId.BOOTABLE_DATA_DVD, DiscTemplateId.RECOVERY_DISC -> Icons.Filled.Memory
     DiscTemplateId.SOFTWARE_INSTALL_DISC -> Icons.Filled.InstallDesktop
-    DiscTemplateId.BLURAY_DATA_DISC -> Icons.Filled.Hd
+    DiscTemplateId.BLURAY_DATA_DISC, DiscTemplateId.HD_DVD_DISC -> Icons.Filled.Hd
     else -> Icons.Filled.DiscFull
 }

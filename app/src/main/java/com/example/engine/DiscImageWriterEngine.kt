@@ -29,9 +29,11 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
         customCueSheetText: String? = null,
         audioCdMetadata: AudioCdDiscMetadata = AudioCdDiscMetadata(),
         trackMetadataMap: Map<String, AudioTrackMetadata> = emptyMap(),
-        authoringMode: DiscAuthoringMode = DiscAuthoringMode.STANDARD_DATA
+        authoringMode: DiscAuthoringMode = DiscAuthoringMode.STANDARD_DATA,
+        forceRaw2352: Boolean = false,
+        onTracksPlanned: ((List<DiscTrackDescriptor>) -> Unit)? = null
     ): Flow<ImageCreationProgress> = flow {
-        val isBinCue = fsConfig.outputFormat == OutputImageFormat.BIN_CUE
+        val isBinCue = fsConfig.outputFormat.isRaw2352 || forceRaw2352
         val bufferedOut = BufferedOutputStream(outputStream, 262_144)
         if (isBinCue && capacityConfig.sectorMode == SectorMode.AUDIO_2352) {
             val tracks = AudioCdEngine.collectOrderedAudioTracks(root)
@@ -126,40 +128,123 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
 
                 bufferedOut.flush()
 
-                if (cueOutputStream != null) {
-                    val baseCue = if (!customCueSheetText.isNullOrBlank()) {
-                        AudioCdEngine.patchCueBinFilename(customCueSheetText, binFilenameForCue)
-                    } else {
-                        AudioCdEngine.buildAudioCdCueSheet(
-                            binFilename = binFilenameForCue,
-                            title = audioCdMetadata.albumTitle.ifBlank { metadata.volumeLabel.ifBlank { "Audio CD" } },
-                            performer = audioCdMetadata.albumPerformer.ifBlank { metadata.publisherId.ifBlank { "Various Artists" } },
-                            trackTitles = tracks.map { it.name },
-                            trackSectorCounts = actualTrackSectors,
-                            discMeta = audioCdMetadata,
-                            trackMetaList = tracks.map { trackMetadataMap[it.id] ?: AudioTrackMetadata() }
+                val plannedAudioDescriptors = buildList {
+                    var cursor = 0L
+                    tracks.forEachIndexed { idx, trk ->
+                        val secCnt = actualTrackSectors.getOrElse(idx) { 150L }
+                        val tMeta = trackMetadataMap[trk.id]
+                        val pregap = if (idx == 0) 0L else {
+                            tMeta?.index00PauseFrames?.takeIf { it > 0L } ?: 150L
+                        }
+                        add(
+                            DiscTrackDescriptor(
+                                trackNumber = idx + 1,
+                                modeLabel = "AUDIO",
+                                sectorSize = AudioCdEngine.CD_SECTOR_SIZE,
+                                startLba = cursor,
+                                frameCount = secCnt,
+                                pregapFrames = pregap,
+                                controlFlags = 0x10,
+                                isAudio = true,
+                                isMode2 = false
+                            )
+                        )
+                        cursor += secCnt
+                    }
+                    if (extraDataRoot != null && extraDataSectorsWritten > 0L) {
+                        add(
+                            DiscTrackDescriptor(
+                                trackNumber = tracks.size + 1,
+                                modeLabel = "MODE1_RAW",
+                                sectorSize = AudioCdEngine.CD_SECTOR_SIZE,
+                                startLba = extraDataStartSector + 150L,
+                                frameCount = extraDataSectorsWritten,
+                                pregapFrames = 150L,
+                                controlFlags = 0x14,
+                                isAudio = false,
+                                isMode2 = false
+                            )
                         )
                     }
-                    val finalCue = if (extraDataRoot != null && extraDataSectorsWritten > 0L && customCueSheetText.isNullOrBlank()) {
-                        val extraTrackNum = tracks.size + 1
-                        buildString {
-                            append(baseCue.trimEnd())
-                            appendLine()
-                            appendLine("  REM SESSION 02 (CD-Extra Data)")
-                            appendLine("  TRACK %02d MODE1/2352".format(extraTrackNum))
-                            appendLine("    TITLE \"CD-Extra Data\"")
-                            appendLine("    INDEX 00 ${AudioCdEngine.formatCdMsf(extraDataStartSector)}")
-                            appendLine("    INDEX 01 ${AudioCdEngine.formatCdMsf(extraDataStartSector + 150L)}")
-                        }
-                    } else baseCue
+                }
+                onTracksPlanned?.invoke(plannedAudioDescriptors)
 
-                    cueOutputStream.write(finalCue.toByteArray(java.nio.charset.StandardCharsets.UTF_8))
+                if (cueOutputStream != null) {
+                    when (fsConfig.outputFormat) {
+                        OutputImageFormat.CCD_BIN -> {
+                            val ccdContent = customCueSheetText?.takeIf { it.isNotBlank() }
+                                ?: CcdCueSheetParser.buildCcdDescriptor(
+                                    tracks = plannedAudioDescriptors,
+                                    totalSectors = totalSectorsWritten,
+                                    defaultIsMode2 = false
+                                )
+                            cueOutputStream.write(ccdContent.toByteArray(java.nio.charset.StandardCharsets.UTF_8))
+                        }
+                        OutputImageFormat.TOC_BIN -> {
+                            val tocContent = if (!customCueSheetText.isNullOrBlank()) {
+                                OpticalContainerCodec.patchTocBinFilename(customCueSheetText, binFilenameForCue)
+                            } else {
+                                OpticalContainerCodec.buildCdrdaoTocDescriptor(
+                                    binFilename = binFilenameForCue,
+                                    tracks = plannedAudioDescriptors,
+                                    defaultIsMode2 = false,
+                                    discMeta = audioCdMetadata,
+                                    trackTitles = tracks.map { it.name },
+                                    trackMetaList = tracks.map { trackMetadataMap[it.id] ?: AudioTrackMetadata() },
+                                    copyProtectionEnabled = fsConfig.copyProtectionEnabled
+                                )
+                            }
+                            cueOutputStream.write(tocContent.toByteArray(java.nio.charset.StandardCharsets.UTF_8))
+                        }
+                        OutputImageFormat.MDF_MDS -> {
+                            val tracksForMds = if (!customCueSheetText.isNullOrBlank() &&
+                                customCueSheetText.contains("[Alcohol120-MDS]", ignoreCase = true)
+                            ) {
+                                CcdCueSheetParser.parseMdsSheetText(customCueSheetText).tracks.ifEmpty { plannedAudioDescriptors }
+                            } else plannedAudioDescriptors
+                            val mdsBytes = DiscConverterEngine.buildAlcoholMdsDescriptorMultiTrack(
+                                tracks = tracksForMds,
+                                totalSectors = totalSectorsWritten,
+                                defaultIsMode2 = false
+                            )
+                            cueOutputStream.write(mdsBytes)
+                        }
+                        else -> {
+                            val baseCue = if (!customCueSheetText.isNullOrBlank()) {
+                                AudioCdEngine.patchCueBinFilename(customCueSheetText, binFilenameForCue)
+                            } else {
+                                AudioCdEngine.buildAudioCdCueSheet(
+                                    binFilename = binFilenameForCue,
+                                    title = audioCdMetadata.albumTitle.ifBlank { metadata.volumeLabel.ifBlank { "Audio CD" } },
+                                    performer = audioCdMetadata.albumPerformer.ifBlank { metadata.publisherId.ifBlank { "Various Artists" } },
+                                    trackTitles = tracks.map { it.name },
+                                    trackSectorCounts = actualTrackSectors,
+                                    discMeta = audioCdMetadata,
+                                    trackMetaList = tracks.map { trackMetadataMap[it.id] ?: AudioTrackMetadata() }
+                                )
+                            }
+                            val finalCue = if (extraDataRoot != null && extraDataSectorsWritten > 0L && customCueSheetText.isNullOrBlank()) {
+                                val extraTrackNum = tracks.size + 1
+                                buildString {
+                                    append(baseCue.trimEnd())
+                                    appendLine()
+                                    appendLine("  REM SESSION 02 (CD-Extra Data)")
+                                    appendLine("  TRACK %02d MODE1/2352".format(extraTrackNum))
+                                    appendLine("    TITLE \"CD-Extra Data\"")
+                                    appendLine("    INDEX 00 ${AudioCdEngine.formatCdMsf(extraDataStartSector)}")
+                                    appendLine("    INDEX 01 ${AudioCdEngine.formatCdMsf(extraDataStartSector + 150L)}")
+                                }
+                            } else baseCue
+
+                            cueOutputStream.write(finalCue.toByteArray(java.nio.charset.StandardCharsets.UTF_8))
+                        }
+                    }
                     cueOutputStream.flush()
                 }
 
                 emit(
                     ImageCreationProgress(
-                        currentOperation = "Audio CD BIN/CUE completed (${tracks.size} track(s), $totalSectorsWritten sectors)",
+                        currentOperation = "Audio CD ${fsConfig.outputFormat.primaryPlusSidecarLabel} completed (${tracks.size} track(s), $totalSectorsWritten sectors)",
                         bytesWritten = totalBytesWritten,
                         totalBytes = totalBytesWritten,
                         currentFilename = binFilenameForCue,
@@ -882,40 +967,129 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
                 }
             }
 
-            // Write optional CUE sheet
-            if (isBinCue && cueOutputStream != null) {
-                val trackMode = when (capacityConfig.sectorMode) {
-                    SectorMode.MODE_2_FORM_1_2048, SectorMode.MODE_2_FORM_2_2324 -> "MODE2/2352"
-                    SectorMode.AUDIO_2352 -> "AUDIO"
-                    SectorMode.MODE_1_2048 -> "MODE1/2352"
-                }
-                val cueContent = if (!customCueSheetText.isNullOrBlank()) {
-                    AudioCdEngine.patchCueBinFilename(customCueSheetText, binFilenameForCue)
-                } else if (hasMixedAudio) {
-                    AudioCdEngine.buildMixedAudioDataCueSheet(
-                        binFilename = binFilenameForCue,
-                        volumeLabel = metadata.volumeLabel,
-                        dataTrackMode = trackMode,
-                        dataTrackSectors = finalTotalSectors,
-                        dataPregapGapSectors = mixedDataPregapSectors,
-                        audioTrackTitles = mixedAudioTracks.map { it.name },
-                        audioTrackSectorCounts = mixedAudioSectors,
-                        discMeta = audioCdMetadata,
-                        audioTrackMetaList = mixedAudioTracks.map { trackMetadataMap[it.id] ?: AudioTrackMetadata() },
-                        copyProtectionEnabled = fsConfig.copyProtectionEnabled
+            val track01IsMode2 = capacityConfig.sectorMode == SectorMode.MODE_2_FORM_1_2048 ||
+                capacityConfig.sectorMode == SectorMode.MODE_2_FORM_2_2324
+            val plannedDescriptors = buildList {
+                add(
+                    DiscTrackDescriptor(
+                        trackNumber = 1,
+                        modeLabel = when {
+                            !isBinCue -> if (track01IsMode2) "MODE2" else "MODE1"
+                            track01IsMode2 -> "MODE2_RAW"
+                            else -> "MODE1_RAW"
+                        },
+                        sectorSize = physicalSectorSize,
+                        startLba = 0L,
+                        frameCount = finalTotalSectors,
+                        pregapFrames = 150L,
+                        controlFlags = 0x14,
+                        isAudio = false,
+                        isMode2 = track01IsMode2
                     )
-                } else {
-                    buildString {
-                        if (fsConfig.copyProtectionEnabled) {
-                            appendLine("REM COPY_PROTECTION ON")
-                            appendLine("REM NOTICE \"Optical copy-protection marker flagged (plain data sectors only)\"")
+                )
+                if (hasMixedAudio) {
+                    var audioCursor = finalTotalSectors + mixedDataPregapSectors
+                    mixedAudioTracks.forEachIndexed { idx, trk ->
+                        val secCnt = mixedAudioSectors.getOrElse(idx) { 150L }
+                        val tMeta = trackMetadataMap[trk.id]
+                        val pregap = if (idx == 0) mixedDataPregapSectors else {
+                            tMeta?.index00PauseFrames?.takeIf { it > 0L } ?: 150L
                         }
-                        appendLine("FILE \"$binFilenameForCue\" BINARY")
-                        appendLine("  TRACK 01 $trackMode")
-                        appendLine("    INDEX 01 00:00:00")
+                        add(
+                            DiscTrackDescriptor(
+                                trackNumber = idx + 2,
+                                modeLabel = "AUDIO",
+                                sectorSize = 2352,
+                                startLba = audioCursor,
+                                frameCount = secCnt,
+                                pregapFrames = pregap,
+                                controlFlags = 0x10,
+                                isAudio = true,
+                                isMode2 = false
+                            )
+                        )
+                        audioCursor += secCnt
                     }
                 }
-                cueOutputStream.write(cueContent.toByteArray())
+            }
+            onTracksPlanned?.invoke(plannedDescriptors)
+
+            // Write optional sidecar sheet (.cue / .ccd / .toc / .mds)
+            if (isBinCue && cueOutputStream != null) {
+                when (fsConfig.outputFormat) {
+                    OutputImageFormat.CCD_BIN -> {
+                        val ccdContent = customCueSheetText?.takeIf { it.isNotBlank() }
+                            ?: CcdCueSheetParser.buildCcdDescriptor(
+                                tracks = plannedDescriptors,
+                                totalSectors = currentSector,
+                                defaultIsMode2 = track01IsMode2
+                            )
+                        cueOutputStream.write(ccdContent.toByteArray(java.nio.charset.StandardCharsets.UTF_8))
+                    }
+                    OutputImageFormat.TOC_BIN -> {
+                        val tocContent = if (!customCueSheetText.isNullOrBlank()) {
+                            OpticalContainerCodec.patchTocBinFilename(customCueSheetText, binFilenameForCue)
+                        } else {
+                            OpticalContainerCodec.buildCdrdaoTocDescriptor(
+                                binFilename = binFilenameForCue,
+                                tracks = plannedDescriptors,
+                                defaultIsMode2 = track01IsMode2,
+                                discMeta = if (hasMixedAudio) audioCdMetadata else null,
+                                trackTitles = mixedAudioTracks.map { it.name },
+                                trackMetaList = mixedAudioTracks.map { trackMetadataMap[it.id] ?: AudioTrackMetadata() },
+                                copyProtectionEnabled = fsConfig.copyProtectionEnabled
+                            )
+                        }
+                        cueOutputStream.write(tocContent.toByteArray(java.nio.charset.StandardCharsets.UTF_8))
+                    }
+                    OutputImageFormat.MDF_MDS -> {
+                        val tracksForMds = if (!customCueSheetText.isNullOrBlank() &&
+                            customCueSheetText.contains("[Alcohol120-MDS]", ignoreCase = true)
+                        ) {
+                            CcdCueSheetParser.parseMdsSheetText(customCueSheetText).tracks.ifEmpty { plannedDescriptors }
+                        } else plannedDescriptors
+                        val mdsBytes = DiscConverterEngine.buildAlcoholMdsDescriptorMultiTrack(
+                            tracks = tracksForMds,
+                            totalSectors = currentSector,
+                            defaultIsMode2 = track01IsMode2
+                        )
+                        cueOutputStream.write(mdsBytes)
+                    }
+                    else -> {
+                        val trackMode = when (capacityConfig.sectorMode) {
+                            SectorMode.MODE_2_FORM_1_2048, SectorMode.MODE_2_FORM_2_2324 -> "MODE2/2352"
+                            SectorMode.AUDIO_2352 -> "AUDIO"
+                            SectorMode.MODE_1_2048 -> "MODE1/2352"
+                        }
+                        val cueContent = if (!customCueSheetText.isNullOrBlank()) {
+                            AudioCdEngine.patchCueBinFilename(customCueSheetText, binFilenameForCue)
+                        } else if (hasMixedAudio) {
+                            AudioCdEngine.buildMixedAudioDataCueSheet(
+                                binFilename = binFilenameForCue,
+                                volumeLabel = metadata.volumeLabel,
+                                dataTrackMode = trackMode,
+                                dataTrackSectors = finalTotalSectors,
+                                dataPregapGapSectors = mixedDataPregapSectors,
+                                audioTrackTitles = mixedAudioTracks.map { it.name },
+                                audioTrackSectorCounts = mixedAudioSectors,
+                                discMeta = audioCdMetadata,
+                                audioTrackMetaList = mixedAudioTracks.map { trackMetadataMap[it.id] ?: AudioTrackMetadata() },
+                                copyProtectionEnabled = fsConfig.copyProtectionEnabled
+                            )
+                        } else {
+                            buildString {
+                                if (fsConfig.copyProtectionEnabled) {
+                                    appendLine("REM COPY_PROTECTION ON")
+                                    appendLine("REM NOTICE \"Optical copy-protection marker flagged (plain data sectors only)\"")
+                                }
+                                appendLine("FILE \"$binFilenameForCue\" BINARY")
+                                appendLine("  TRACK 01 $trackMode")
+                                appendLine("    INDEX 01 00:00:00")
+                            }
+                        }
+                        cueOutputStream.write(cueContent.toByteArray(java.nio.charset.StandardCharsets.UTF_8))
+                    }
+                }
                 cueOutputStream.flush()
             }
 
@@ -1111,39 +1285,87 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
         bufferedOut: BufferedOutputStream,
         startingSectorOffset: Long
     ): Long {
-        val tempFile = java.io.ByteArrayOutputStream()
-        writeImage(
-            root = root,
-            fsConfig = fsConfig.copy(outputFormat = OutputImageFormat.ISO),
-            capacityConfig = DiscCapacityConfig(
-                mediaPreset = DiscMediaPreset.CD_R_700,
-                totalSectors = 300L,
-                sectorMode = SectorMode.MODE_1_2048,
-                fullCapacityPadding = false
-            ),
-            metadata = metadata,
-            bootConfig = bootConfig,
-            outputStream = tempFile
-        ).collect { }
-        val isoBytes = tempFile.toByteArray()
-        val isoSectors = (isoBytes.size / SECTOR_SIZE).coerceAtLeast(1)
-        val paddedSectors = maxOf(isoSectors, 300)
-        val secBuf = ByteArray(SECTOR_SIZE)
-        val rawBuf = ByteArray(2352)
-        for (i in 0 until paddedSectors) {
-            if ((i and 0x7F) == 0) {
-                currentCoroutineContext().ensureActive()
-                yield()
+        val ctx = streamResolver.context
+        if (ctx != null) {
+            val tmpFile = java.io.File.createTempFile("discforge_extra_", ".iso", ctx.cacheDir)
+            try {
+                java.io.FileOutputStream(tmpFile).use { fos ->
+                    writeImage(
+                        root = root,
+                        fsConfig = fsConfig.copy(outputFormat = OutputImageFormat.ISO),
+                        capacityConfig = DiscCapacityConfig(
+                            mediaPreset = DiscMediaPreset.CD_R_700,
+                            totalSectors = 300L,
+                            sectorMode = SectorMode.MODE_1_2048,
+                            fullCapacityPadding = false
+                        ),
+                        metadata = metadata,
+                        bootConfig = bootConfig,
+                        outputStream = fos
+                    ).collect { }
+                }
+                val isoSectors = (tmpFile.length() / SECTOR_SIZE.toLong()).toInt().coerceAtLeast(1)
+                val paddedSectors = maxOf(isoSectors, 300)
+                val secBuf = ByteArray(SECTOR_SIZE)
+                val rawBuf = ByteArray(2352)
+                java.io.FileInputStream(tmpFile).use { fis ->
+                    for (i in 0 until paddedSectors) {
+                        if ((i and 0x7F) == 0) {
+                            currentCoroutineContext().ensureActive()
+                            yield()
+                        }
+                        secBuf.fill(0)
+                        var readTotal = 0
+                        if (i < isoSectors) {
+                            while (readTotal < SECTOR_SIZE) {
+                                val n = fis.read(secBuf, readTotal, SECTOR_SIZE - readTotal)
+                                if (n <= 0) break
+                                readTotal += n
+                            }
+                        }
+                        wrapAsRaw2352SectorInto(secBuf, startingSectorOffset + i.toLong(), sectorMode, rawBuf)
+                        bufferedOut.write(rawBuf, 0, 2352)
+                    }
+                }
+                return paddedSectors.toLong()
+            } finally {
+                runCatching { tmpFile.delete() }
             }
-            secBuf.fill(0)
-            val off = i * SECTOR_SIZE
-            if (off + SECTOR_SIZE <= isoBytes.size) {
-                System.arraycopy(isoBytes, off, secBuf, 0, SECTOR_SIZE)
+        } else {
+            val tempMem = java.io.ByteArrayOutputStream()
+            writeImage(
+                root = root,
+                fsConfig = fsConfig.copy(outputFormat = OutputImageFormat.ISO),
+                capacityConfig = DiscCapacityConfig(
+                    mediaPreset = DiscMediaPreset.CD_R_700,
+                    totalSectors = 300L,
+                    sectorMode = SectorMode.MODE_1_2048,
+                    fullCapacityPadding = false
+                ),
+                metadata = metadata,
+                bootConfig = bootConfig,
+                outputStream = tempMem
+            ).collect { }
+            val isoBytes = tempMem.toByteArray()
+            val isoSectors = (isoBytes.size / SECTOR_SIZE).coerceAtLeast(1)
+            val paddedSectors = maxOf(isoSectors, 300)
+            val secBuf = ByteArray(SECTOR_SIZE)
+            val rawBuf = ByteArray(2352)
+            for (i in 0 until paddedSectors) {
+                if ((i and 0x7F) == 0) {
+                    currentCoroutineContext().ensureActive()
+                    yield()
+                }
+                secBuf.fill(0)
+                val off = i * SECTOR_SIZE
+                if (off + SECTOR_SIZE <= isoBytes.size) {
+                    System.arraycopy(isoBytes, off, secBuf, 0, SECTOR_SIZE)
+                }
+                wrapAsRaw2352SectorInto(secBuf, startingSectorOffset + i.toLong(), sectorMode, rawBuf)
+                bufferedOut.write(rawBuf, 0, 2352)
             }
-            wrapAsRaw2352SectorInto(secBuf, startingSectorOffset + i.toLong(), sectorMode, rawBuf)
-            bufferedOut.write(rawBuf, 0, 2352)
+            return paddedSectors.toLong()
         }
-        return paddedSectors.toLong()
     }
 
     private fun deduplicateName(base: String, used: MutableSet<String>, isDir: Boolean, maxLen: Int): String {

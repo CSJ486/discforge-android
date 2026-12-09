@@ -2879,5 +2879,260 @@ class DiscEngineFormatTests {
             assertTrue("Expected El Torito bootable disc detection", layout.isBootable)
         }
     }
+
+    @Test
+    fun `hd dvd template udf 250 authoring, detection, and 26 language output localization`() = runBlocking {
+        val spec = TemplateRepository.allTemplates.first { it.id == DiscTemplateId.HD_DVD_DISC }
+        assertEquals(DiscMediaPreset.HD_DVD_15, spec.defaultCapacity.mediaPreset)
+        assertEquals(FileSystemPreset.UDF_ONLY, spec.defaultFileSystem.preset)
+        assertEquals(UdfRevision.REV_2_50, spec.defaultFileSystem.udfRevision)
+
+        // Author tiny UDF 2.50 HD-DVD layout and verify CapacityCalculator classifies it as HD_DVD
+        val dir = tempFolder.newFolder("hddvd_probe")
+        val hvdvdTs = DiscFolder(
+            id = "hvdvd",
+            name = "HVDVD_TS",
+            parentId = "root",
+            children = listOf(
+                DiscFile(
+                    id = "ifo",
+                    name = "HV000I01.IFO",
+                    parentId = "hvdvd",
+                    source = FileContentSource.InMemoryBytes("HDDVD-VMG12".toByteArray())
+                )
+            )
+        )
+        val advObj = DiscFolder(
+            id = "advobj",
+            name = "ADV_OBJ",
+            parentId = "root",
+            children = listOf(
+                DiscFile(
+                    id = "discid",
+                    name = "DISCID.DAT",
+                    parentId = "advobj",
+                    source = FileContentSource.InMemoryBytes("HD-DVD-ADV".toByteArray())
+                )
+            )
+        )
+        val hdRoot = DiscFolder(id = "root", name = "ROOT", parentId = null, children = listOf(hvdvdTs, advObj))
+        val hdIso = File(dir, "hddvd_sample.iso")
+        FileOutputStream(hdIso).use { os ->
+            DiscImageWriterEngine(ContentStreamResolver(null)).writeImage(
+                root = hdRoot,
+                fsConfig = spec.defaultFileSystem,
+                capacityConfig = spec.defaultCapacity,
+                metadata = DiscMetadata(volumeLabel = spec.defaultVolumeLabel),
+                bootConfig = BootConfig(),
+                outputStream = os
+            ).toList()
+        }
+        val reader = IsoImageReader()
+        val inspected = reader.openOpticalLocalFile(hdIso).use { src ->
+            reader.inspectImage(src, hdIso.name, "")
+        }
+        val details = CapacityCalculator.calculateLoadedDiscDetails(inspected)
+        assertEquals(OpticalDiscType.HD_DVD, details.discType)
+
+        // Verify all 26 concrete languages cover HD-DVD template and all Author output/sheet strings
+        val concreteLanguages = AppLanguage.entries.filter { it != AppLanguage.SYSTEM }
+        val en = AppLocalization.stringsFor(AppLanguage.ENGLISH)
+        val enHdDvd = en.templates.templateFor(DiscTemplateId.HD_DVD_DISC)
+        assertNotNull(enHdDvd)
+        assertTrue(en.author.outputCategoryFilesystem.isNotBlank())
+        assertTrue(en.author.outputCategoryContainerRaw.isNotBlank())
+
+        concreteLanguages.forEach { lang ->
+            val strings = AppLocalization.stringsFor(lang)
+            val hdDvdText = strings.templates.templateFor(DiscTemplateId.HD_DVD_DISC)
+            assertNotNull("${lang.name} missing HD_DVD_DISC template localization", hdDvdText)
+            assertTrue("${lang.name} HD_DVD_DISC title blank", hdDvdText!!.title.isNotBlank())
+            assertTrue("${lang.name} HD_DVD_DISC subtitle blank", hdDvdText.subtitle.isNotBlank())
+            assertTrue("${lang.name} HD_DVD_DISC description blank", hdDvdText.description.isNotBlank())
+
+            val a = strings.author
+            assertTrue("${lang.name} outputCategoryFilesystem blank", a.outputCategoryFilesystem.isNotBlank())
+            assertTrue("${lang.name} outputCategoryContainerRaw blank", a.outputCategoryContainerRaw.isNotBlank())
+            assertTrue("${lang.name} outputIso9660Desc blank", a.outputIso9660Desc.isNotBlank())
+            assertTrue("${lang.name} outputUdfDesc blank", a.outputUdfDesc.isNotBlank())
+            assertTrue("${lang.name} audioDataIsoWarning blank", a.audioDataIsoWarning.isNotBlank())
+            OutputImageFormat.entries.forEach { fmt ->
+                assertTrue("${lang.name} ${fmt.name} desc blank", a.outputFormatDescription(fmt).isNotBlank())
+            }
+            assertTrue("${lang.name} editSheetLabel blank", a.editSheetLabel("TOC").isNotBlank())
+            assertTrue("${lang.name} sheetEditorTitle blank", a.sheetEditorTitle("MDS").isNotBlank())
+            assertTrue("${lang.name} sheetSyntaxValidLabel blank", a.sheetSyntaxValidLabel("BIN + CCD").isNotBlank())
+            assertTrue("${lang.name} loadSheetLabel blank", a.loadSheetLabel("CCD").isNotBlank())
+            assertTrue("${lang.name} saveSheetLabel blank", a.saveSheetLabel("TOC").isNotBlank())
+            assertTrue("${lang.name} sheetScriptLabel blank", a.sheetScriptLabel("MDS").isNotBlank())
+
+            if (lang != AppLanguage.ENGLISH) {
+                assertNotEquals("${lang.name} HD_DVD_DISC title still English", enHdDvd!!.title, hdDvdText.title)
+                assertNotEquals("${lang.name} outputCategoryFilesystem still English", en.author.outputCategoryFilesystem, a.outputCategoryFilesystem)
+                assertNotEquals("${lang.name} outputNrgDesc still English", en.author.outputNrgDesc, a.outputNrgDesc)
+                assertNotEquals("${lang.name} outputChdDesc still English", en.author.outputChdDesc, a.outputChdDesc)
+                assertNotEquals("${lang.name} outputMdfMdsDesc still English", en.author.outputMdfMdsDesc, a.outputMdfMdsDesc)
+                assertNotEquals("${lang.name} audioDataIsoWarning still English", en.author.audioDataIsoWarning, a.audioDataIsoWarning)
+                assertNotEquals("${lang.name} sheetEditorTitle still English", en.author.sheetEditorTitle("TOC"), a.sheetEditorTitle("TOC"))
+            }
+        }
+    }
+
+    @Test
+    fun `multi-format sheet roundtrips and validation for toc ccd and mds`() {
+        val tracks = listOf(
+            DiscTrackDescriptor(
+                trackNumber = 1,
+                modeLabel = "AUDIO",
+                sectorSize = 2352,
+                startLba = 0L,
+                frameCount = 450L,
+                pregapFrames = 150L,
+                controlFlags = 0x10,
+                isAudio = true,
+                isMode2 = false
+            ),
+            DiscTrackDescriptor(
+                trackNumber = 2,
+                modeLabel = "MODE1_RAW",
+                sectorSize = 2352,
+                startLba = 450L,
+                frameCount = 600L,
+                pregapFrames = 150L,
+                controlFlags = 0x14,
+                isAudio = false,
+                isMode2 = false
+            )
+        )
+
+        // 1. Cdrdao .TOC generation, filename patch, and validation
+        val tocText = OpticalContainerCodec.buildCdrdaoTocDescriptor(
+            binFilename = "original.bin",
+            tracks = tracks,
+            defaultIsMode2 = false,
+            discMeta = AudioCdDiscMetadata(
+                albumTitle = "Test Album",
+                albumPerformer = "DiscForge Band",
+                catalogMcn = "1234567890123"
+            ),
+            trackTitles = listOf("Intro Track"),
+            trackMetaList = listOf(
+                AudioTrackMetadata(
+                    title = "Intro Track",
+                    performer = "DiscForge Band",
+                    isrc = "USDF12600001",
+                    flags = setOf(CueSubcodeFlag.DCP, CueSubcodeFlag.PRE)
+                )
+            ),
+            copyProtectionEnabled = false
+        )
+        assertTrue(tocText.contains("CATALOG \"1234567890123\""))
+        assertTrue(tocText.contains("CD_TEXT {"))
+        assertTrue(tocText.contains("ISRC \"USDF12600001\""))
+        assertTrue(tocText.contains("PRE_EMPHASIS"))
+        assertTrue(tocText.contains("TRACK AUDIO"))
+        assertTrue(tocText.contains("TRACK MODE1_RAW"))
+        assertTrue(OpticalContainerCodec.validateTocSheet(tocText).isEmpty())
+        val patchedToc = OpticalContainerCodec.patchTocBinFilename(tocText, "renamed_disc.bin")
+        assertTrue(patchedToc.contains("AUDIOFILE \"renamed_disc.bin\""))
+        assertTrue(patchedToc.contains("DATAFILE \"renamed_disc.bin\""))
+        assertTrue(OpticalContainerCodec.validateTocSheet("INVALID HEADER").isNotEmpty())
+
+        // 2. CloneCD .CCD generation and validation
+        val ccdText = CcdCueSheetParser.buildCcdDescriptor(
+            tracks = tracks,
+            totalSectors = 1050L,
+            defaultIsMode2 = false
+        )
+        assertTrue(CcdCueSheetParser.validateCcdSheet(ccdText).isEmpty())
+        assertTrue(CcdCueSheetParser.validateCcdSheet("[CloneCD]\nVersion=3").isNotEmpty())
+
+        // 3. Alcohol 120% .MDS text sheet + binary roundtrip
+        val mdsText = CcdCueSheetParser.buildMdsSheetText(
+            imageFilename = "mixed_disc.mdf",
+            tracks = tracks,
+            volumeLabel = "MIXED_MDS",
+            trackTitles = listOf("Intro Track", "Bonus Data"),
+            sessions = 2,
+            copyProtectionEnabled = true
+        )
+        assertTrue(CcdCueSheetParser.validateMdsSheet(mdsText).isEmpty())
+        val parsedTextMds = CcdCueSheetParser.parseMdsSheetText(mdsText)
+        assertEquals(2, parsedTextMds.tracks.size)
+        assertEquals(2, parsedTextMds.sessions)
+        assertTrue(parsedTextMds.tracks[0].isAudio)
+        assertFalse(parsedTextMds.tracks[1].isAudio)
+        assertEquals(450L, parsedTextMds.tracks[0].frameCount)
+        assertEquals(600L, parsedTextMds.tracks[1].frameCount)
+        assertTrue(CcdCueSheetParser.validateMdsSheet("No header here").isNotEmpty())
+
+        val binaryMds = DiscConverterEngine.buildAlcoholMdsDescriptorMultiTrack(
+            tracks = tracks,
+            totalSectors = 1050L,
+            defaultIsMode2 = false
+        )
+        val decodedText = CcdCueSheetParser.decodeBinaryMdsToSheetText(binaryMds, "mixed_disc.mdf")
+        assertNotNull(decodedText)
+        val reparsed = CcdCueSheetParser.parseMdsSheetText(decodedText!!)
+        assertEquals(2, reparsed.tracks.size)
+        assertTrue(reparsed.tracks[0].isAudio)
+        assertEquals(0L, reparsed.tracks[0].startLba)
+        assertEquals(450L, reparsed.tracks[0].frameCount)
+        assertFalse(reparsed.tracks[1].isAudio)
+        assertEquals(450L, reparsed.tracks[1].startLba)
+        assertEquals(600L, reparsed.tracks[1].frameCount)
+    }
+
+    @Test
+    fun `multi-track nero nrg etn2 ner5 footer writes and inspects cleanly`() {
+        val dir = tempFolder.newFolder("nrg_multitrack")
+        val tracks = listOf(
+            DiscTrackDescriptor(
+                trackNumber = 1,
+                modeLabel = "AUDIO",
+                sectorSize = 2352,
+                startLba = 0L,
+                frameCount = 20L,
+                isAudio = true,
+                isMode2 = false
+            ),
+            DiscTrackDescriptor(
+                trackNumber = 2,
+                modeLabel = "MODE1_RAW",
+                sectorSize = 2352,
+                startLba = 20L,
+                frameCount = 15L,
+                isAudio = false,
+                isMode2 = false
+            )
+        )
+        val dataBytes = ByteArray(35 * 2352) { (it % 251).toByte() }
+        val footer = OpticalContainerCodec.buildNrgNer5Footer(
+            tracks = tracks,
+            dataByteLength = dataBytes.size.toLong(),
+            defaultSectorSize = 2352,
+            defaultIsMode2 = false,
+            defaultIsAudio = false
+        )
+        val nrgFile = File(dir, "multitrack.nrg")
+        FileOutputStream(nrgFile).use { fos ->
+            fos.write(dataBytes)
+            fos.write(footer)
+        }
+        val info = IsoImageReader().openLocalFile(nrgFile).use { src ->
+            OpticalContainerCodec.inspectNrg(src)
+        }
+        assertNotNull(info)
+        assertEquals("NER5", info!!.versionLabel)
+        assertEquals(2, info.tracks.size)
+        assertTrue(info.tracks[0].isAudio)
+        assertEquals(20L, info.tracks[0].frameCount)
+        assertEquals(0L, info.tracks[0].startLba)
+        assertFalse(info.tracks[1].isAudio)
+        assertEquals(15L, info.tracks[1].frameCount)
+        assertEquals(20L, info.tracks[1].startLba)
+        assertEquals(2352, info.tracks[1].sectorSize)
+    }
 }
+
 

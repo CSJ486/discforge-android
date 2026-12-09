@@ -194,7 +194,7 @@ object VcdAuthoringEngine {
         return when {
             videoCount == 0 ->
                 "VCD 2.0 Folder-Layout Template (MPEGAV/ is empty; supported: .mpg, .mpeg, .dat, .avi, .m2v)"
-            fsConfig.outputFormat != OutputImageFormat.BIN_CUE ->
+            !fsConfig.outputFormat.isRaw2352 ->
                 "VCD Layout + Control Metadata ($videoCount track(s)), exported as Mode 1 ISO. Select BIN/CUE Mode 2 XA for hardware VCD players."
             else ->
                 "VCD 2.0 BIN/CUE Mode 2/XA Structure ($videoCount video track(s) indexed in ENTRIES.VCD & INFO.VCD)"

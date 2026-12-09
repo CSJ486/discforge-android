@@ -30,6 +30,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.io.FilterOutputStream
 import java.util.Locale
 
 private const val TAG = "DiscForgeViewModel"
@@ -557,11 +560,25 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun updateFileSystemConfig(transform: (FileSystemConfig) -> FileSystemConfig) {
         _projectState.update { state ->
-            val updatedFs = transform(state.fsConfig)
+            var updatedFs = transform(state.fsConfig)
+            val formatChanged = updatedFs.outputFormat != state.fsConfig.outputFormat
+            val isAudioProject = state.activeTemplate?.id == DiscTemplateId.AUDIO_CD
+            if (formatChanged) {
+                if (isAudioProject && (updatedFs.outputFormat.isRaw2352 || updatedFs.outputFormat == OutputImageFormat.NRG)) {
+                    updatedFs = updatedFs.copy(sectorMode = SectorMode.AUDIO_2352)
+                } else if (isAudioProject && updatedFs.sectorMode == SectorMode.AUDIO_2352 && !updatedFs.outputFormat.isRaw2352 && updatedFs.outputFormat != OutputImageFormat.NRG) {
+                    updatedFs = updatedFs.copy(sectorMode = SectorMode.MODE_1_2048)
+                }
+            }
             val updatedCap = state.capacityConfig.copy(sectorMode = updatedFs.sectorMode)
             val updatedBoot = if (updatedFs.sectorMode == SectorMode.AUDIO_2352) BootConfig() else state.bootConfig
-            val next = state.copy(fsConfig = updatedFs, capacityConfig = updatedCap, bootConfig = updatedBoot)
-            if (updatedFs.outputFormat == OutputImageFormat.BIN_CUE && (!state.cueManuallyEdited || state.cueSheetText.isBlank())) {
+            val next = state.copy(
+                fsConfig = updatedFs,
+                capacityConfig = updatedCap,
+                bootConfig = updatedBoot,
+                cueManuallyEdited = if (formatChanged) false else state.cueManuallyEdited
+            )
+            if (updatedFs.outputFormat.hasSidecarSheet && (formatChanged || !state.cueManuallyEdited || state.cueSheetText.isBlank())) {
                 next.copy(
                     cueSheetText = buildDefaultCueForState(
                         root = next.rootFolder,
@@ -575,7 +592,28 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                         templateId = next.activeTemplate?.id
                     )
                 )
+            } else if (!updatedFs.outputFormat.hasSidecarSheet && formatChanged) {
+                next.copy(cueSheetText = "")
             } else next
+        }
+    }
+
+    fun selectIsoFilesystemOutput(
+        preset: FileSystemPreset,
+        includeJoliet: Boolean,
+        includeRockRidge: Boolean,
+        includeUdf: Boolean,
+        udfRevision: UdfRevision = UdfRevision.REV_1_02
+    ) {
+        updateFileSystemConfig { fs ->
+            fs.copy(
+                preset = preset,
+                includeJoliet = includeJoliet,
+                includeRockRidge = includeRockRidge,
+                includeUdf = includeUdf,
+                udfRevision = if (includeUdf) udfRevision else fs.udfRevision,
+                outputFormat = OutputImageFormat.ISO
+            )
         }
     }
 
@@ -585,7 +623,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
             val updatedFs = state.fsConfig.copy(sectorMode = updatedCap.sectorMode)
             val updatedBoot = if (updatedCap.sectorMode == SectorMode.AUDIO_2352) BootConfig() else state.bootConfig
             val next = state.copy(capacityConfig = updatedCap, fsConfig = updatedFs, bootConfig = updatedBoot)
-            if (updatedFs.outputFormat == OutputImageFormat.BIN_CUE && (!state.cueManuallyEdited || state.cueSheetText.isBlank())) {
+            if (updatedFs.outputFormat.hasSidecarSheet && (!state.cueManuallyEdited || state.cueSheetText.isBlank())) {
                 next.copy(
                     cueSheetText = buildDefaultCueForState(
                         root = next.rootFolder,
@@ -1451,35 +1489,67 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 projectName = state.projectName,
                 templateId = state.activeTemplate?.id
             )
+            val extLabel = (state.fsConfig.outputFormat.sidecarExtension ?: "cue").uppercase()
             state.copy(
                 cueSheetText = generated,
                 cueManuallyEdited = false,
-                statusBanner = "CUE sheet synced from current project tracks"
+                statusBanner = ".$extLabel sheet synced from current project tracks"
             )
         }
     }
 
     fun loadCueFileFromUri(uri: Uri) {
         viewModelScope.launch {
-            _processingMessage.value = "Processing..... Reading .CUE file..."
+            _processingMessage.value = "Processing..... Reading track sheet..."
             try {
-                val (cueName, cueContent) = withContext(Dispatchers.IO) {
+                val curState = _projectState.value
+                val (sheetName, sheetBytes) = withContext(Dispatchers.IO) {
                     val name = SafDocumentHelper.resolveDisplayName(appContext, uri) ?: "disc_sheet.cue"
-                    val text = appContext.contentResolver.openInputStream(uri)?.use { ins ->
-                        ins.bufferedReader().readText()
-                    } ?: throw IllegalStateException("Cannot open .CUE file")
-                    name to text
+                    val bytes = appContext.contentResolver.openInputStream(uri)?.use { ins ->
+                        val maxBytes = 4 * 1024 * 1024
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(16_384)
+                        while (out.size() < maxBytes) {
+                            val n = ins.read(buf, 0, minOf(buf.size, maxBytes - out.size()))
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                        }
+                        out.toByteArray()
+                    } ?: throw IllegalStateException("Cannot open sheet file")
+                    name to bytes
                 }
+
+                val baseImgName = curState.suggestedOutputBaseName()
+                val isBinaryMds = sheetBytes.size >= 16 &&
+                    String(sheetBytes, 0, 16, java.nio.charset.StandardCharsets.US_ASCII) == "MEDIA DESCRIPTOR"
+                val sheetContent = if (isBinaryMds) {
+                    CcdCueSheetParser.decodeBinaryMdsToSheetText(sheetBytes, "$baseImgName.mdf")
+                        ?: throw IllegalStateException("Unable to decode binary .MDS descriptor")
+                } else {
+                    String(sheetBytes, java.nio.charset.StandardCharsets.UTF_8)
+                }
+
+                val targetFormat = when {
+                    isBinaryMds || sheetName.endsWith(".mds", ignoreCase = true) ||
+                        sheetContent.contains("[Alcohol120-MDS]", ignoreCase = true) -> OutputImageFormat.MDF_MDS
+                    sheetName.endsWith(".toc", ignoreCase = true) -> OutputImageFormat.TOC_BIN
+                    sheetName.endsWith(".ccd", ignoreCase = true) ||
+                        sheetContent.contains("[CloneCD]", ignoreCase = true) -> OutputImageFormat.CCD_BIN
+                    sheetName.endsWith(".cue", ignoreCase = true) -> OutputImageFormat.BIN_CUE
+                    curState.fsConfig.outputFormat.hasSidecarSheet -> curState.fsConfig.outputFormat
+                    else -> OutputImageFormat.BIN_CUE
+                }
+
                 _projectState.update {
                     it.copy(
-                        cueSheetText = cueContent,
+                        cueSheetText = sheetContent,
                         cueManuallyEdited = true,
-                        fsConfig = it.fsConfig.copy(outputFormat = OutputImageFormat.BIN_CUE),
-                        statusBanner = "Loaded '$cueName' (${cueContent.lines().size} lines)"
+                        fsConfig = it.fsConfig.copy(outputFormat = targetFormat),
+                        statusBanner = "Loaded '$sheetName' (${sheetContent.lines().size} lines)"
                     )
                 }
             } catch (e: Exception) {
-                _projectState.update { it.copy(statusBanner = "Failed to load .CUE: ${e.localizedMessage}") }
+                _projectState.update { it.copy(statusBanner = "Failed to load sheet: ${e.localizedMessage}") }
             } finally {
                 _processingMessage.value = null
             }
@@ -1487,8 +1557,9 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun saveCueFileToUri(uri: Uri) {
-        val text = _projectState.value.cueSheetText.ifBlank {
-            val s = _projectState.value
+        val s = _projectState.value
+        val sidecarExt = (s.fsConfig.outputFormat.sidecarExtension ?: "cue").uppercase()
+        val text = s.cueSheetText.ifBlank {
             buildDefaultCueForState(
                 root = s.rootFolder,
                 fsConfig = s.fsConfig,
@@ -1502,17 +1573,40 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
             )
         }
         viewModelScope.launch {
-            _processingMessage.value = "Processing..... Saving .CUE file..."
+            _processingMessage.value = "Processing..... Saving .$sidecarExt file..."
             try {
                 withContext(Dispatchers.IO) {
                     appContext.contentResolver.openOutputStream(uri, "wt")?.use { out ->
-                        out.write(text.toByteArray(java.nio.charset.StandardCharsets.UTF_8))
+                        if (s.fsConfig.outputFormat == OutputImageFormat.MDF_MDS) {
+                            val (planned, _) = buildPlannedDescriptorsAndTitles(
+                                root = s.rootFolder,
+                                fsConfig = s.fsConfig,
+                                capacityConfig = s.capacityConfig,
+                                audioCdMeta = s.audioCdMetadata,
+                                trackMetaMap = s.trackMetadataMap,
+                                templateId = s.activeTemplate?.id
+                            )
+                            val parsedTracks = if (text.contains("[Alcohol120-MDS]", ignoreCase = true)) {
+                                CcdCueSheetParser.parseMdsSheetText(text).tracks.ifEmpty { planned }
+                            } else planned
+                            val totalSectors = parsedTracks.sumOf { it.frameCount }.coerceAtLeast(150L)
+                            val defaultMode2 = s.capacityConfig.sectorMode == SectorMode.MODE_2_FORM_1_2048 ||
+                                s.capacityConfig.sectorMode == SectorMode.MODE_2_FORM_2_2324
+                            val mdsBytes = DiscConverterEngine.buildAlcoholMdsDescriptorMultiTrack(
+                                tracks = parsedTracks,
+                                totalSectors = totalSectors,
+                                defaultIsMode2 = defaultMode2
+                            )
+                            out.write(mdsBytes)
+                        } else {
+                            out.write(text.toByteArray(java.nio.charset.StandardCharsets.UTF_8))
+                        }
                         out.flush()
-                    } ?: throw IllegalStateException("Cannot write .CUE file")
+                    } ?: throw IllegalStateException("Cannot write .$sidecarExt file")
                 }
-                _projectState.update { it.copy(statusBanner = "Saved .CUE sheet successfully") }
+                _projectState.update { it.copy(statusBanner = "Saved .$sidecarExt sheet successfully") }
             } catch (e: Exception) {
-                _projectState.update { it.copy(statusBanner = "Failed to save .CUE: ${e.localizedMessage}") }
+                _projectState.update { it.copy(statusBanner = "Failed to save .$sidecarExt: ${e.localizedMessage}") }
             } finally {
                 _processingMessage.value = null
             }
@@ -1576,13 +1670,14 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun startImageCreation(outputUri: Uri, cueUri: Uri? = null, binDisplayName: String = "disc_image.bin") {
         val state = _projectState.value
+        val outFormat = state.fsConfig.outputFormat
         val isAudioCd = state.capacityConfig.sectorMode == SectorMode.AUDIO_2352
         val isMixedCd = state.isMixedAudioDataProject
         val taskId = "build_${System.currentTimeMillis()}"
         val jobTitle = when {
             isMixedCd -> "Building Mixed Audio/Data CD ($binDisplayName)"
             isAudioCd -> "Building Audio CD ($binDisplayName)"
-            else -> "Mastering ${state.projectName}"
+            else -> "Mastering ${state.projectName} (${outFormat.extension.uppercase()})"
         }
 
         _isBuildDialogMinimized.value = false
@@ -1594,6 +1689,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 title = jobTitle,
                 message = "Writing optical sectors in background..."
             )
+            var tempBuildFile: File? = null
             try {
                 val outStream = appContext.contentResolver.openOutputStream(outputUri, "wt")
                     ?: throw IllegalStateException("Cannot open destination URI for writing")
@@ -1601,28 +1697,243 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
 
                 outStream.use { os ->
                     cueStream.use { cs ->
-                        writerEngine.writeImage(
-                            root = state.rootFolder,
-                            fsConfig = state.fsConfig,
-                            capacityConfig = state.capacityConfig,
-                            metadata = state.metadata,
-                            bootConfig = state.bootConfig,
-                            outputStream = os,
-                            cueOutputStream = cs,
-                            binFilenameForCue = binDisplayName,
-                            customCueSheetText = state.cueSheetText.takeIf { it.isNotBlank() && state.cueManuallyEdited },
-                            audioCdMetadata = state.audioCdMetadata,
-                            trackMetadataMap = state.trackMetadataMap,
-                            authoringMode = state.authoringMode
-                        ).collect { progress ->
-                            _buildProgress.value = progress
-                            updateBackgroundTaskProgress(
-                                taskId = taskId,
-                                detail = progress.currentOperation,
-                                progressFloat = progress.percentage
-                            )
-                            if (progress.isCompleted) {
+                        when (outFormat) {
+                            OutputImageFormat.CSO -> {
+                                val tmpIso = File.createTempFile("discforge_cso_src_", ".iso", appContext.cacheDir)
+                                tempBuildFile = tmpIso
+                                val effectiveFs = state.fsConfig.copy(
+                                    outputFormat = OutputImageFormat.ISO,
+                                    sectorMode = SectorMode.MODE_1_2048
+                                )
+                                val effectiveCap = state.capacityConfig.copy(sectorMode = SectorMode.MODE_1_2048)
+                                FileOutputStream(tmpIso).use { tmpOs ->
+                                    writerEngine.writeImage(
+                                        root = state.rootFolder,
+                                        fsConfig = effectiveFs,
+                                        capacityConfig = effectiveCap,
+                                        metadata = state.metadata,
+                                        bootConfig = state.bootConfig,
+                                        outputStream = tmpOs,
+                                        audioCdMetadata = state.audioCdMetadata,
+                                        trackMetadataMap = state.trackMetadataMap,
+                                        authoringMode = DiscAuthoringMode.STANDARD_DATA
+                                    ).collect { prog ->
+                                        val scaled = prog.copy(
+                                            currentOperation = "Phase 1/2 (ISO): ${prog.currentOperation}",
+                                            bytesWritten = prog.bytesWritten / 2L,
+                                            totalBytes = maxOf(prog.totalBytes, 1L)
+                                        )
+                                        _buildProgress.value = scaled
+                                        updateBackgroundTaskProgress(taskId, scaled.currentOperation, (prog.percentage * 0.55f).coerceIn(0f, 0.55f))
+                                    }
+                                }
+                                val totalIsoBytes = tmpIso.length().coerceAtLeast(1L)
+                                val totalSectors = (totalIsoBytes / BinaryPrimitives.SECTOR_SIZE.toLong()).coerceAtLeast(1L)
+                                var lastPct = -1
+                                imageReader.openLocalFile(tmpIso).use { src ->
+                                    val csoRes = OpticalContainerCodec.writeCso(
+                                        source = src,
+                                        inputLogicalSectorSize = BinaryPrimitives.SECTOR_SIZE,
+                                        inputUserDataOffset = 0,
+                                        totalSectors = totalSectors,
+                                        zlibLevel = 6,
+                                        computeHashes = true,
+                                        primaryOut = os,
+                                        cacheDir = appContext.cacheDir,
+                                        onProgress = { done, tot ->
+                                            val frac = if (tot > 0L) (done.toFloat() / tot.toFloat()).coerceIn(0f, 1f) else 1f
+                                            val pctInt = (55 + (frac * 45f).toInt()).coerceIn(55, 100)
+                                            if (pctInt != lastPct) {
+                                                lastPct = pctInt
+                                                val p = ImageCreationProgress(
+                                                    currentOperation = "Phase 2/2: Compressing CSO archive ($pctInt%)...",
+                                                    bytesWritten = (totalIsoBytes * pctInt) / 100L,
+                                                    totalBytes = totalIsoBytes,
+                                                    currentFilename = binDisplayName,
+                                                    sectorsWritten = done,
+                                                    totalSectors = totalSectors
+                                                )
+                                                _buildProgress.value = p
+                                                updateBackgroundTaskProgress(taskId, p.currentOperation, pctInt / 100f)
+                                            }
+                                        }
+                                    )
+                                    _buildProgress.value = ImageCreationProgress(
+                                        currentOperation = "Compressed ISO (.CSO) completed",
+                                        bytesWritten = csoRes.csoFileBytes,
+                                        totalBytes = csoRes.csoFileBytes,
+                                        currentFilename = binDisplayName,
+                                        sectorsWritten = totalSectors,
+                                        totalSectors = totalSectors,
+                                        isCompleted = true
+                                    )
+                                    succeeded = true
+                                }
+                            }
+                            OutputImageFormat.CHD -> {
+                                val tmpRaw = File.createTempFile("discforge_chd_src_", ".bin", appContext.cacheDir)
+                                tempBuildFile = tmpRaw
+                                var plannedTracks: List<DiscTrackDescriptor> = emptyList()
+                                FileOutputStream(tmpRaw).use { tmpOs ->
+                                    writerEngine.writeImage(
+                                        root = state.rootFolder,
+                                        fsConfig = state.fsConfig,
+                                        capacityConfig = state.capacityConfig,
+                                        metadata = state.metadata,
+                                        bootConfig = state.bootConfig,
+                                        outputStream = tmpOs,
+                                        audioCdMetadata = state.audioCdMetadata,
+                                        trackMetadataMap = state.trackMetadataMap,
+                                        authoringMode = state.authoringMode,
+                                        forceRaw2352 = true,
+                                        onTracksPlanned = { plannedTracks = it }
+                                    ).collect { prog ->
+                                        val scaled = prog.copy(
+                                            currentOperation = "Phase 1/2 (Raw BIN): ${prog.currentOperation}",
+                                            bytesWritten = prog.bytesWritten / 2L,
+                                            totalBytes = maxOf(prog.totalBytes, 1L)
+                                        )
+                                        _buildProgress.value = scaled
+                                        updateBackgroundTaskProgress(taskId, scaled.currentOperation, (prog.percentage * 0.50f).coerceIn(0f, 0.50f))
+                                    }
+                                }
+                                val totalRawBytes = tmpRaw.length().coerceAtLeast(1L)
+                                val totalFrames = (totalRawBytes / 2352L).coerceAtLeast(1L)
+                                var lastPct = -1
+                                imageReader.openLocalFile(tmpRaw).use { src ->
+                                    val chdRes = ChdCodecEngine.writeChd(
+                                        source = src,
+                                        inputLogicalSectorSize = 2352,
+                                        inputUserDataOffset = 0,
+                                        inputIsMode2 = plannedTracks.any { it.isMode2 },
+                                        totalSectors = totalFrames,
+                                        tracks = plannedTracks,
+                                        options = DiscConversionOptions(
+                                            chdOutputMode = ChdOutputMode.V4_ZLIB,
+                                            chdZlibLevel = 6
+                                        ),
+                                        primaryOut = os,
+                                        cacheDir = appContext.cacheDir,
+                                        onProgress = { done, tot ->
+                                            val frac = if (tot > 0L) (done.toFloat() / tot.toFloat()).coerceIn(0f, 1f) else 1f
+                                            val pctInt = (50 + (frac * 50f).toInt()).coerceIn(50, 100)
+                                            if (pctInt != lastPct) {
+                                                lastPct = pctInt
+                                                val p = ImageCreationProgress(
+                                                    currentOperation = "Phase 2/2: Encoding MAME CHD hunks ($pctInt%)...",
+                                                    bytesWritten = (totalRawBytes * pctInt) / 100L,
+                                                    totalBytes = totalRawBytes,
+                                                    currentFilename = binDisplayName,
+                                                    sectorsWritten = done,
+                                                    totalSectors = tot.coerceAtLeast(1L)
+                                                )
+                                                _buildProgress.value = p
+                                                updateBackgroundTaskProgress(taskId, p.currentOperation, pctInt / 100f)
+                                            }
+                                        }
+                                    )
+                                    _buildProgress.value = ImageCreationProgress(
+                                        currentOperation = "MAME CHD Archive completed",
+                                        bytesWritten = chdRes.chdFileBytes,
+                                        totalBytes = chdRes.chdFileBytes,
+                                        currentFilename = binDisplayName,
+                                        sectorsWritten = totalFrames,
+                                        totalSectors = totalFrames,
+                                        isCompleted = true
+                                    )
+                                    succeeded = true
+                                }
+                            }
+                            OutputImageFormat.NRG -> {
+                                val useRaw2352 = state.capacityConfig.sectorMode == SectorMode.AUDIO_2352 || state.isMixedAudioDataProject
+                                var dataBytesWritten = 0L
+                                val countingWrapper = object : FilterOutputStream(os) {
+                                    override fun write(b: Int) {
+                                        out.write(b)
+                                        dataBytesWritten++
+                                    }
+                                    override fun write(b: ByteArray, off: Int, len: Int) {
+                                        out.write(b, off, len)
+                                        dataBytesWritten += len.toLong()
+                                    }
+                                }
+                                var plannedTracks: List<DiscTrackDescriptor> = emptyList()
+                                var finalProgress: ImageCreationProgress? = null
+                                writerEngine.writeImage(
+                                    root = state.rootFolder,
+                                    fsConfig = state.fsConfig,
+                                    capacityConfig = state.capacityConfig,
+                                    metadata = state.metadata,
+                                    bootConfig = state.bootConfig,
+                                    outputStream = countingWrapper,
+                                    audioCdMetadata = state.audioCdMetadata,
+                                    trackMetadataMap = state.trackMetadataMap,
+                                    authoringMode = state.authoringMode,
+                                    forceRaw2352 = useRaw2352,
+                                    onTracksPlanned = { plannedTracks = it }
+                                ).collect { prog ->
+                                    finalProgress = prog
+                                    if (!prog.isCompleted) {
+                                        _buildProgress.value = prog
+                                        updateBackgroundTaskProgress(taskId, prog.currentOperation, (prog.percentage * 0.96f).coerceIn(0f, 0.96f))
+                                    }
+                                }
+                                countingWrapper.flush()
+                                val defaultSecSz = if (useRaw2352) 2352 else BinaryPrimitives.SECTOR_SIZE
+                                val defaultIsMode2 = state.capacityConfig.sectorMode == SectorMode.MODE_2_FORM_1_2048 ||
+                                    state.capacityConfig.sectorMode == SectorMode.MODE_2_FORM_2_2324
+                                val footer = OpticalContainerCodec.buildNrgNer5Footer(
+                                    tracks = plannedTracks,
+                                    dataByteLength = dataBytesWritten,
+                                    defaultSectorSize = defaultSecSz,
+                                    defaultIsMode2 = defaultIsMode2,
+                                    defaultIsAudio = state.capacityConfig.sectorMode == SectorMode.AUDIO_2352
+                                )
+                                os.write(footer)
+                                os.flush()
+                                val totalNrgBytes = dataBytesWritten + footer.size.toLong()
+                                val totalSecs = (dataBytesWritten / defaultSecSz.toLong()).coerceAtLeast(1L)
+                                _buildProgress.value = (finalProgress ?: ImageCreationProgress(
+                                    currentOperation = "Nero Image (.NRG) completed",
+                                    bytesWritten = totalNrgBytes,
+                                    totalBytes = totalNrgBytes,
+                                    currentFilename = binDisplayName,
+                                    sectorsWritten = totalSecs,
+                                    totalSectors = totalSecs,
+                                    isCompleted = true
+                                )).copy(
+                                    currentOperation = "Nero Image (.NRG) completed",
+                                    bytesWritten = totalNrgBytes,
+                                    totalBytes = totalNrgBytes,
+                                    isCompleted = true
+                                )
                                 succeeded = true
+                            }
+                            else -> {
+                                writerEngine.writeImage(
+                                    root = state.rootFolder,
+                                    fsConfig = state.fsConfig,
+                                    capacityConfig = state.capacityConfig,
+                                    metadata = state.metadata,
+                                    bootConfig = state.bootConfig,
+                                    outputStream = os,
+                                    cueOutputStream = cs,
+                                    binFilenameForCue = binDisplayName,
+                                    customCueSheetText = state.cueSheetText.takeIf { it.isNotBlank() && state.cueManuallyEdited },
+                                    audioCdMetadata = state.audioCdMetadata,
+                                    trackMetadataMap = state.trackMetadataMap,
+                                    authoringMode = state.authoringMode
+                                ).collect { progress ->
+                                    _buildProgress.value = progress
+                                    updateBackgroundTaskProgress(
+                                        taskId = taskId,
+                                        detail = progress.currentOperation,
+                                        progressFloat = progress.percentage
+                                    )
+                                    if (progress.isCompleted) {
+                                        succeeded = true
+                                    }
+                                }
                             }
                         }
                     }
@@ -1630,7 +1941,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
 
                 if (succeeded) {
                     var completionDetail = "Created $binDisplayName (${CapacityCalculator.formatBytes(_buildProgress.value?.totalBytes ?: 0L)})"
-                    if (settings.value.verifyAfterWrite && cueUri == null) {
+                    if (settings.value.verifyAfterWrite && cueUri == null && outFormat == OutputImageFormat.ISO) {
                         _buildProgress.value = _buildProgress.value?.copy(
                             currentOperation = "Verifying written ISO structure..."
                         )
@@ -1695,6 +2006,8 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                     message = errMsg,
                     isSuccess = false
                 )
+            } finally {
+                runCatching { tempBuildFile?.delete() }
             }
         }
     }
@@ -1967,7 +2280,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun DiscProjectUiState.withSyncedCue(newRoot: DiscFolder, banner: String? = null): DiscProjectUiState {
-        val updatedCue = if (!cueManuallyEdited && fsConfig.outputFormat == OutputImageFormat.BIN_CUE) {
+        val updatedCue = if (!cueManuallyEdited && fsConfig.outputFormat.hasSidecarSheet) {
             buildDefaultCueForState(
                 root = newRoot,
                 fsConfig = fsConfig,
@@ -1987,6 +2300,131 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         )
     }
 
+    private fun buildPlannedDescriptorsAndTitles(
+        root: DiscFolder,
+        fsConfig: FileSystemConfig,
+        capacityConfig: DiscCapacityConfig,
+        audioCdMeta: AudioCdDiscMetadata,
+        trackMetaMap: Map<String, AudioTrackMetadata>,
+        templateId: DiscTemplateId?
+    ): Pair<List<DiscTrackDescriptor>, List<String>> {
+        val track01IsMode2 = capacityConfig.sectorMode == SectorMode.MODE_2_FORM_1_2048 ||
+            capacityConfig.sectorMode == SectorMode.MODE_2_FORM_2_2324
+        if (templateId == DiscTemplateId.AUDIO_DATA_CD) {
+            val (dataRoot, audioTracks) = AudioCdEngine.collectMixedDataAndAudio(root)
+            val estDataSectors = CapacityCalculator.calculate(
+                root = dataRoot,
+                fsConfig = fsConfig,
+                capacityConfig = capacityConfig,
+                bootConfig = BootConfig()
+            ).totalSectorsRequired.coerceAtLeast(300L)
+            val gap = if (audioTracks.isNotEmpty()) 150L else 0L
+            val list = buildList {
+                add(
+                    DiscTrackDescriptor(
+                        trackNumber = 1,
+                        modeLabel = if (track01IsMode2) "MODE2_RAW" else "MODE1_RAW",
+                        sectorSize = 2352,
+                        startLba = 0L,
+                        frameCount = estDataSectors,
+                        pregapFrames = 150L,
+                        controlFlags = 0x14,
+                        isAudio = false,
+                        isMode2 = track01IsMode2
+                    )
+                )
+                var cursor = estDataSectors + gap
+                audioTracks.forEachIndexed { idx, file ->
+                    val secCnt = AudioCdEngine.estimateAudioCdTrackSectors(file)
+                    val pregap = if (idx == 0) gap else (trackMetaMap[file.id]?.index00PauseFrames?.takeIf { it > 0L } ?: 150L)
+                    add(
+                        DiscTrackDescriptor(
+                            trackNumber = idx + 2,
+                            modeLabel = "AUDIO",
+                            sectorSize = 2352,
+                            startLba = cursor,
+                            frameCount = secCnt,
+                            pregapFrames = pregap,
+                            controlFlags = 0x10,
+                            isAudio = true,
+                            isMode2 = false
+                        )
+                    )
+                    cursor += secCnt
+                }
+            }
+            return list to audioTracks.map { it.name }
+        }
+        if (capacityConfig.sectorMode == SectorMode.AUDIO_2352) {
+            val audioTracks = AudioCdEngine.collectOrderedAudioTracks(root)
+            val extraDataRoot = if (audioCdMeta.isEnhancedCdExtra) {
+                AudioCdEngine.collectEnhancedExtraDataRoot(root)
+            } else null
+            var cursor = 0L
+            val list = buildList {
+                audioTracks.forEachIndexed { idx, file ->
+                    val secCnt = AudioCdEngine.estimateAudioCdTrackSectors(file)
+                    val pregap = if (idx == 0) 0L else (trackMetaMap[file.id]?.index00PauseFrames?.takeIf { it > 0L } ?: 150L)
+                    add(
+                        DiscTrackDescriptor(
+                            trackNumber = idx + 1,
+                            modeLabel = "AUDIO",
+                            sectorSize = 2352,
+                            startLba = cursor,
+                            frameCount = secCnt,
+                            pregapFrames = pregap,
+                            controlFlags = 0x10,
+                            isAudio = true,
+                            isMode2 = false
+                        )
+                    )
+                    cursor += secCnt
+                }
+                if (extraDataRoot != null) {
+                    val estExtra = CapacityCalculator.calculate(
+                        root = extraDataRoot,
+                        fsConfig = fsConfig.copy(preset = FileSystemPreset.ISO_9660_JOLIET, includeJoliet = true, includeUdf = false),
+                        capacityConfig = DiscCapacityConfig(mediaPreset = DiscMediaPreset.CD_R_700, totalSectors = 300L, sectorMode = SectorMode.MODE_1_2048),
+                        bootConfig = BootConfig()
+                    ).totalSectorsRequired.coerceAtLeast(300L)
+                    add(
+                        DiscTrackDescriptor(
+                            trackNumber = audioTracks.size + 1,
+                            modeLabel = "MODE1_RAW",
+                            sectorSize = 2352,
+                            startLba = cursor + 150L,
+                            frameCount = estExtra,
+                            pregapFrames = 150L,
+                            controlFlags = 0x14,
+                            isAudio = false,
+                            isMode2 = false
+                        )
+                    )
+                }
+            }
+            return list to audioTracks.map { it.name }
+        }
+        val estDataSectors = CapacityCalculator.calculate(
+            root = root,
+            fsConfig = fsConfig,
+            capacityConfig = capacityConfig,
+            bootConfig = BootConfig()
+        ).totalSectorsRequired.coerceAtLeast(150L)
+        return listOf(
+            DiscTrackDescriptor(
+                trackNumber = 1,
+                modeLabel = if (track01IsMode2) "MODE2_RAW" else "MODE1_RAW",
+                sectorSize = 2352,
+                startLba = 0L,
+                frameCount = estDataSectors,
+                pregapFrames = 150L,
+                controlFlags = 0x14,
+                isAudio = false,
+                isMode2 = track01IsMode2
+            )
+        ) to emptyList()
+    }
+
     private fun buildDefaultCueForState(
         root: DiscFolder,
         fsConfig: FileSystemConfig,
@@ -1998,16 +2436,83 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         projectName: String = "",
         templateId: DiscTemplateId? = null
     ): String {
-        if (fsConfig.outputFormat != OutputImageFormat.BIN_CUE) return ""
+        if (!fsConfig.outputFormat.hasSidecarSheet) return ""
         val baseTitle = audioCdMeta.albumTitle.ifBlank {
             projectName.takeUnless { it.isBlank() || it.startsWith("Untitled", true) || it == "New Disc Project" } ?: ""
         }.ifBlank { volumeLabel }
-        val binName = baseTitle.trim()
+        val cleanStem = baseTitle.trim()
             .replace(Regex("[^a-zA-Z0-9_-]"), "_")
             .replace(Regex("_+"), "_")
             .trim('_')
             .lowercase()
-            .ifBlank { "disc_image" } + ".bin"
+            .ifBlank { "disc_image" }
+        val primaryFilename = "$cleanStem.${fsConfig.outputFormat.extension}"
+        val defaultIsMode2 = capacityConfig.sectorMode == SectorMode.MODE_2_FORM_1_2048 ||
+            capacityConfig.sectorMode == SectorMode.MODE_2_FORM_2_2324
+
+        when (fsConfig.outputFormat) {
+            OutputImageFormat.CCD_BIN -> {
+                val (tracks, _) = buildPlannedDescriptorsAndTitles(
+                    root = root,
+                    fsConfig = fsConfig,
+                    capacityConfig = capacityConfig,
+                    audioCdMeta = audioCdMeta,
+                    trackMetaMap = trackMetaMap,
+                    templateId = templateId
+                )
+                val totalSecs = tracks.lastOrNull()?.let { it.startLba + it.frameCount }?.coerceAtLeast(150L) ?: 150L
+                return CcdCueSheetParser.buildCcdDescriptor(
+                    tracks = tracks,
+                    totalSectors = totalSecs,
+                    defaultIsMode2 = defaultIsMode2
+                )
+            }
+            OutputImageFormat.TOC_BIN -> {
+                val (tracks, titles) = buildPlannedDescriptorsAndTitles(
+                    root = root,
+                    fsConfig = fsConfig,
+                    capacityConfig = capacityConfig,
+                    audioCdMeta = audioCdMeta,
+                    trackMetaMap = trackMetaMap,
+                    templateId = templateId
+                )
+                val audioTrackFiles = if (templateId == DiscTemplateId.AUDIO_DATA_CD) {
+                    AudioCdEngine.collectMixedDataAndAudio(root).second
+                } else if (capacityConfig.sectorMode == SectorMode.AUDIO_2352) {
+                    AudioCdEngine.collectOrderedAudioTracks(root)
+                } else emptyList()
+                return OpticalContainerCodec.buildCdrdaoTocDescriptor(
+                    binFilename = primaryFilename,
+                    tracks = tracks,
+                    defaultIsMode2 = defaultIsMode2,
+                    discMeta = if (audioTrackFiles.isNotEmpty()) audioCdMeta else null,
+                    trackTitles = titles,
+                    trackMetaList = audioTrackFiles.map { trackMetaMap[it.id] ?: AudioTrackMetadata() },
+                    copyProtectionEnabled = fsConfig.copyProtectionEnabled
+                )
+            }
+            OutputImageFormat.MDF_MDS -> {
+                val (tracks, titles) = buildPlannedDescriptorsAndTitles(
+                    root = root,
+                    fsConfig = fsConfig,
+                    capacityConfig = capacityConfig,
+                    audioCdMeta = audioCdMeta,
+                    trackMetaMap = trackMetaMap,
+                    templateId = templateId
+                )
+                return CcdCueSheetParser.buildMdsSheetText(
+                    imageFilename = primaryFilename,
+                    tracks = tracks,
+                    defaultIsMode2 = defaultIsMode2,
+                    volumeLabel = volumeLabel.ifBlank { baseTitle },
+                    trackTitles = titles,
+                    copyProtectionEnabled = fsConfig.copyProtectionEnabled
+                )
+            }
+            else -> Unit
+        }
+
+        val binName = primaryFilename
         if (templateId == DiscTemplateId.AUDIO_DATA_CD) {
             val (dataRoot, audioTracks) = AudioCdEngine.collectMixedDataAndAudio(root)
             val estDataSectors = CapacityCalculator.calculate(

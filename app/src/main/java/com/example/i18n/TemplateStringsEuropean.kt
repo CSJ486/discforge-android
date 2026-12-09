@@ -91,6 +91,12 @@ val EnglishTemplateStrings = TemplatesStrings(
             title = "Blu-ray Data Disc",
             subtitle = "UDF 2.50 • 25 GB BD-R",
             description = "High-capacity 25 GB Blu-ray data disc using UDF 2.50 Extended File Entries."
+        ),
+        DiscTemplateId.HD_DVD_DISC to LocalizedTemplateText(
+            title = "HD-DVD Disc",
+            subtitle = "HVDVD_TS/ + ADV_OBJ/ • UDF 2.50 • 15 / 30 GB",
+            description = "HD-DVD video/data disc layout (HVDVD_TS/ & ADV_OBJ/) formatted with UDF 2.50 (15 GB SL / 30 GB DL).",
+            complianceNote = "HD-DVD uses UDF 2.50 volume structures. Populate HVDVD_TS/ (.EVO, .MAP, .IFO) and ADV_OBJ/ for interactive HD-DVD titles."
         )
     )
 )
@@ -184,6 +190,12 @@ val GermanTemplateStrings = TemplatesStrings(
             title = "Blu-ray-Daten-Disc",
             subtitle = "UDF 2.50 • 25 GB BD-R",
             description = "Große 25-GB-Blu-ray-Daten-Disc mit erweiterten UDF-2.50-Dateieinträgen."
+        ),
+        DiscTemplateId.HD_DVD_DISC to LocalizedTemplateText(
+            title = "HD-DVD-Disc",
+            subtitle = "HVDVD_TS/ + ADV_OBJ/ • UDF 2.50 • 15 / 30 GB",
+            description = "HD-DVD-Video-/Daten-Layout (HVDVD_TS/ & ADV_OBJ/) mit UDF 2.50 (15 GB SL / 30 GB DL).",
+            complianceNote = "HD-DVD nutzt UDF-2.50-Strukturen. Legen Sie .EVO-, .MAP- und .IFO-Dateien in HVDVD_TS/ und ADV_OBJ/ ab."
         )
     )
 )
@@ -277,6 +289,12 @@ val FrenchTemplateStrings = TemplatesStrings(
             title = "Disque Blu-ray de données",
             subtitle = "UDF 2.50 • BD-R 25 Go",
             description = "Disque de données Blu-ray haute capacité 25 Go utilisant les entrées étendues UDF 2.50."
+        ),
+        DiscTemplateId.HD_DVD_DISC to LocalizedTemplateText(
+            title = "Disque HD-DVD",
+            subtitle = "HVDVD_TS/ + ADV_OBJ/ • UDF 2.50 • 15 / 30 Go",
+            description = "Structure vidéo/données HD-DVD (HVDVD_TS/ et ADV_OBJ/) formatée en UDF 2.50 (15 Go SL / 30 Go DL).",
+            complianceNote = "Le HD-DVD utilise UDF 2.50. Placez les fichiers .EVO, .MAP et .IFO dans HVDVD_TS/ et ADV_OBJ/."
         )
     )
 )
@@ -370,6 +388,12 @@ val SpanishTemplateStrings = TemplatesStrings(
             title = "Disco Blu-ray de datos",
             subtitle = "UDF 2.50 • 25 GB BD-R",
             description = "Disco Blu-ray de 25 GB de alta capacidad con entradas de archivo extendidas UDF 2.50."
+        ),
+        DiscTemplateId.HD_DVD_DISC to LocalizedTemplateText(
+            title = "Disco HD-DVD",
+            subtitle = "HVDVD_TS/ + ADV_OBJ/ • UDF 2.50 • 15 / 30 GB",
+            description = "Diseño de vídeo/datos HD-DVD (HVDVD_TS/ y ADV_OBJ/) con UDF 2.50 (15 GB SL / 30 GB DL).",
+            complianceNote = "HD-DVD usa UDF 2.50. Coloca archivos .EVO, .MAP e .IFO dentro de HVDVD_TS/ y ADV_OBJ/."
         )
     )
 )
@@ -463,6 +487,12 @@ val PortugueseTemplateStrings = TemplatesStrings(
             title = "Disco Blu-ray de Dados",
             subtitle = "UDF 2.50 • 25 GB BD-R",
             description = "Disco Blu-ray de alta capacidade de 25 GB com entradas de arquivo estendidas UDF 2.50."
+        ),
+        DiscTemplateId.HD_DVD_DISC to LocalizedTemplateText(
+            title = "Disco HD-DVD",
+            subtitle = "HVDVD_TS/ + ADV_OBJ/ • UDF 2.50 • 15 / 30 GB",
+            description = "Estrutura HD-DVD de vídeo/dados (HVDVD_TS/ e ADV_OBJ/) formatada em UDF 2.50 (15 GB SL / 30 GB DL).",
+            complianceNote = "O HD-DVD utiliza UDF 2.50. Adicione arquivos .EVO, .MAP e .IFO em HVDVD_TS/ e ADV_OBJ/."
         )
     )
 )
@@ -556,6 +586,12 @@ val DutchTemplateStrings = TemplatesStrings(
             title = "Blu-ray gegevensschijf",
             subtitle = "UDF 2.50 • 25 GB BD-R",
             description = "25 GB Blu-ray gegevensschijf met hoge capaciteit via UDF 2.50 Extended File Entries."
+        ),
+        DiscTemplateId.HD_DVD_DISC to LocalizedTemplateText(
+            title = "HD-DVD-schijf",
+            subtitle = "HVDVD_TS/ + ADV_OBJ/ • UDF 2.50 • 15 / 30 GB",
+            description = "HD-DVD video-/gegevensindeling (HVDVD_TS/ & ADV_OBJ/) met UDF 2.50 (15 GB SL / 30 GB DL).",
+            complianceNote = "HD-DVD gebruikt UDF 2.50. Plaats .EVO-, .MAP- en .IFO-bestanden in HVDVD_TS/ en ADV_OBJ/."
         )
     )
 )
@@ -649,6 +685,12 @@ val PolishTemplateStrings = TemplatesStrings(
             title = "Płyta Blu-ray z danymi",
             subtitle = "UDF 2.50 • 25 GB BD-R",
             description = "Pojemna płyta Blu-ray 25 GB z rozszerzonymi wpisami plików UDF 2.50."
+        ),
+        DiscTemplateId.HD_DVD_DISC to LocalizedTemplateText(
+            title = "Płyta HD-DVD",
+            subtitle = "HVDVD_TS/ + ADV_OBJ/ • UDF 2.50 • 15 / 30 GB",
+            description = "Układ wideo/danych HD-DVD (HVDVD_TS/ i ADV_OBJ/) sformatowany w UDF 2.50 (15 GB SL / 30 GB DL).",
+            complianceNote = "HD-DVD używa struktury UDF 2.50. Umieść pliki .EVO, .MAP i .IFO w HVDVD_TS/ oraz ADV_OBJ/."
         )
     )
 )
@@ -742,6 +784,12 @@ val FinnishTemplateStrings = TemplatesStrings(
             title = "Blu-ray-datalevy",
             subtitle = "UDF 2.50 • 25 Gt BD-R",
             description = "Suurikapasiteettinen 25 Gt Blu-ray-datalevy UDF 2.50 Extended File Entries -tuella."
+        ),
+        DiscTemplateId.HD_DVD_DISC to LocalizedTemplateText(
+            title = "HD-DVD-levy",
+            subtitle = "HVDVD_TS/ + ADV_OBJ/ • UDF 2.50 • 15 / 30 Gt",
+            description = "HD-DVD-video- ja datalevyn rakenne (HVDVD_TS/ & ADV_OBJ/) UDF 2.50 -muodossa (15 Gt SL / 30 Gt DL).",
+            complianceNote = "HD-DVD käyttää UDF 2.50 -järjestelmää. Lisää .EVO-, .MAP- ja .IFO-tiedostot HVDVD_TS/- ja ADV_OBJ/-kansioihin."
         )
     )
 )
@@ -835,6 +883,12 @@ val RussianTemplateStrings = TemplatesStrings(
             title = "Blu-ray диск с данными",
             subtitle = "UDF 2.50 • 25 ГБ BD-R",
             description = "Ёмкий Blu-ray диск на 25 ГБ с расширенными записями файлов UDF 2.50."
+        ),
+        DiscTemplateId.HD_DVD_DISC to LocalizedTemplateText(
+            title = "Диск HD-DVD",
+            subtitle = "HVDVD_TS/ + ADV_OBJ/ • UDF 2.50 • 15 / 30 ГБ",
+            description = "Структура видео и данных HD-DVD (HVDVD_TS/ и ADV_OBJ/) в формате UDF 2.50 (15 ГБ SL / 30 ГБ DL).",
+            complianceNote = "HD-DVD использует файловую систему UDF 2.50. Поместите файлы .EVO, .MAP и .IFO в HVDVD_TS/ и ADV_OBJ/."
         )
     )
 )
@@ -928,6 +982,12 @@ val TurkishTemplateStrings = TemplatesStrings(
             title = "Blu-ray Veri Diski",
             subtitle = "UDF 2.50 • 25 GB BD-R",
             description = "UDF 2.50 Genişletilmiş Dosya Girişlerini kullanan yüksek kapasiteli 25 GB Blu-ray veri diski."
+        ),
+        DiscTemplateId.HD_DVD_DISC to LocalizedTemplateText(
+            title = "HD-DVD Disk",
+            subtitle = "HVDVD_TS/ + ADV_OBJ/ • UDF 2.50 • 15 / 30 GB",
+            description = "UDF 2.50 (15 GB SL / 30 GB DL) ile biçimlendirilmiş HD-DVD video/veri düzeni (HVDVD_TS/ ve ADV_OBJ/).",
+            complianceNote = "HD-DVD, UDF 2.50 yapısını kullanır. .EVO, .MAP ve .IFO dosyalarını HVDVD_TS/ ve ADV_OBJ/ klasörlerine ekleyin."
         )
     )
 )
@@ -1021,6 +1081,12 @@ val ItalianTemplateStrings = TemplatesStrings(
             title = "Disco Blu-ray Dati",
             subtitle = "UDF 2.50 • 25 GB BD-R",
             description = "Disco dati Blu-ray da 25 GB ad alta capacità con voci file estese UDF 2.50."
+        ),
+        DiscTemplateId.HD_DVD_DISC to LocalizedTemplateText(
+            title = "Disco HD-DVD",
+            subtitle = "HVDVD_TS/ + ADV_OBJ/ • UDF 2.50 • 15 / 30 GB",
+            description = "Layout video/dati HD-DVD (HVDVD_TS/ e ADV_OBJ/) formattato in UDF 2.50 (15 GB SL / 30 GB DL).",
+            complianceNote = "HD-DVD usa strutture UDF 2.50. Inserisci i file .EVO, .MAP e .IFO in HVDVD_TS/ e ADV_OBJ/."
         )
     )
 )
@@ -1114,6 +1180,12 @@ val UkrainianTemplateStrings = TemplatesStrings(
             title = "Blu-ray диск з даними",
             subtitle = "UDF 2.50 • 25 ГБ BD-R",
             description = "Місткий Blu-ray диск на 25 ГБ з розширеними записами файлів UDF 2.50."
+        ),
+        DiscTemplateId.HD_DVD_DISC to LocalizedTemplateText(
+            title = "Диск HD-DVD",
+            subtitle = "HVDVD_TS/ + ADV_OBJ/ • UDF 2.50 • 15 / 30 ГБ",
+            description = "Структура відео та даних HD-DVD (HVDVD_TS/ і ADV_OBJ/) у форматі UDF 2.50 (15 ГБ SL / 30 ГБ DL).",
+            complianceNote = "HD-DVD використовує файлову систему UDF 2.50. Додайте файли .EVO, .MAP і .IFO у HVDVD_TS/ та ADV_OBJ/."
         )
     )
 )
@@ -1207,6 +1279,12 @@ val CzechTemplateStrings = TemplatesStrings(
             title = "Datový Blu-ray disk",
             subtitle = "UDF 2.50 • 25 GB BD-R",
             description = "Vysokokapacitní 25 GB Blu-ray datový disk s rozšířenými záznamy souborů UDF 2.50."
+        ),
+        DiscTemplateId.HD_DVD_DISC to LocalizedTemplateText(
+            title = "Disk HD-DVD",
+            subtitle = "HVDVD_TS/ + ADV_OBJ/ • UDF 2.50 • 15 / 30 GB",
+            description = "Rozložení videa a dat HD-DVD (HVDVD_TS/ a ADV_OBJ/) se souborovým systémem UDF 2.50 (15 GB SL / 30 GB DL).",
+            complianceNote = "HD-DVD používá UDF 2.50. Vložte soubory .EVO, .MAP a .IFO do složek HVDVD_TS/ a ADV_OBJ/."
         )
     )
 )
@@ -1300,6 +1378,12 @@ val SwedishTemplateStrings = TemplatesStrings(
             title = "Blu-ray-dataskiva",
             subtitle = "UDF 2.50 • 25 GB BD-R",
             description = "Högkapacitets 25 GB Blu-ray-dataskiva med UDF 2.50 utökade filposter."
+        ),
+        DiscTemplateId.HD_DVD_DISC to LocalizedTemplateText(
+            title = "HD-DVD-skiva",
+            subtitle = "HVDVD_TS/ + ADV_OBJ/ • UDF 2.50 • 15 / 30 GB",
+            description = "HD-DVD video-/dataskiva (HVDVD_TS/ och ADV_OBJ/) formaterad med UDF 2.50 (15 GB SL / 30 GB DL).",
+            complianceNote = "HD-DVD använder UDF 2.50. Lägg .EVO-, .MAP- och .IFO-filer i HVDVD_TS/ och ADV_OBJ/."
         )
     )
 )
@@ -1393,6 +1477,12 @@ val GreekTemplateStrings = TemplatesStrings(
             title = "Δίσκος δεδομένων Blu-ray",
             subtitle = "UDF 2.50 • 25 GB BD-R",
             description = "Δίσκος δεδομένων Blu-ray 25 GB μεγάλης χωρητικότητας με εκτεταμένες εγγραφές UDF 2.50."
+        ),
+        DiscTemplateId.HD_DVD_DISC to LocalizedTemplateText(
+            title = "Δίσκος HD-DVD",
+            subtitle = "HVDVD_TS/ + ADV_OBJ/ • UDF 2.50 • 15 / 30 GB",
+            description = "Δομή βίντεο/δεδομένων HD-DVD (HVDVD_TS/ και ADV_OBJ/) με σύστημα αρχείων UDF 2.50 (15 GB SL / 30 GB DL).",
+            complianceNote = "Το HD-DVD χρησιμοποιεί UDF 2.50. Προσθέστε αρχεία .EVO, .MAP και .IFO στους φακέλους HVDVD_TS/ και ADV_OBJ/."
         )
     )
 )

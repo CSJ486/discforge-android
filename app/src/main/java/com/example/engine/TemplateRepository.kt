@@ -315,6 +315,24 @@ object TemplateRepository {
                 totalSectors = DiscMediaPreset.BLURAY_25.defaultSectors
             ),
             defaultVolumeLabel = "BLURAY_25GB"
+        ),
+        DiscTemplateSpec(
+            id = DiscTemplateId.HD_DVD_DISC,
+            title = "HD-DVD Data / Video Disc",
+            subtitle = "UDF 2.50 • HVDVD_TS/ + ADV_OBJ/ • 15 GB",
+            description = "High-Density DVD (HD-DVD 15 GB / 30 GB) layout using UDF 2.50 Extended File Entries with HVDVD_TS/ and ADV_OBJ/ folders.",
+            category = DiscTemplateCategory.SPECIAL,
+            defaultFileSystem = FileSystemConfig(
+                preset = FileSystemPreset.UDF_ONLY,
+                includeUdf = true,
+                udfRevision = UdfRevision.REV_2_50
+            ),
+            defaultCapacity = DiscCapacityConfig(
+                mediaPreset = DiscMediaPreset.HD_DVD_15,
+                totalSectors = DiscMediaPreset.HD_DVD_15.defaultSectors
+            ),
+            defaultVolumeLabel = "HDDVD_DISC",
+            complianceNote = "HD-DVD uses UDF 2.50 with HVDVD_TS/ (.evo, .ifo, .bup) and optional ADV_OBJ/ interactivity folders."
         )
     )
 
@@ -339,6 +357,7 @@ object TemplateRepository {
             DiscTemplateId.BOOTABLE_DATA_DVD -> folderTree("BOOT")
             DiscTemplateId.SOFTWARE_INSTALL_DISC -> folderTree("SETUP", "DOCS", "REDIST")
             DiscTemplateId.RECOVERY_DISC -> folderTree("BOOT", "RECOVERY", "TOOLS")
+            DiscTemplateId.HD_DVD_DISC -> folderTree("HVDVD_TS", "ADV_OBJ")
             else -> DiscFolder(id = "root", name = "ROOT", parentId = null)
         }
     }

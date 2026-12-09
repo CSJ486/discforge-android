@@ -378,6 +378,274 @@ object CcdCueSheetParser {
         }
     }
 
+    fun validateCcdSheet(ccdText: String): List<String> {
+        val issues = mutableListOf<String>()
+        val trimmed = ccdText.trim()
+        if (trimmed.isEmpty()) {
+            issues.add("Empty CloneCD .CCD sheet")
+            return issues
+        }
+        val parsed = parseCcd(trimmed)
+        if (!trimmed.contains("[CloneCD]", ignoreCase = true)) {
+            issues.add("Missing [CloneCD] header section")
+        }
+        if (!trimmed.contains("[Disc]", ignoreCase = true)) {
+            issues.add("Missing [Disc] descriptor section")
+        }
+        if (parsed.tracks.isEmpty() || !trimmed.contains("[TRACK ", ignoreCase = true)) {
+            issues.add("Missing [TRACK N] entries")
+        }
+        return issues
+    }
+
+    fun buildMdsSheetText(
+        imageFilename: String,
+        tracks: List<DiscTrackDescriptor>,
+        defaultIsMode2: Boolean = false,
+        volumeLabel: String = "",
+        trackTitles: List<String> = emptyList(),
+        sessions: Int = 1,
+        copyProtectionEnabled: Boolean = false
+    ): String {
+        val effectiveTracks = tracks.ifEmpty {
+            listOf(
+                DiscTrackDescriptor(
+                    trackNumber = 1,
+                    modeLabel = if (defaultIsMode2) "MODE2_RAW" else "MODE1_RAW",
+                    sectorSize = 2352,
+                    startLba = 0L,
+                    frameCount = 300L,
+                    isAudio = false,
+                    isMode2 = defaultIsMode2
+                )
+            )
+        }
+        val hasAudio = effectiveTracks.any { it.isAudio }
+        val hasData = effectiveTracks.any { !it.isAudio }
+        val mediaType = when {
+            hasAudio && hasData -> "CD_MIXED"
+            hasAudio -> "CD_DA"
+            defaultIsMode2 -> "CD_ROM_XA"
+            else -> "CD_ROM"
+        }
+        val resolvedSessions = if (sessions > 1) sessions else {
+            // Detect CD-Extra: audio followed by data
+            val lastAudioIdx = effectiveTracks.indexOfLast { it.isAudio }
+            val trailingDataIdx = effectiveTracks.indexOfLast { !it.isAudio }
+            if (lastAudioIdx >= 0 && trailingDataIdx > lastAudioIdx) 2 else 1
+        }
+        return buildString {
+            appendLine("[Alcohol120-MDS]")
+            appendLine("Version=1.4")
+            appendLine("Image=$imageFilename")
+            if (volumeLabel.isNotBlank()) {
+                appendLine("Label=$volumeLabel")
+            }
+            appendLine("MediaType=$mediaType")
+            appendLine("Sessions=$resolvedSessions")
+            appendLine("Tracks=${effectiveTracks.size}")
+            appendLine("CopyProtection=${if (copyProtectionEnabled) 1 else 0}")
+            appendLine()
+            var audioSeen = false
+            effectiveTracks.forEachIndexed { idx, trk ->
+                if (trk.isAudio) audioSeen = true
+                val sessionNum = if (resolvedSessions > 1 && audioSeen && !trk.isAudio) 2 else 1
+                val modeStr = when {
+                    trk.isAudio -> "AUDIO"
+                    trk.isMode2 -> "MODE2_RAW"
+                    else -> "MODE1_RAW"
+                }
+                appendLine("[TRACK %02d]".format(Locale.US, trk.trackNumber))
+                appendLine("Session=$sessionNum")
+                appendLine("Mode=$modeStr")
+                appendLine("SectorSize=${trk.sectorSize}")
+                appendLine("StartLBA=${trk.startLba}")
+                appendLine("Frames=${trk.frameCount.coerceAtLeast(1L)}")
+                if (trk.pregapFrames > 0L) {
+                    appendLine("Pregap=${trk.pregapFrames}")
+                }
+                val title = trackTitles.getOrNull(idx)?.takeIf { it.isNotBlank() }
+                if (title != null) {
+                    appendLine("Title=$title")
+                }
+                appendLine()
+            }
+        }.trimEnd() + "\n"
+    }
+
+    fun parseMdsSheetText(text: String): ParsedCueOrCcdSheet {
+        var version = "1.4"
+        var sessions = 1
+        var imageRef: String? = null
+        var currentSection = ""
+        val tracks = mutableListOf<DiscTrackDescriptor>()
+
+        var curTrackNum: Int? = null
+        var curMode = "MODE1_RAW"
+        var curSecSize = 2352
+        var curStartLba = 0L
+        var curFrames = 0L
+        var curPregap = 0L
+
+        fun flushTrack() {
+            val tNum = curTrackNum ?: return
+            val isAudio = curMode.equals("AUDIO", ignoreCase = true)
+            val isMode2 = curMode.contains("MODE2", ignoreCase = true)
+            tracks.add(
+                DiscTrackDescriptor(
+                    trackNumber = tNum,
+                    modeLabel = curMode.uppercase(Locale.US),
+                    sectorSize = curSecSize,
+                    startLba = curStartLba,
+                    frameCount = curFrames,
+                    pregapFrames = curPregap,
+                    controlFlags = if (isAudio) 0x10 else 0x14,
+                    isAudio = isAudio,
+                    isMode2 = isMode2
+                )
+            )
+            curTrackNum = null
+        }
+
+        text.lineSequence().forEach { rawLine ->
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith(";") || line.startsWith("#")) return@forEach
+            if (line.startsWith("[") && line.endsWith("]")) {
+                flushTrack()
+                currentSection = line.substring(1, line.length - 1).trim()
+                if (currentSection.startsWith("TRACK ", ignoreCase = true)) {
+                    curTrackNum = currentSection.substringAfter("TRACK ", "").trim().toIntOrNull()
+                    curMode = "MODE1_RAW"
+                    curSecSize = 2352
+                    curStartLba = 0L
+                    curFrames = 0L
+                    curPregap = 0L
+                }
+                return@forEach
+            }
+            val eqIdx = line.indexOf('=')
+            if (eqIdx <= 0) return@forEach
+            val key = line.substring(0, eqIdx).trim()
+            val value = line.substring(eqIdx + 1).trim()
+            if (currentSection.equals("Alcohol120-MDS", ignoreCase = true)) {
+                when {
+                    key.equals("Version", ignoreCase = true) -> version = value
+                    key.equals("Sessions", ignoreCase = true) -> sessions = value.toIntOrNull() ?: 1
+                    key.equals("Image", ignoreCase = true) -> imageRef = value
+                }
+            } else if (curTrackNum != null) {
+                when {
+                    key.equals("Mode", ignoreCase = true) -> curMode = value.uppercase(Locale.US)
+                    key.equals("SectorSize", ignoreCase = true) -> curSecSize = value.toIntOrNull() ?: 2352
+                    key.equals("StartLBA", ignoreCase = true) -> curStartLba = value.toLongOrNull() ?: 0L
+                    key.equals("Frames", ignoreCase = true) -> curFrames = value.toLongOrNull() ?: 0L
+                    key.equals("Pregap", ignoreCase = true) -> curPregap = value.toLongOrNull() ?: 0L
+                }
+            }
+        }
+        flushTrack()
+
+        return ParsedCueOrCcdSheet(
+            formatLabel = "Alcohol 120% (.mds)",
+            version = version,
+            sessions = sessions.coerceAtLeast(1),
+            tocEntries = tracks.size,
+            referencedImageFilename = imageRef,
+            tracks = tracks,
+            rawText = text
+        )
+    }
+
+    fun validateMdsSheet(mdsText: String): List<String> {
+        val issues = mutableListOf<String>()
+        val trimmed = mdsText.trim()
+        if (trimmed.isEmpty()) {
+            issues.add("Empty .MDS descriptor")
+            return issues
+        }
+        if (trimmed.startsWith("MEDIA DESCRIPTOR")) {
+            return emptyList()
+        }
+        if (!trimmed.contains("[Alcohol120-MDS]", ignoreCase = true)) {
+            issues.add("Missing [Alcohol120-MDS] header section")
+        }
+        val parsed = parseMdsSheetText(trimmed)
+        if (parsed.tracks.isEmpty()) {
+            issues.add("Missing [TRACK NN] entries in .MDS descriptor")
+        }
+        return issues
+    }
+
+    fun decodeBinaryMdsToSheetText(
+        bytes: ByteArray,
+        fallbackImageName: String = "disc_image.mdf"
+    ): String? {
+        if (bytes.size < 88) return null
+        val magic = String(bytes, 0, 16, java.nio.charset.StandardCharsets.US_ASCII)
+        if (magic != "MEDIA DESCRIPTOR") return null
+
+        fun u16(off: Int): Int =
+            if (off + 2 <= bytes.size) ((bytes[off].toInt() and 0xFF) or ((bytes[off + 1].toInt() and 0xFF) shl 8)) else 0
+
+        fun u32(off: Int): Long =
+            if (off + 4 <= bytes.size) {
+                (bytes[off].toLong() and 0xFFL) or
+                    ((bytes[off + 1].toLong() and 0xFFL) shl 8) or
+                    ((bytes[off + 2].toLong() and 0xFFL) shl 16) or
+                    ((bytes[off + 3].toLong() and 0xFFL) shl 24)
+            } else 0L
+
+        val numSessions = u16(20).coerceAtLeast(1)
+        val sessionsOff = u32(80).toInt().coerceIn(88, bytes.size)
+        val tracks = mutableListOf<DiscTrackDescriptor>()
+
+        var sOff = sessionsOff
+        for (sIdx in 0 until numSessions) {
+            if (sOff + 24 > bytes.size) break
+            val totalTracksBlockCount = u16(sOff + 8).coerceAtLeast(0)
+            val tracksOff = u32(sOff + 16).toInt()
+            var tOff = tracksOff
+            for (t in 0 until totalTracksBlockCount) {
+                if (tOff + 80 > bytes.size) break
+                val modeByte = bytes[tOff + 0].toInt() and 0xFF
+                val point = bytes[tOff + 4].toInt() and 0xFF
+                if (point in 1..99) {
+                    val sectorSz = u16(tOff + 16).takeIf { it > 0 } ?: 2352
+                    val startSector = u32(tOff + 28)
+                    val extraOff = u32(tOff + 12).toInt()
+                    val pregap = if (extraOff > 0 && extraOff + 8 <= bytes.size) u32(extraOff) else 0L
+                    val frames = if (extraOff > 0 && extraOff + 8 <= bytes.size) u32(extraOff + 4) else 0L
+                    val isAudio = (modeByte == 0xA9 && (bytes[tOff + 2].toInt() and 0x04) == 0) || modeByte == 0xA8
+                    val isMode2 = modeByte == 0xEC || modeByte == 0xED
+                    tracks.add(
+                        DiscTrackDescriptor(
+                            trackNumber = point,
+                            modeLabel = when {
+                                isAudio -> "AUDIO"
+                                isMode2 -> "MODE2_RAW"
+                                else -> "MODE1_RAW"
+                            },
+                            sectorSize = sectorSz,
+                            startLba = startSector,
+                            frameCount = frames,
+                            pregapFrames = pregap,
+                            controlFlags = if (isAudio) 0x10 else 0x14,
+                            isAudio = isAudio,
+                            isMode2 = isMode2
+                        )
+                    )
+                }
+                tOff += 80
+            }
+            sOff += 24
+        }
+        return buildMdsSheetText(
+            imageFilename = fallbackImageName,
+            tracks = tracks,
+            sessions = numSessions
+        )
+    }
+
     private fun formatLbaAsMsf(lba: Long): String {
         val safe = lba.coerceAtLeast(0L)
         val m = safe / (75L * 60L)

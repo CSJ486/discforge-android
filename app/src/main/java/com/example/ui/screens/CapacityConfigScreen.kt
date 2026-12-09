@@ -63,6 +63,7 @@ fun CapacityConfigScreen(
         return when (category) {
             "CD" -> if (capacityConfig.mediaPreset == DiscMediaPreset.MINI_CD) DiscMediaPreset.MINI_CD else DiscMediaPreset.CUSTOM_CD
             "DVD" -> if (capacityConfig.mediaPreset == DiscMediaPreset.MINI_DVD) DiscMediaPreset.MINI_DVD else DiscMediaPreset.CUSTOM_DVD
+            "HD-DVD" -> DiscMediaPreset.CUSTOM_HD_DVD
             "BD" -> DiscMediaPreset.CUSTOM_BLURAY
             else -> DiscMediaPreset.CUSTOM
         }
@@ -138,7 +139,7 @@ fun CapacityConfigScreen(
                     modifier = Modifier.fillMaxWidth().padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("Custom Capacity (CD, DVD, BD)", style = MaterialTheme.typography.titleMedium)
+                    Text("Custom Capacity (CD, DVD, HD-DVD, BD)", style = MaterialTheme.typography.titleMedium)
                     Text(
                         "Choose the disc media class, enter any size or sector count, and tap Apply.",
                         style = MaterialTheme.typography.bodySmall,
@@ -149,7 +150,7 @@ fun CapacityConfigScreen(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        listOf("CD", "DVD", "BD", "Custom").forEach { cat ->
+                        listOf("CD", "DVD", "HD-DVD", "BD", "Custom").forEach { cat ->
                             FilterChip(
                                 selected = targetCategory == cat,
                                 onClick = {
@@ -158,7 +159,7 @@ fun CapacityConfigScreen(
                                     onUpdateCapacity { it.copy(mediaPreset = preset) }
                                 },
                                 label = { Text(if (cat == "BD") "Blu-ray (BD)" else cat) },
-                                modifier = Modifier.testTag("custom_category_${cat.lowercase()}")
+                                modifier = Modifier.testTag("custom_category_${cat.lowercase().replace('-', '_')}")
                             )
                         }
                     }
@@ -262,7 +263,7 @@ fun CapacityConfigScreen(
                 }
             }
 
-            Text("CD, DVD & Blu-ray Presets", style = MaterialTheme.typography.titleMedium)
+            Text("CD, DVD, HD-DVD & Blu-ray Presets", style = MaterialTheme.typography.titleMedium)
 
             val grouped = DiscMediaPreset.entries.groupBy { it.category }
             grouped.forEach { (category, presets) ->

@@ -263,6 +263,10 @@ object CapacityCalculator {
         inspected: ImageInspectionResult,
         targetDiscOverride: OpticalDiscType? = null
     ): LoadedDiscDetailsSummary {
+        val hasHdDvdTree = inspected.entries.any {
+            it.path.startsWith("/HVDVD_TS", ignoreCase = true) ||
+                it.path.startsWith("/ADV_OBJ", ignoreCase = true)
+        }
         val hasBdTree = inspected.entries.any {
             it.path.startsWith("/BDMV", ignoreCase = true) ||
                 it.path.startsWith("/AACS", ignoreCase = true)
@@ -273,7 +277,9 @@ object CapacityCalculator {
         }
         val detectedType = when {
             inspected.isAudioCd && inspected.entries.isEmpty() -> OpticalDiscType.AUDIO_CD
-            hasBdTree || inspected.totalImageBytes > 8_600_000_000L -> OpticalDiscType.BLURAY
+            hasHdDvdTree -> OpticalDiscType.HD_DVD
+            hasBdTree || inspected.totalImageBytes > 16_000_000_000L -> OpticalDiscType.BLURAY
+            inspected.totalImageBytes > 8_600_000_000L -> OpticalDiscType.HD_DVD
             inspected.totalImageBytes > 4_800_000_000L -> OpticalDiscType.DVD_DL
             hasDvdTree ||
                 inspected.totalImageBytes > 750_000_000L ||

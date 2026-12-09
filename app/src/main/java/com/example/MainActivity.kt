@@ -258,12 +258,27 @@ fun DiscForgeApp(
         ActivityResultContracts.CreateDocument("application/x-iso9660-image")
     ) { uri ->
         if (uri != null) {
-            viewModel.startImageCreation(outputUri = uri)
+            val resolvedName = SafDocumentHelper.resolveDisplayName(context, uri)
+                ?.takeIf { it.isNotBlank() }
+                ?: (projectState.suggestedOutputBaseName() + ".iso")
+            viewModel.startImageCreation(outputUri = uri, binDisplayName = resolvedName)
+        }
+    }
+
+    val createArchiveLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        if (uri != null) {
+            val ext = projectState.fsConfig.outputFormat.extension
+            val resolvedName = SafDocumentHelper.resolveDisplayName(context, uri)
+                ?.takeIf { it.isNotBlank() }
+                ?: (projectState.suggestedOutputBaseName() + ".$ext")
+            viewModel.startImageCreation(outputUri = uri, binDisplayName = resolvedName)
         }
     }
 
     val createCueLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("text/plain")
+        ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { cueUri ->
         val binUri = pendingBinUri
         val actualBinName = pendingBinDisplayName
@@ -277,13 +292,15 @@ fun DiscForgeApp(
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { binUri ->
         if (binUri != null) {
+            val fmt = projectState.fsConfig.outputFormat
             val resolvedName = SafDocumentHelper.resolveDisplayName(context, binUri)
                 ?.takeIf { it.isNotBlank() }
-                ?: (projectState.suggestedOutputBaseName() + ".bin")
+                ?: (projectState.suggestedOutputBaseName() + ".${fmt.extension}")
             pendingBinUri = binUri
             pendingBinDisplayName = resolvedName
-            val cueName = resolvedName.substringBeforeLast('.') + ".cue"
-            createCueLauncher.launch(cueName)
+            val sidecarExt = fmt.sidecarExtension ?: "cue"
+            val sidecarName = resolvedName.substringBeforeLast('.') + ".$sidecarExt"
+            createCueLauncher.launch(sidecarName)
         }
     }
 
@@ -340,7 +357,7 @@ fun DiscForgeApp(
     }
 
     val saveCueLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("text/plain")
+        ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
         if (uri != null) {
             viewModel.saveCueFileToUri(uri)
@@ -687,6 +704,7 @@ fun DiscForgeApp(
                             onToggleUdf = { on -> viewModel.updateFileSystemConfig { it.copy(includeUdf = on) } },
                             onSelectUdfRevision = { rev -> viewModel.updateFileSystemConfig { it.copy(udfRevision = rev) } },
                             onSelectOutputFormat = { fmt -> viewModel.updateFileSystemConfig { it.copy(outputFormat = fmt) } },
+                            onSelectIsoFilesystemOutput = viewModel::selectIsoFilesystemOutput,
                             onSelectSectorMode = { mode -> viewModel.updateFileSystemConfig { it.copy(sectorMode = mode) } },
                             onToggleCopyProtection = { on -> viewModel.updateFileSystemConfig { it.copy(copyProtectionEnabled = on) } },
                             onToggleLegacyVcdFiles = viewModel::togglePreserveLegacyVcdFiles,
@@ -717,8 +735,9 @@ fun DiscForgeApp(
                             onRegenerateCue = viewModel::regenerateCueSheetFromTracks,
                             onLoadCueFile = { loadCueLauncher.launch(arrayOf("*/*")) },
                             onSaveCueFile = {
-                                val cueName = projectState.suggestedOutputBaseName() + ".cue"
-                                saveCueLauncher.launch(cueName)
+                                val sidecarExt = projectState.fsConfig.outputFormat.sidecarExtension ?: "cue"
+                                val sheetName = "${projectState.suggestedOutputBaseName()}.$sidecarExt"
+                                saveCueLauncher.launch(sheetName)
                             },
                             onDropUris = viewModel::addFilesFromUris,
                             onSortChange = viewModel::setSort,
@@ -730,10 +749,11 @@ fun DiscForgeApp(
                             },
                             onCreateImageClick = {
                                 val baseName = projectState.suggestedOutputBaseName()
-                                if (projectState.fsConfig.outputFormat == OutputImageFormat.BIN_CUE) {
-                                    createBinLauncher.launch("$baseName.bin")
-                                } else {
-                                    createIsoLauncher.launch("$baseName.iso")
+                                val outFmt = projectState.fsConfig.outputFormat
+                                when {
+                                    outFmt.sidecarExtension != null -> createBinLauncher.launch("$baseName.${outFmt.extension}")
+                                    outFmt == OutputImageFormat.ISO -> createIsoLauncher.launch("$baseName.iso")
+                                    else -> createArchiveLauncher.launch("$baseName.${outFmt.extension}")
                                 }
                             },
                             onUpdateAudioCdMetadata = viewModel::updateAudioCdMetadata,

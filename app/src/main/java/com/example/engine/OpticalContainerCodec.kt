@@ -3,6 +3,9 @@ package com.example.engine
 import com.example.engine.BinaryPrimitives.SECTOR_SIZE
 import com.example.engine.BinaryPrimitives.getU32LE
 import com.example.engine.BinaryPrimitives.putU32LE
+import com.example.model.AudioCdDiscMetadata
+import com.example.model.AudioTrackMetadata
+import com.example.model.CueSubcodeFlag
 import com.example.model.DiscTrackDescriptor
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -552,30 +555,91 @@ object OpticalContainerCodec {
         sectorSize: Int,
         isMode2: Boolean,
         isAudio: Boolean
-    ): ByteArray {
-        val baos = ByteArrayOutputStream(96)
-        // ETN2 chunk (32 bytes for single track)
-        val etn2 = ByteArray(40)
-        System.arraycopy("ETN2".toByteArray(StandardCharsets.US_ASCII), 0, etn2, 0, 4)
-        putU32BE(etn2, 4, 32L)
-        putU64BE(etn2, 8, 0L) // track offset
-        putU64BE(etn2, 16, dataByteLength) // track length
-        val nrgMode = when {
-            isAudio -> 7L
-            sectorSize == 2352 && isMode2 -> 6L
-            sectorSize == 2352 -> 5L
-            isMode2 -> 2L
-            else -> 0L
-        }
-        putU32BE(etn2, 24, nrgMode)
-        putU32BE(etn2, 28, 0L) // start LBA
-        baos.write(etn2)
+    ): ByteArray = buildNrgNer5Footer(
+        tracks = listOf(
+            DiscTrackDescriptor(
+                trackNumber = 1,
+                modeLabel = when {
+                    isAudio -> "AUDIO"
+                    isMode2 -> "MODE2_RAW"
+                    else -> "MODE1_RAW"
+                },
+                sectorSize = sectorSize,
+                startLba = 0L,
+                frameCount = totalSectors,
+                isAudio = isAudio,
+                isMode2 = isMode2
+            )
+        ),
+        dataByteLength = dataByteLength,
+        defaultSectorSize = sectorSize,
+        defaultIsMode2 = isMode2,
+        defaultIsAudio = isAudio
+    )
 
-        // SINF chunk (1 session)
+    fun buildNrgNer5Footer(
+        tracks: List<DiscTrackDescriptor>,
+        dataByteLength: Long,
+        defaultSectorSize: Int = SECTOR_SIZE,
+        defaultIsMode2: Boolean = false,
+        defaultIsAudio: Boolean = false
+    ): ByteArray {
+        val effectiveTracks = tracks.ifEmpty {
+            listOf(
+                DiscTrackDescriptor(
+                    trackNumber = 1,
+                    modeLabel = if (defaultIsAudio) "AUDIO" else if (defaultIsMode2) "MODE2_RAW" else "MODE1",
+                    sectorSize = defaultSectorSize,
+                    startLba = 0L,
+                    frameCount = if (defaultSectorSize > 0) dataByteLength / defaultSectorSize else 0L,
+                    isAudio = defaultIsAudio,
+                    isMode2 = defaultIsMode2
+                )
+            )
+        }
+        val etn2PayloadBytes = effectiveTracks.size * 32
+        val baos = ByteArrayOutputStream(32 + etn2PayloadBytes)
+
+        // ETN2 chunk (32 bytes per track)
+        val etn2Header = ByteArray(8)
+        System.arraycopy("ETN2".toByteArray(StandardCharsets.US_ASCII), 0, etn2Header, 0, 4)
+        putU32BE(etn2Header, 4, etn2PayloadBytes.toLong())
+        baos.write(etn2Header)
+
+        var runningOffset = 0L
+        effectiveTracks.forEachIndexed { idx, trk ->
+            val secSz = trk.sectorSize.coerceAtLeast(SECTOR_SIZE)
+            val byteOffset = if (trk.startLba > 0L) trk.startLba * secSz.toLong() else runningOffset
+            val remaining = (dataByteLength - byteOffset).coerceAtLeast(0L)
+            val trackLen = if (trk.frameCount > 0L) {
+                minOf(remaining, trk.frameCount * secSz.toLong())
+            } else if (idx == effectiveTracks.lastIndex) {
+                remaining
+            } else {
+                0L
+            }
+            runningOffset = (byteOffset + trackLen).coerceAtMost(dataByteLength)
+
+            val entry = ByteArray(32)
+            putU64BE(entry, 0, byteOffset)
+            putU64BE(entry, 8, trackLen)
+            val nrgMode = when {
+                trk.isAudio -> 7L
+                secSz == 2352 && trk.isMode2 -> 6L
+                secSz == 2352 -> 5L
+                trk.isMode2 -> 2L
+                else -> 0L
+            }
+            putU32BE(entry, 16, nrgMode)
+            putU32BE(entry, 20, trk.startLba)
+            baos.write(entry)
+        }
+
+        // SINF chunk (tracks count in first session)
         val sinf = ByteArray(12)
         System.arraycopy("SINF".toByteArray(StandardCharsets.US_ASCII), 0, sinf, 0, 4)
         putU32BE(sinf, 4, 4L)
-        putU32BE(sinf, 8, 1L)
+        putU32BE(sinf, 8, effectiveTracks.size.toLong())
         baos.write(sinf)
 
         // END! chunk
@@ -596,7 +660,11 @@ object OpticalContainerCodec {
     fun buildCdrdaoTocDescriptor(
         binFilename: String,
         tracks: List<DiscTrackDescriptor>,
-        defaultIsMode2: Boolean
+        defaultIsMode2: Boolean,
+        discMeta: AudioCdDiscMetadata? = null,
+        trackTitles: List<String> = emptyList(),
+        trackMetaList: List<AudioTrackMetadata> = emptyList(),
+        copyProtectionEnabled: Boolean = false
     ): String {
         val hasAudio = tracks.any { it.isAudio }
         val hasData = tracks.any { !it.isAudio }
@@ -609,6 +677,28 @@ object OpticalContainerCodec {
         }
         return buildString {
             appendLine(headerType)
+            val mcn = discMeta?.catalogMcn?.filter { it.isDigit() }.orEmpty()
+            if (mcn.length == 13) {
+                appendLine("CATALOG \"$mcn\"")
+            }
+            if (copyProtectionEnabled) {
+                appendLine("// COPY_PROTECTION ON")
+            }
+            if (discMeta != null && (discMeta.albumTitle.isNotBlank() || discMeta.albumPerformer.isNotBlank())) {
+                appendLine("CD_TEXT {")
+                appendLine("  LANGUAGE_MAP {")
+                appendLine("    0 : EN")
+                appendLine("  }")
+                appendLine("  LANGUAGE 0 {")
+                if (discMeta.albumTitle.isNotBlank()) {
+                    appendLine("    TITLE \"${discMeta.albumTitle.replace("\"", "'")}\"")
+                }
+                if (discMeta.albumPerformer.isNotBlank()) {
+                    appendLine("    PERFORMER \"${discMeta.albumPerformer.replace("\"", "'")}\"")
+                }
+                appendLine("  }")
+                appendLine("}")
+            }
             appendLine()
             val effectiveTracks = tracks.ifEmpty {
                 listOf(
@@ -623,6 +713,7 @@ object OpticalContainerCodec {
                     )
                 )
             }
+            var audioIdx = 0
             effectiveTracks.forEachIndexed { idx, trk ->
                 val tocMode = when {
                     trk.isAudio -> "AUDIO"
@@ -632,8 +723,35 @@ object OpticalContainerCodec {
                 appendLine("// Track %02d".format(Locale.US, trk.trackNumber))
                 appendLine("TRACK $tocMode")
                 if (trk.isAudio) {
-                    appendLine("NO COPY")
-                    appendLine("NO PRE_EMPHASIS")
+                    val tMeta = trackMetaList.getOrNull(audioIdx)
+                    val rawTitle = tMeta?.title?.takeIf { it.isNotBlank() }
+                        ?: trackTitles.getOrNull(audioIdx)?.substringBeforeLast('.')
+                        ?: ""
+                    val performer = tMeta?.performer?.takeIf { it.isNotBlank() }
+                        ?: discMeta?.albumPerformer.orEmpty()
+                    val flags = tMeta?.flags ?: emptySet()
+                    appendLine(if (CueSubcodeFlag.DCP in flags && !copyProtectionEnabled) "COPY" else "NO COPY")
+                    appendLine(if (CueSubcodeFlag.PRE in flags) "PRE_EMPHASIS" else "NO PRE_EMPHASIS")
+                    if (CueSubcodeFlag.FOUR_CH in flags) {
+                        appendLine("FOUR_CHANNEL_AUDIO")
+                    }
+                    val cleanIsrc = tMeta?.isrc?.trim()?.uppercase(Locale.US).orEmpty()
+                    if (cleanIsrc.length == 12) {
+                        appendLine("ISRC \"$cleanIsrc\"")
+                    }
+                    if (rawTitle.isNotBlank() || performer.isNotBlank()) {
+                        appendLine("CD_TEXT {")
+                        appendLine("  LANGUAGE 0 {")
+                        if (rawTitle.isNotBlank()) {
+                            appendLine("    TITLE \"${rawTitle.replace("\"", "'")}\"")
+                        }
+                        if (performer.isNotBlank()) {
+                            appendLine("    PERFORMER \"${performer.replace("\"", "'")}\"")
+                        }
+                        appendLine("  }")
+                        appendLine("}")
+                    }
+                    audioIdx++
                 }
                 val startByteOffset = trk.startLba * 2352L
                 val lengthMsf = formatTocMsf(trk.frameCount.coerceAtLeast(1L))
@@ -649,6 +767,41 @@ object OpticalContainerCodec {
                 appendLine()
             }
         }.trimEnd() + "\n"
+    }
+
+    fun patchTocBinFilename(tocText: String, binFilename: String): String {
+        val quoteRegex = Regex("(?i)(AUDIOFILE|DATAFILE|FILE)\\s+\"[^\"]+\"")
+        return tocText.lines().joinToString("\n") { line ->
+            quoteRegex.replace(line) { mr ->
+                "${mr.groupValues[1]} \"$binFilename\""
+            }
+        }.let { if (tocText.endsWith("\n")) "$it\n" else it }
+    }
+
+    fun validateTocSheet(tocText: String): List<String> {
+        val issues = mutableListOf<String>()
+        val trimmed = tocText.trim()
+        if (trimmed.isEmpty()) {
+            issues.add("Empty .TOC script")
+            return issues
+        }
+        val lines = trimmed.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("//") && !it.startsWith("#") }
+        val firstToken = lines.firstOrNull()?.uppercase(Locale.US) ?: ""
+        if (firstToken !in setOf("CD_DA", "CD_ROM", "CD_ROM_XA", "CD_I")) {
+            issues.add("Missing disc type header (CD_DA, CD_ROM, or CD_ROM_XA)")
+        }
+        val trackCount = lines.count { it.uppercase(Locale.US).startsWith("TRACK ") }
+        if (trackCount == 0) {
+            issues.add("No TRACK entries found in .TOC script")
+        }
+        val fileRefCount = lines.count {
+            val u = it.uppercase(Locale.US)
+            u.startsWith("AUDIOFILE ") || u.startsWith("DATAFILE ") || u.startsWith("FILE ")
+        }
+        if (fileRefCount == 0) {
+            issues.add("Missing AUDIOFILE or DATAFILE directive")
+        }
+        return issues
     }
 
     private fun formatTocMsf(framesTotal: Long): String {

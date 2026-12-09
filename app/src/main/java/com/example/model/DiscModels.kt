@@ -80,9 +80,34 @@ enum class FileSystemPreset(
     )
 }
 
-enum class OutputImageFormat(val extension: String, val label: String) {
-    ISO("iso", "Standard ISO Image (.iso)"),
-    BIN_CUE("bin", "Raw BIN/CUE Track Image (.bin + .cue)")
+enum class OutputImageFormat(
+    val extension: String,
+    val label: String,
+    val sidecarExtension: String? = null,
+    val isRaw2352: Boolean = false
+) {
+    ISO("iso", "Standard ISO Image (.iso)", null, false),
+    BIN_CUE("bin", "BIN / CUE (.bin + .cue)", "cue", true),
+    CCD_BIN("bin", "CCD / BIN (.bin + .ccd)", "ccd", true),
+    TOC_BIN("bin", "TOC / BIN (.bin + .toc)", "toc", true),
+    NRG("nrg", "Nero Image (.nrg)", null, false),
+    CSO("cso", "Compressed ISO / CSO (.cso)", null, false),
+    CHD("chd", "MAME CHD (.chd)", null, true),
+    MDF_MDS("mdf", "MDF / MDS (.mdf + .mds)", "mds", true),
+    IMG_RAW("img", "Raw Optical IMG (.img)", null, false);
+
+    val hasSidecarSheet: Boolean
+        get() = sidecarExtension in setOf("cue", "toc", "ccd", "mds")
+
+    val isContainerArchive: Boolean
+        get() = this == NRG || this == CSO || this == CHD
+
+    val primaryPlusSidecarLabel: String
+        get() = if (sidecarExtension != null) {
+            "${extension.uppercase()}+${sidecarExtension.uppercase()}"
+        } else {
+            extension.uppercase()
+        }
 }
 
 enum class SectorMode(
@@ -147,6 +172,9 @@ enum class DiscMediaPreset(
     CUSTOM_DVD("Custom DVD Size", "DVD", 2_295_104L, SectorMode.MODE_1_2048, true),
     BLURAY_25("Blu-ray BD-R (25 GB)", "BD", 12_219_392L, SectorMode.MODE_1_2048, false),
     CUSTOM_BLURAY("Custom Blu-ray Size", "BD", 12_219_392L, SectorMode.MODE_1_2048, true),
+    HD_DVD_15("HD-DVD Single Layer (15 GB)", "HD-DVD", 7_324_218L, SectorMode.MODE_1_2048, false),
+    HD_DVD_30("HD-DVD Dual Layer (30 GB)", "HD-DVD", 14_648_437L, SectorMode.MODE_1_2048, false),
+    CUSTOM_HD_DVD("Custom HD-DVD Size", "HD-DVD", 7_324_218L, SectorMode.MODE_1_2048, true),
     CUSTOM("Custom Capacity", "Custom", 360_000L, SectorMode.MODE_1_2048, true)
 }
 
@@ -335,7 +363,8 @@ enum class DiscTemplateId {
     MIXED_DATA_DISC,
     SOFTWARE_INSTALL_DISC,
     RECOVERY_DISC,
-    BLURAY_DATA_DISC
+    BLURAY_DATA_DISC,
+    HD_DVD_DISC
 }
 
 data class DiscTemplateSpec(
@@ -791,6 +820,7 @@ enum class OpticalDiscType(
     AUDIO_CD("Audio CD-DA (80 min)", "Audio CD", DiscMediaPreset.CD_R_700),
     DVD("DVD (DVD-R / DVD+R / DVD-RW)", "DVD", DiscMediaPreset.DVD_5),
     DVD_DL("DVD-9 Dual Layer (8.5 GB)", "DVD-9 DL", DiscMediaPreset.DVD_9),
+    HD_DVD("HD-DVD (15 GB / 30 GB)", "HD-DVD", DiscMediaPreset.HD_DVD_15),
     BLURAY("Blu-ray (BD-R / BD-RE)", "Blu-ray", DiscMediaPreset.BLURAY_25),
     CUSTOM("Custom Optical Disc", "Custom", DiscMediaPreset.CUSTOM)
 }

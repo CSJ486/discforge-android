@@ -202,6 +202,7 @@ fun DiscDetailsDashboardCard(
                     OpticalDiscType.CD_R,
                     OpticalDiscType.DVD,
                     OpticalDiscType.DVD_DL,
+                    OpticalDiscType.HD_DVD,
                     OpticalDiscType.BLURAY
                 ).forEach { discOpt ->
                     FilterChip(

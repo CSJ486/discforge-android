@@ -1104,7 +1104,43 @@ object DiscConverterEngine {
      * Generates a compliant Alcohol 120% v1.4 binary Media Descriptor (.MDS) file
      * matching the accompanying .MDF 2352-byte track image.
      */
-    fun buildAlcoholMdsDescriptor(totalSectors: Long, isMode2: Boolean): ByteArray {
+    fun buildAlcoholMdsDescriptor(totalSectors: Long, isMode2: Boolean): ByteArray =
+        buildAlcoholMdsDescriptorMultiTrack(
+            tracks = listOf(
+                DiscTrackDescriptor(
+                    trackNumber = 1,
+                    modeLabel = if (isMode2) "MODE2_RAW" else "MODE1_RAW",
+                    sectorSize = 2352,
+                    startLba = 0L,
+                    frameCount = totalSectors,
+                    pregapFrames = 150L,
+                    isAudio = false,
+                    isMode2 = isMode2
+                )
+            ),
+            totalSectors = totalSectors,
+            defaultIsMode2 = isMode2
+        )
+
+    fun buildAlcoholMdsDescriptorMultiTrack(
+        tracks: List<DiscTrackDescriptor>,
+        totalSectors: Long,
+        defaultIsMode2: Boolean = false
+    ): ByteArray {
+        val effectiveTracks = tracks.ifEmpty {
+            listOf(
+                DiscTrackDescriptor(
+                    trackNumber = 1,
+                    modeLabel = if (defaultIsMode2) "MODE2_RAW" else "MODE1_RAW",
+                    sectorSize = 2352,
+                    startLba = 0L,
+                    frameCount = totalSectors.coerceAtLeast(1L),
+                    pregapFrames = 150L,
+                    isAudio = false,
+                    isMode2 = defaultIsMode2
+                )
+            )
+        }
         val headerSize = 88
         val sessionSize = 24
         val trackSize = 80
@@ -1113,8 +1149,8 @@ object DiscConverterEngine {
 
         val sessionOffset = headerSize
         val trackOffset = sessionOffset + sessionSize
-        val extraOffset = trackOffset + trackSize
-        val footerOffset = extraOffset + extraSize
+        val extraOffset = trackOffset + (trackSize * effectiveTracks.size)
+        val footerOffset = extraOffset + (extraSize * effectiveTracks.size)
         val totalLen = footerOffset + footerSize
 
         val mds = ByteArray(totalLen)
@@ -1125,32 +1161,49 @@ object DiscConverterEngine {
         putU16LE(mds, 20, 1)
         putU32LE(mds, 80, sessionOffset.toLong())
 
-        val leadOutStart = totalSectors
+        val leadOutStart = totalSectors.coerceAtLeast(effectiveTracks.last().startLba + effectiveTracks.last().frameCount)
+        val firstTrackNum = effectiveTracks.first().trackNumber.coerceIn(1, 99)
+        val lastTrackNum = effectiveTracks.last().trackNumber.coerceIn(firstTrackNum, 99)
         putU32LE(mds, sessionOffset + 0, -150L and 0xFFFFFFFFL)
         putU32LE(mds, sessionOffset + 4, leadOutStart)
-        putU16LE(mds, sessionOffset + 8, 1)
-        mds[sessionOffset + 10] = 1
+        putU16LE(mds, sessionOffset + 8, effectiveTracks.size)
+        mds[sessionOffset + 10] = effectiveTracks.size.coerceAtMost(99).toByte()
         mds[sessionOffset + 11] = 0
-        putU16LE(mds, sessionOffset + 12, 1)
-        putU16LE(mds, sessionOffset + 14, 1)
+        putU16LE(mds, sessionOffset + 12, firstTrackNum)
+        putU16LE(mds, sessionOffset + 14, lastTrackNum)
         putU32LE(mds, sessionOffset + 16, trackOffset.toLong())
 
-        mds[trackOffset + 0] = if (isMode2) 0xEC.toByte() else 0xA9.toByte()
-        mds[trackOffset + 1] = 0x00
-        mds[trackOffset + 2] = 0x14
-        mds[trackOffset + 4] = 0x01
-        mds[trackOffset + 9] = 0x00
-        mds[trackOffset + 10] = 0x02
-        mds[trackOffset + 11] = 0x00
-        putU32LE(mds, trackOffset + 12, extraOffset.toLong())
-        putU16LE(mds, trackOffset + 16, 2352)
-        putU32LE(mds, trackOffset + 28, 0L)
-        putU32LE(mds, trackOffset + 32, 0L)
-        putU32LE(mds, trackOffset + 36, 1L)
-        putU32LE(mds, trackOffset + 40, footerOffset.toLong())
+        effectiveTracks.forEachIndexed { idx, trk ->
+            val tOff = trackOffset + idx * trackSize
+            val eOff = extraOffset + idx * extraSize
+            val modeByte = when {
+                trk.isAudio -> 0xA8
+                trk.isMode2 -> 0xEC
+                else -> 0xA9
+            }
+            val ctl = if (trk.isAudio) 0x00 else 0x14
+            val secSz = trk.sectorSize.takeIf { it > 0 } ?: 2352
+            val startByteOff = trk.startLba * secSz.toLong()
+            val frames = trk.frameCount.coerceAtLeast(1L)
+            val pregap = if (trk.pregapFrames > 0L) trk.pregapFrames else if (idx == 0) 150L else 0L
 
-        putU32LE(mds, extraOffset + 0, 150L)
-        putU32LE(mds, extraOffset + 4, totalSectors)
+            mds[tOff + 0] = modeByte.toByte()
+            mds[tOff + 1] = 0x00
+            mds[tOff + 2] = ctl.toByte()
+            mds[tOff + 4] = trk.trackNumber.coerceIn(1, 99).toByte()
+            mds[tOff + 9] = 0x00
+            mds[tOff + 10] = 0x02
+            mds[tOff + 11] = 0x00
+            putU32LE(mds, tOff + 12, eOff.toLong())
+            putU16LE(mds, tOff + 16, secSz)
+            putU32LE(mds, tOff + 28, trk.startLba)
+            putU32LE(mds, tOff + 32, startByteOff and 0xFFFFFFFFL)
+            putU32LE(mds, tOff + 36, 1L)
+            putU32LE(mds, tOff + 40, footerOffset.toLong())
+
+            putU32LE(mds, eOff + 0, pregap)
+            putU32LE(mds, eOff + 4, frames)
+        }
 
         putU32LE(mds, footerOffset + 0, 0L)
         putU32LE(mds, footerOffset + 4, 0L)
