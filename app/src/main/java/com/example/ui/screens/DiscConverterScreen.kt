@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -35,6 +36,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.engine.CapacityCalculator
 import com.example.engine.DetectedOpticalImageLayout
+import com.example.i18n.ConverterStrings
+import com.example.i18n.LocalAppStrings
 import com.example.model.ChdOutputMode
 import com.example.model.ConvertFormatCategory
 import com.example.model.ConverterSectorOverride
@@ -47,6 +50,7 @@ import com.example.model.UdfRevision
 import java.util.Locale
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DiscConverterScreen(
     sourceFilename: String?,
@@ -59,19 +63,31 @@ fun DiscConverterScreen(
     isConverting: Boolean,
     conversionProgress: Float,
     statusMessage: String?,
+    hasLastOutputToInspect: Boolean = false,
     onPickSourceImage: () -> Unit,
     onPickDescriptorSheet: () -> Unit,
     onClearDescriptorSheet: () -> Unit,
     onClearSource: () -> Unit,
     onUpdateOptions: ((DiscConversionOptions) -> DiscConversionOptions) -> Unit,
+    onResetOptions: () -> Unit = { onUpdateOptions { DiscConversionOptions() } },
     onCancelConversion: () -> Unit,
     onInspectInExplorer: () -> Unit,
+    onInspectConvertedOutput: () -> Unit = {},
     onConvertClick: (DiscConvertFormat) -> Unit
 ) {
+    val conv = LocalAppStrings.current.converter
     var targetFormat by remember { mutableStateOf(DiscConvertFormat.ISO_9660_JOLIET) }
     var activeCategory by remember { mutableStateOf(ConvertFormatCategory.FILESYSTEM) }
-    var showTracksInspector by remember { mutableStateOf(false) }
-    var showSidecarPreview by remember { mutableStateOf(false) }
+    var showTracksInspector by remember(sourceFilename) { mutableStateOf(false) }
+    var showSidecarPreview by remember(lastReport) { mutableStateOf(false) }
+
+    LaunchedEffect(sourceFilename, detectedLayout?.hasOpticalFilesystem, detectedLayout?.isDescriptorOnly) {
+        val layout = detectedLayout ?: return@LaunchedEffect
+        if (!layout.isDescriptorOnly && !layout.hasOpticalFilesystem && targetFormat.isFilesystemRebuild) {
+            activeCategory = ConvertFormatCategory.CONTAINER_RAW
+            targetFormat = DiscConvertFormat.BIN_CUE
+        }
+    }
 
     val missingRequiredFilesystem = targetFormat.isFilesystemRebuild &&
         detectedLayout != null &&
@@ -83,6 +99,8 @@ fun DiscConverterScreen(
         (detectedLayout.chdInfo?.isReadableCodec ?: true) &&
         !missingRequiredFilesystem &&
         !isConverting
+
+    val activeFormatText = conv.formatText(targetFormat)
 
     Column(
         modifier = Modifier
@@ -116,17 +134,17 @@ fun DiscConverterScreen(
                     ) {
                         Icon(
                             Icons.Filled.SwapHoriz,
-                            contentDescription = "Optical Image Converter",
+                            contentDescription = conv.heroTitle,
                             tint = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            "CDs & Optical Image Converter",
+                            conv.heroTitle,
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold
                         )
                     }
                     Text(
-                        "Convert filesystems (ISO 9660, Joliet, Rock Ridge, UDF, Bridge) and disc containers (.ISO, .BIN/.CUE, .CCD/.IMG, .TOC/.BIN, .NRG, .CSO, .CHD, .MDF/.MDS).",
+                        conv.heroSubtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -148,9 +166,10 @@ fun DiscConverterScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        "1. Source Optical Image",
+                        conv.sourceSectionTitle,
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
                     )
                     if (sourceFilename != null && !isConverting) {
                         TextButton(
@@ -159,15 +178,15 @@ fun DiscConverterScreen(
                                 .minimumInteractiveComponentSize()
                                 .testTag("converter_clear_source_button")
                         ) {
-                            Icon(Icons.Filled.Clear, contentDescription = "Clear source image", modifier = Modifier.size(16.dp))
+                            Icon(Icons.Filled.Clear, contentDescription = conv.clearButton, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Clear")
+                            Text(conv.clearButton)
                         }
                     }
                 }
 
                 Text(
-                    "Supported inputs: .iso, .bin, .ccd, .img, .chd, .cso, .nrg, .mdf, .cue",
+                    conv.supportedInputs,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -184,9 +203,9 @@ fun DiscConverterScreen(
                     Spacer(Modifier.width(8.dp))
                     Text(
                         if (detectedLayout?.isDescriptorOnly == true) {
-                            "Select Paired .IMG / .BIN Data Image"
+                            conv.pickSourcePaired
                         } else {
-                            sourceFilename ?: "Select Source Optical Image"
+                            sourceFilename ?: conv.pickSourceDefault
                         },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -210,7 +229,7 @@ fun DiscConverterScreen(
                         Icon(Icons.Filled.Description, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            descriptorFilename ?: "Attach .CCD / .CUE Sheet",
+                            descriptorFilename ?: conv.attachDescriptor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -222,7 +241,7 @@ fun DiscConverterScreen(
                                 .minimumInteractiveComponentSize()
                                 .testTag("converter_clear_descriptor_button")
                         ) {
-                            Icon(Icons.Filled.Clear, contentDescription = "Detach descriptor sheet")
+                            Icon(Icons.Filled.Clear, contentDescription = conv.clearButton)
                         }
                     }
                 }
@@ -268,19 +287,19 @@ fun DiscConverterScreen(
 
                             if (detectedLayout.isDescriptorOnly) {
                                 Text(
-                                    "CloneCD/CUE descriptor loaded. Tap \"Select Paired .IMG / .BIN Data Image\" above to finish loading.",
+                                    conv.descriptorNotice,
                                     style = MaterialTheme.typography.bodySmall
                                 )
                             } else {
                                 Text(
-                                    "${CapacityCalculator.formatBytes(sourceBytes)} • ${detectedLayout.sectorCount} sectors x ${detectedLayout.physicalSectorSize} B" +
-                                        if (detectedLayout.subchannelBytes > 0) " (+${detectedLayout.subchannelBytes}B subchannel)" else "",
+                                    "${CapacityCalculator.formatBytes(sourceBytes)} • ${detectedLayout.sectorCount} ${conv.sectorsUnit} x ${detectedLayout.physicalSectorSize} B" +
+                                        if (detectedLayout.subchannelBytes > 0) " (+${detectedLayout.subchannelBytes}B ${conv.subchannelNoteSuffix})" else "",
                                     style = MaterialTheme.typography.bodySmall
                                 )
-                                if (detectedLayout.hasOpticalFilesystem) {
-                                    Row(
+                                if (detectedLayout.hasOpticalFilesystem || detectedLayout.isBootable) {
+                                    FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         detectedLayout.filesystemSummary?.let { fs ->
                                             Surface(
@@ -295,13 +314,28 @@ fun DiscConverterScreen(
                                                 )
                                             }
                                         }
+                                        if (detectedLayout.isBootable) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.tertiaryContainer,
+                                                modifier = Modifier.testTag("converter_bootable_badge")
+                                            ) {
+                                                Text(
+                                                    conv.bootableBadge,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
                                         detectedLayout.volumeLabel?.let { vol ->
                                             Text(
-                                                "Label: $vol",
+                                                "${conv.labelPrefix}: $vol",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.align(Alignment.CenterVertically)
                                             )
                                         }
                                     }
@@ -325,7 +359,7 @@ fun DiscConverterScreen(
 
                             detectedLayout.csoInfo?.let { cso ->
                                 Text(
-                                    "CISO v${cso.version} • ${cso.totalBlocks} compressed blocks (${CapacityCalculator.formatBytes(cso.totalBytes)} logical)",
+                                    "CISO v${cso.version} • ${cso.totalBlocks} blocks (${CapacityCalculator.formatBytes(cso.totalBytes)})",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -347,11 +381,15 @@ fun DiscConverterScreen(
                                     ) {
                                         Icon(
                                             if (showTracksInspector) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                                            contentDescription = "Toggle track details",
+                                            contentDescription = null,
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Spacer(Modifier.width(4.dp))
-                                        Text("${tracks.size.coerceAtLeast(1)} Track(s)")
+                                        Text(
+                                            String.format(Locale.getDefault(), conv.tracksButtonFormat, tracks.size.coerceAtLeast(1)),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                 }
                                 if (!detectedLayout.isDescriptorOnly && (detectedLayout.chdInfo?.isReadableCodec != false)) {
@@ -362,9 +400,13 @@ fun DiscConverterScreen(
                                             .minimumInteractiveComponentSize()
                                             .testTag("converter_inspect_explorer_button")
                                     ) {
-                                        Icon(Icons.Filled.Search, contentDescription = "Open in Explorer", modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Filled.Search, contentDescription = conv.exploreFiles, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text("Explore Files")
+                                        Text(
+                                            conv.exploreFiles,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                 }
                             }
@@ -381,7 +423,7 @@ fun DiscConverterScreen(
                                 ) {
                                     if (tracks.isEmpty()) {
                                         Text(
-                                            "Single data track (LBA 0 • ${detectedLayout.sectorCount} sectors)",
+                                            String.format(Locale.getDefault(), conv.singleDataTrackSummary, detectedLayout.sectorCount),
                                             style = MaterialTheme.typography.labelSmall
                                         )
                                     } else {
@@ -421,16 +463,17 @@ fun DiscConverterScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        "2. Target Output Format",
+                        conv.targetSectionTitle,
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
                     )
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = MaterialTheme.colorScheme.primaryContainer
                     ) {
                         Text(
-                            targetFormat.label,
+                            activeFormatText.label,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -445,12 +488,16 @@ fun DiscConverterScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     ConvertFormatCategory.entries.forEach { cat ->
+                        val catTitle = when (cat) {
+                            ConvertFormatCategory.FILESYSTEM -> conv.categoryFilesystem
+                            ConvertFormatCategory.CONTAINER_RAW -> conv.categoryContainerRaw
+                        }
                         FilterChip(
                             selected = activeCategory == cat,
                             onClick = { activeCategory = cat },
                             label = {
                                 Text(
-                                    cat.label,
+                                    catTitle,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -467,6 +514,7 @@ fun DiscConverterScreen(
                 DiscConvertFormat.entries
                     .filter { it.category == activeCategory }
                     .forEach { fmt ->
+                        val fmtText = conv.formatText(fmt)
                         val selected = targetFormat == fmt
                         Card(
                             modifier = Modifier
@@ -495,7 +543,14 @@ fun DiscConverterScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        Text(fmt.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            fmtText.label,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                         if (fmt.sidecarExtension != null) {
                                             Surface(
                                                 shape = RoundedCornerShape(6.dp),
@@ -513,7 +568,7 @@ fun DiscConverterScreen(
                                                 color = MaterialTheme.colorScheme.tertiaryContainer
                                             ) {
                                                 Text(
-                                                    "COMPRESSED",
+                                                    conv.badgeCompressed,
                                                     style = MaterialTheme.typography.labelSmall,
                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                                 )
@@ -524,7 +579,7 @@ fun DiscConverterScreen(
                                                 color = MaterialTheme.colorScheme.secondaryContainer
                                             ) {
                                                 Text(
-                                                    "REBUILD FS",
+                                                    conv.badgeRebuildFs,
                                                     style = MaterialTheme.typography.labelSmall,
                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                                 )
@@ -532,7 +587,7 @@ fun DiscConverterScreen(
                                         }
                                     }
                                     Text(
-                                        fmt.description,
+                                        fmtText.description,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -555,11 +610,11 @@ fun DiscConverterScreen(
                         ) {
                             Icon(
                                 Icons.Filled.Warning,
-                                contentDescription = "No ISO or UDF filesystem detected",
+                                contentDescription = null,
                                 tint = MaterialTheme.colorScheme.error
                             )
                             Text(
-                                "This source has no ISO 9660 or UDF filesystem (e.g. Audio CD or raw binary). Switch to 'CD Track, Raw & Archive' and pick ISO Direct Copy or BIN / CUE.",
+                                conv.missingFsWarning,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
@@ -577,11 +632,30 @@ fun DiscConverterScreen(
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    "3. Conversion Options",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        conv.optionsSectionTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (options != DiscConversionOptions() && !isConverting) {
+                        TextButton(
+                            onClick = onResetOptions,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("converter_reset_options_button")
+                        ) {
+                            Icon(Icons.Filled.RestartAlt, contentDescription = conv.resetOptionsButton, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(conv.resetOptionsButton)
+                        }
+                    }
+                }
 
                 // Filesystem Rebuild Settings (ISO 9660, Joliet, Rock Ridge, UDF, Bridge)
                 AnimatedVisibility(visible = targetFormat.isFilesystemRebuild) {
@@ -592,7 +666,7 @@ fun DiscConverterScreen(
                         ) {
                             Icon(Icons.Filled.Storage, contentDescription = null, modifier = Modifier.size(18.dp))
                             Text(
-                                "Target Filesystem Configuration",
+                                conv.targetFsConfigTitle,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -603,9 +677,9 @@ fun DiscConverterScreen(
                             onValueChange = { text ->
                                 onUpdateOptions { it.copy(customVolumeLabel = text.take(32)) }
                             },
-                            label = { Text("Volume Label Override (Optional)") },
+                            label = { Text(conv.volumeLabelOverrideLabel) },
                             placeholder = {
-                                Text(detectedLayout?.volumeLabel ?: "Preserve source volume label")
+                                Text(detectedLayout?.volumeLabel ?: conv.volumeLabelPlaceholder)
                             },
                             singleLine = true,
                             enabled = !isConverting,
@@ -616,7 +690,7 @@ fun DiscConverterScreen(
 
                         if (targetFormat != DiscConvertFormat.UDF) {
                             Text(
-                                "ISO 9660 Conformance Level",
+                                conv.isoLevelLabel,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -625,16 +699,22 @@ fun DiscConverterScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 listOf(
-                                    Iso9660Level.LEVEL_1 to "Level 1",
-                                    Iso9660Level.LEVEL_2 to "Level 2",
-                                    Iso9660Level.LEVEL_3 to "Level 3"
+                                    Iso9660Level.LEVEL_1 to conv.isoLevel1Short,
+                                    Iso9660Level.LEVEL_2 to conv.isoLevel2Short,
+                                    Iso9660Level.LEVEL_3 to conv.isoLevel3Short
                                 ).forEach { (lvl, shortLbl) ->
                                     FilterChip(
                                         selected = options.isoLevel == lvl,
                                         onClick = {
                                             if (!isConverting) onUpdateOptions { it.copy(isoLevel = lvl) }
                                         },
-                                        label = { Text(shortLbl) },
+                                        label = {
+                                            Text(
+                                                shortLbl,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
                                         enabled = !isConverting,
                                         modifier = Modifier
                                             .weight(1f)
@@ -647,7 +727,7 @@ fun DiscConverterScreen(
 
                         if (targetFormat == DiscConvertFormat.UDF || targetFormat == DiscConvertFormat.ISO_UDF_BRIDGE) {
                             Text(
-                                "UDF Standard Revision",
+                                conv.udfRevisionLabel,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -685,12 +765,12 @@ fun DiscConverterScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                     Text(
-                                        "Include Joliet in Bridge",
+                                        conv.bridgeIncludeJolietTitle,
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Medium
                                     )
                                     Text(
-                                        "Adds Joliet UCS-2 descriptor alongside ISO 9660 + UDF.",
+                                        conv.bridgeIncludeJolietDesc,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -714,12 +794,12 @@ fun DiscConverterScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                     Text(
-                                        "Preserve El Torito Boot Catalog",
+                                        conv.preserveBootTitle,
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Medium
                                     )
                                     Text(
-                                        "Carries BIOS / UEFI boot images from bootable source discs.",
+                                        conv.preserveBootDesc,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -739,7 +819,7 @@ fun DiscConverterScreen(
                 }
 
                 Text(
-                    "Sector Layout Handling",
+                    conv.sectorLayoutLabel,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -748,16 +828,22 @@ fun DiscConverterScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     listOf(
-                        ConverterSectorOverride.AUTO to "Auto",
-                        ConverterSectorOverride.MODE_1 to "Mode 1",
-                        ConverterSectorOverride.MODE_2_XA to "Mode 2 XA"
+                        ConverterSectorOverride.AUTO to conv.sectorAuto,
+                        ConverterSectorOverride.MODE_1 to conv.sectorMode1,
+                        ConverterSectorOverride.MODE_2_XA to conv.sectorMode2Xa
                     ).forEach { (mode, shortText) ->
                         FilterChip(
                             selected = options.sectorOverride == mode,
                             onClick = {
                                 if (!isConverting) onUpdateOptions { it.copy(sectorOverride = mode) }
                             },
-                            label = { Text(shortText) },
+                            label = {
+                                Text(
+                                    shortText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
                             enabled = !isConverting,
                             modifier = Modifier
                                 .weight(1f)
@@ -776,7 +862,7 @@ fun DiscConverterScreen(
                         ) {
                             Icon(Icons.Filled.Archive, contentDescription = null, modifier = Modifier.size(18.dp))
                             Text(
-                                "MAME CHD Archive Settings",
+                                conv.chdSettingsTitle,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -786,12 +872,22 @@ fun DiscConverterScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             ChdOutputMode.entries.forEach { mode ->
+                                val modeLabel = when (mode) {
+                                    ChdOutputMode.V4_ZLIB -> conv.chdV4Short
+                                    ChdOutputMode.V5_UNCOMPRESSED -> conv.chdV5Short
+                                }
                                 FilterChip(
                                     selected = options.chdOutputMode == mode,
                                     onClick = {
                                         if (!isConverting) onUpdateOptions { it.copy(chdOutputMode = mode) }
                                     },
-                                    label = { Text(mode.shortLabel) },
+                                    label = {
+                                        Text(
+                                            modeLabel,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
                                     enabled = !isConverting,
                                     modifier = Modifier
                                         .weight(1f)
@@ -807,9 +903,9 @@ fun DiscConverterScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Text("Deflate Compression Level", style = MaterialTheme.typography.bodySmall)
+                                    Text(conv.deflateLevelLabel, style = MaterialTheme.typography.bodySmall)
                                     Text(
-                                        "Level ${options.chdZlibLevel} (${compressionLevelLabel(options.chdZlibLevel)})",
+                                        "${conv.levelShort} ${options.chdZlibLevel} (${compressionLevelLabel(options.chdZlibLevel, conv)})",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.primary
@@ -839,7 +935,7 @@ fun DiscConverterScreen(
                         ) {
                             Icon(Icons.Filled.Archive, contentDescription = null, modifier = Modifier.size(18.dp))
                             Text(
-                                "CISO (.cso) Compression Settings",
+                                conv.csoSettingsTitle,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -848,9 +944,9 @@ fun DiscConverterScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("Zlib Deflate Level", style = MaterialTheme.typography.bodySmall)
+                            Text(conv.zlibDeflateLevelLabel, style = MaterialTheme.typography.bodySmall)
                             Text(
-                                "Level ${options.csoZlibLevel} (${compressionLevelLabel(options.csoZlibLevel)})",
+                                "${conv.levelShort} ${options.csoZlibLevel} (${compressionLevelLabel(options.csoZlibLevel, conv)})",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.primary
@@ -879,12 +975,12 @@ fun DiscConverterScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                 Text(
-                                    "CloneCD Raw + 96B Subchannels (2448 B)",
+                                    conv.ccdSubchannelTitle,
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium
                                 )
                                 Text(
-                                    "Off writes standard 2352 B/sector .img + .ccd; On appends 96-byte P-W subcode frames.",
+                                    conv.ccdSubchannelDesc,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -915,12 +1011,12 @@ fun DiscConverterScreen(
                         Icon(Icons.Filled.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
                         Column {
                             Text(
-                                "Compute SHA-1 & CRC-32 Checksums",
+                                conv.checksumTitle,
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Medium
                             )
                             Text(
-                                "Generates verification hashes for converted output files.",
+                                conv.checksumDesc,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -953,9 +1049,10 @@ fun DiscConverterScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            "Converting sectors (${(conversionProgress * 100).toInt()}%)...",
+                            String.format(Locale.getDefault(), conv.convertingProgressFormat, (conversionProgress * 100).toInt()),
                             style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
                         )
                         TextButton(
                             onClick = onCancelConversion,
@@ -963,9 +1060,9 @@ fun DiscConverterScreen(
                                 .minimumInteractiveComponentSize()
                                 .testTag("converter_cancel_button")
                         ) {
-                            Icon(Icons.Filled.Cancel, contentDescription = "Cancel conversion", modifier = Modifier.size(16.dp))
+                            Icon(Icons.Filled.Cancel, contentDescription = conv.cancelButton, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Cancel")
+                            Text(conv.cancelButton)
                         }
                     }
                     LinearProgressIndicator(
@@ -1009,11 +1106,11 @@ fun DiscConverterScreen(
                     ) {
                         Icon(
                             Icons.Filled.CheckCircle,
-                            contentDescription = "Conversion completed",
+                            contentDescription = conv.summaryTitle,
                             tint = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            "Conversion Summary",
+                            conv.summaryTitle,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
@@ -1026,22 +1123,22 @@ fun DiscConverterScreen(
                     )
                     report.filesystemSummary?.takeIf { report.targetFormat.isFilesystemRebuild }?.let { fs ->
                         Text(
-                            "Filesystem: $fs",
+                            "${conv.summaryFilesystemPrefix}: $fs",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
                     Text(
-                        "Sectors: ${report.sectorCount} x ${report.outputSectorSize} B • Time: ${report.elapsedMs} ms",
+                        "${conv.summarySectorsPrefix}: ${report.sectorCount} x ${report.outputSectorSize} B • ${conv.summaryTimePrefix}: ${report.elapsedMs} ms",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     report.compressionSavedPercent?.let { saved ->
                         val label = if (saved >= 0.0) {
-                            "Space saved: ${"%.1f".format(Locale.US, saved)}% (${CapacityCalculator.formatBytes(report.inputBytes)} -> ${CapacityCalculator.formatBytes(report.outputBytes)})"
+                            "${conv.summarySpaceSavedPrefix}: ${"%.1f".format(Locale.US, saved)}% (${CapacityCalculator.formatBytes(report.inputBytes)} -> ${CapacityCalculator.formatBytes(report.outputBytes)})"
                         } else {
-                            "Archive overhead: ${CapacityCalculator.formatBytes(report.outputBytes)}"
+                            "${conv.summaryOverheadPrefix}: ${CapacityCalculator.formatBytes(report.outputBytes)}"
                         }
                         Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                     }
@@ -1059,21 +1156,43 @@ fun DiscConverterScreen(
                             fontFamily = FontFamily.Monospace
                         )
                     }
-                    if (!report.generatedSidecarPreview.isNullOrBlank()) {
-                        TextButton(
-                            onClick = { showSidecarPreview = !showSidecarPreview },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("converter_sidecar_preview_button")
-                        ) {
-                            Icon(
-                                if (showSidecarPreview) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                                contentDescription = "Toggle sidecar preview",
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text("Preview Generated Sidecar")
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (hasLastOutputToInspect) {
+                            FilledTonalButton(
+                                onClick = onInspectConvertedOutput,
+                                enabled = !isConverting,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("converter_inspect_output_button")
+                            ) {
+                                Icon(Icons.Filled.Search, contentDescription = conv.inspectOutputButton, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(conv.inspectOutputButton)
+                            }
                         }
+                        if (!report.generatedSidecarPreview.isNullOrBlank()) {
+                            TextButton(
+                                onClick = { showSidecarPreview = !showSidecarPreview },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("converter_sidecar_preview_button")
+                            ) {
+                                Icon(
+                                    if (showSidecarPreview) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                    contentDescription = conv.previewSidecarButton,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(conv.previewSidecarButton)
+                            }
+                        }
+                    }
+
+                    if (!report.generatedSidecarPreview.isNullOrBlank()) {
                         AnimatedVisibility(visible = showSidecarPreview) {
                             Surface(
                                 color = MaterialTheme.colorScheme.surface,
@@ -1104,13 +1223,17 @@ fun DiscConverterScreen(
         ) {
             Icon(Icons.Filled.SwapHoriz, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text("Convert & Save as ${targetFormat.label}")
+            Text(
+                "${conv.convertSaveCtaPrefix} ${activeFormatText.label}",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
 
-private fun compressionLevelLabel(level: Int): String = when {
-    level <= 3 -> "Fast"
-    level <= 6 -> "Balanced"
-    else -> "Best Ratio"
+private fun compressionLevelLabel(level: Int, conv: ConverterStrings): String = when {
+    level <= 3 -> conv.compFast
+    level <= 6 -> conv.compBalanced
+    else -> conv.compBestRatio
 }

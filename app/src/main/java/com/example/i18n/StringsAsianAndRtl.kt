@@ -1344,7 +1344,8 @@ object AppLocalization {
                 )
                 base.copy(
                     author = if (isAsianOrRtl) asianAuthorStringsFor(lang) else europeanAuthorStringsFor(lang),
-                    templates = if (isAsianOrRtl) asianTemplateStringsFor(lang) else europeanTemplateStringsFor(lang)
+                    templates = if (isAsianOrRtl) asianTemplateStringsFor(lang) else europeanTemplateStringsFor(lang),
+                    converter = if (isAsianOrRtl) asianConverterStringsFor(lang) else europeanConverterStringsFor(lang)
                 )
             }
     }
@@ -1357,7 +1358,8 @@ object AppLocalization {
         }
         return resolvedCache[target] ?: EnglishStrings.copy(
             author = europeanAuthorStringsFor(AppLanguage.ENGLISH),
-            templates = EnglishTemplateStrings
+            templates = EnglishTemplateStrings,
+            converter = EnglishConverterStrings
         )
     }
 

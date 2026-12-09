@@ -58,7 +58,8 @@ data class DetectedOpticalImageLayout(
     val subchannelBytes: Int = 0,
     val volumeLabel: String? = null,
     val filesystemSummary: String? = null,
-    val hasOpticalFilesystem: Boolean = false
+    val hasOpticalFilesystem: Boolean = false,
+    val isBootable: Boolean = false
 )
 
 data class DiscConversionOutcome(
@@ -153,7 +154,8 @@ object DiscConverterEngine {
     private data class QuickFsProbe(
         val volumeLabel: String?,
         val summary: String?,
-        val hasFilesystem: Boolean
+        val hasFilesystem: Boolean,
+        val isBootable: Boolean = false
     )
 
     private fun probeOpticalFilesystem(
@@ -162,12 +164,13 @@ object DiscConverterEngine {
         userDataOffset: Int,
         totalSectors: Long
     ): QuickFsProbe {
-        if (totalSectors <= 16L) return QuickFsProbe(null, null, false)
+        if (totalSectors <= 16L) return QuickFsProbe(null, null, false, false)
         return runCatching {
             val norm = LayoutNormalizedSectorSource(sectorSource, physicalSectorSize, userDataOffset, totalSectors)
             var hasIso = false
             var hasJoliet = false
             var hasUdf = false
+            var isBootable = false
             var udfRev = ""
             var isoVol = ""
             var jolietVol = ""
@@ -178,6 +181,12 @@ object DiscConverterEngine {
                 val sig = String(sec, 1, 5, StandardCharsets.US_ASCII)
                 if (sig == "CD001") {
                     when (sec[0].toInt() and 0xFF) {
+                        0 -> {
+                            val bootSysId = String(sec, 7, 32, StandardCharsets.US_ASCII).trim('\u0000', ' ')
+                            if (bootSysId.startsWith("EL TORITO")) {
+                                isBootable = true
+                            }
+                        }
                         1 -> {
                             hasIso = true
                             isoVol = String(sec, 40, 32, StandardCharsets.US_ASCII).trim()
@@ -216,8 +225,8 @@ object DiscConverterEngine {
                 if (hasUdf) add(udfRev.ifBlank { "UDF" })
             }.joinToString(" + ").ifBlank { null }
             val label = jolietVol.ifBlank { isoVol }.ifBlank { null }
-            QuickFsProbe(label, summary, hasIso || hasUdf)
-        }.getOrDefault(QuickFsProbe(null, null, false))
+            QuickFsProbe(label, summary, hasIso || hasUdf, isBootable)
+        }.getOrDefault(QuickFsProbe(null, null, false, false))
     }
 
     fun detectInputLayout(
@@ -267,7 +276,8 @@ object DiscConverterEngine {
                         csoInfo = csoInfo,
                         volumeLabel = fsProbe?.volumeLabel,
                         filesystemSummary = fsProbe?.summary,
-                        hasOpticalFilesystem = fsProbe?.hasFilesystem == true
+                        hasOpticalFilesystem = fsProbe?.hasFilesystem == true,
+                        isBootable = fsProbe?.isBootable == true
                     )
                 }
             }
@@ -322,7 +332,8 @@ object DiscConverterEngine {
                         subchannelBytes = if (chdInfo.unitBytes == 2448) 96 else 0,
                         volumeLabel = fsProbe?.volumeLabel,
                         filesystemSummary = fsProbe?.summary,
-                        hasOpticalFilesystem = fsProbe?.hasFilesystem == true
+                        hasOpticalFilesystem = fsProbe?.hasFilesystem == true,
+                        isBootable = fsProbe?.isBootable == true
                     )
                 }
             }
@@ -348,7 +359,8 @@ object DiscConverterEngine {
                 tracks = nrgInfo.tracks,
                 volumeLabel = fsProbe?.volumeLabel,
                 filesystemSummary = fsProbe?.summary,
-                hasOpticalFilesystem = fsProbe?.hasFilesystem == true
+                hasOpticalFilesystem = fsProbe?.hasFilesystem == true,
+                isBootable = fsProbe?.isBootable == true
             )
         }
 
@@ -381,7 +393,8 @@ object DiscConverterEngine {
                     subchannelBytes = 96,
                     volumeLabel = fsProbe.volumeLabel,
                     filesystemSummary = fsProbe.summary,
-                    hasOpticalFilesystem = fsProbe.hasFilesystem
+                    hasOpticalFilesystem = fsProbe.hasFilesystem,
+                    isBootable = fsProbe.isBootable
                 )
             }
             if (totalBytes % 2352L == 0L || ext in listOf("bin", "mdf", "img")) {
@@ -401,7 +414,8 @@ object DiscConverterEngine {
                     tracks = sheetTracks,
                     volumeLabel = fsProbe.volumeLabel,
                     filesystemSummary = fsProbe.summary,
-                    hasOpticalFilesystem = fsProbe.hasFilesystem
+                    hasOpticalFilesystem = fsProbe.hasFilesystem,
+                    isBootable = fsProbe.isBootable
                 )
             }
         }
@@ -445,7 +459,8 @@ object DiscConverterEngine {
             tracks = sheetTracks,
             volumeLabel = fsProbe.volumeLabel,
             filesystemSummary = fsProbe.summary,
-            hasOpticalFilesystem = fsProbe.hasFilesystem
+            hasOpticalFilesystem = fsProbe.hasFilesystem,
+            isBootable = fsProbe.isBootable
         )
     }
 

@@ -1,6 +1,7 @@
 package com.example.i18n
 
 import androidx.compose.runtime.staticCompositionLocalOf
+import com.example.model.DiscConvertFormat
 import com.example.model.DiscTemplateCategory
 import com.example.model.DiscTemplateId
 import com.example.model.FileSystemPreset
@@ -110,6 +111,83 @@ data class TemplatesStrings(
     }
 
     fun templateFor(id: DiscTemplateId): LocalizedTemplateText? = items[id]
+}
+
+data class LocalizedConvertFormatText(
+    val label: String,
+    val description: String
+)
+
+data class ConverterStrings(
+    val heroTitle: String = "CDs & Optical Image Converter",
+    val heroSubtitle: String = "Convert filesystems (ISO 9660, Joliet, Rock Ridge, UDF, Bridge) and disc containers (.ISO, .BIN/.CUE, .CCD/.IMG, .TOC/.BIN, .NRG, .CSO, .CHD, .MDF/.MDS).",
+    val sourceSectionTitle: String = "1. Source Optical Image",
+    val clearButton: String = "Clear",
+    val supportedInputs: String = "Supported inputs: .iso, .bin, .ccd, .img, .chd, .cso, .nrg, .mdf, .cue",
+    val pickSourceDefault: String = "Select Source Optical Image",
+    val pickSourcePaired: String = "Select Paired .IMG / .BIN Data Image",
+    val attachDescriptor: String = "Attach .CCD / .CUE Sheet",
+    val descriptorNotice: String = "CloneCD/CUE descriptor loaded. Tap \"Select Paired .IMG / .BIN Data Image\" above to finish loading.",
+    val bootableBadge: String = "Bootable (El Torito)",
+    val labelPrefix: String = "Label",
+    val sectorsUnit: String = "sectors",
+    val subchannelNoteSuffix: String = "subchannel",
+    val tracksButtonFormat: String = "%d Track(s)",
+    val exploreFiles: String = "Explore Files",
+    val singleDataTrackSummary: String = "Single data track (LBA 0 • %d sectors)",
+    val targetSectionTitle: String = "2. Target Output Format",
+    val categoryFilesystem: String = "ISO & Optical Filesystem",
+    val categoryContainerRaw: String = "CD Track, Raw & Archive",
+    val badgeCompressed: String = "COMPRESSED",
+    val badgeRebuildFs: String = "REBUILD FS",
+    val missingFsWarning: String = "This source has no ISO 9660 or UDF filesystem (e.g. Audio CD or raw binary). Switch to 'CD Track, Raw & Archive' and pick ISO Direct Copy or BIN / CUE.",
+    val optionsSectionTitle: String = "3. Conversion Options",
+    val resetOptionsButton: String = "Reset",
+    val targetFsConfigTitle: String = "Target Filesystem Configuration",
+    val volumeLabelOverrideLabel: String = "Volume Label Override (Optional)",
+    val volumeLabelPlaceholder: String = "Preserve source volume label",
+    val isoLevelLabel: String = "ISO 9660 Conformance Level",
+    val isoLevel1Short: String = "Level 1",
+    val isoLevel2Short: String = "Level 2",
+    val isoLevel3Short: String = "Level 3",
+    val udfRevisionLabel: String = "UDF Standard Revision",
+    val bridgeIncludeJolietTitle: String = "Include Joliet in Bridge",
+    val bridgeIncludeJolietDesc: String = "Adds Joliet UCS-2 descriptor alongside ISO 9660 + UDF.",
+    val preserveBootTitle: String = "Preserve El Torito Boot Catalog",
+    val preserveBootDesc: String = "Carries BIOS / UEFI boot images from bootable source discs.",
+    val sectorLayoutLabel: String = "Sector Layout Handling",
+    val sectorAuto: String = "Auto",
+    val sectorMode1: String = "Mode 1",
+    val sectorMode2Xa: String = "Mode 2 XA",
+    val chdSettingsTitle: String = "MAME CHD Archive Settings",
+    val chdV4Short: String = "v4 Zlib",
+    val chdV5Short: String = "v5 Uncompressed",
+    val deflateLevelLabel: String = "Deflate Compression Level",
+    val csoSettingsTitle: String = "CISO (.cso) Compression Settings",
+    val zlibDeflateLevelLabel: String = "Zlib Deflate Level",
+    val levelShort: String = "Level",
+    val compFast: String = "Fast",
+    val compBalanced: String = "Balanced",
+    val compBestRatio: String = "Best Ratio",
+    val ccdSubchannelTitle: String = "CloneCD Raw + 96B Subchannels (2448 B)",
+    val ccdSubchannelDesc: String = "Off writes standard 2352 B/sector .img + .ccd; On appends 96-byte P-W subcode frames.",
+    val checksumTitle: String = "Compute SHA-1 & CRC-32 Checksums",
+    val checksumDesc: String = "Generates verification hashes for converted output files.",
+    val convertingProgressFormat: String = "Converting sectors (%d%%)...",
+    val cancelButton: String = "Cancel",
+    val summaryTitle: String = "Conversion Summary",
+    val summaryFilesystemPrefix: String = "Filesystem",
+    val summarySectorsPrefix: String = "Sectors",
+    val summaryTimePrefix: String = "Time",
+    val summarySpaceSavedPrefix: String = "Space saved",
+    val summaryOverheadPrefix: String = "Archive overhead",
+    val previewSidecarButton: String = "Preview Generated Sidecar",
+    val inspectOutputButton: String = "Inspect Output in Explorer",
+    val convertSaveCtaPrefix: String = "Convert & Save as",
+    val formats: Map<DiscConvertFormat, LocalizedConvertFormatText> = emptyMap()
+) {
+    fun formatText(fmt: DiscConvertFormat): LocalizedConvertFormatText =
+        formats[fmt] ?: LocalizedConvertFormatText(fmt.label, fmt.description)
 }
 
 data class AuthorExtendedStrings(
@@ -394,9 +472,10 @@ data class AppStrings(
     val followSocial: String,
     val close: String,
 
-    // Extended Author ISO & Templates Packs
+    // Extended Author ISO, Templates & Converter Packs
     val author: AuthorExtendedStrings = AuthorExtendedStrings(),
-    val templates: TemplatesStrings = TemplatesStrings()
+    val templates: TemplatesStrings = TemplatesStrings(),
+    val converter: ConverterStrings = ConverterStrings()
 )
 
 val LocalAppStrings = staticCompositionLocalOf { EnglishStrings }

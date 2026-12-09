@@ -293,6 +293,8 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
     val converterOptions: StateFlow<DiscConversionOptions> = _converterOptions.asStateFlow()
     private val _converterLastReport = MutableStateFlow<DiscConversionReport?>(null)
     val converterLastReport: StateFlow<DiscConversionReport?> = _converterLastReport.asStateFlow()
+    private val _converterLastOutputUri = MutableStateFlow<Uri?>(null)
+    val converterLastOutputUri: StateFlow<Uri?> = _converterLastOutputUri.asStateFlow()
     private val _converterProgress = MutableStateFlow(0f)
     val converterProgress: StateFlow<Float> = _converterProgress.asStateFlow()
     private val _converterIsConverting = MutableStateFlow(false)
@@ -3765,6 +3767,11 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         _converterOptions.value = transform(_converterOptions.value)
     }
 
+    fun resetConverterOptions() {
+        if (_converterIsConverting.value) return
+        _converterOptions.value = DiscConversionOptions()
+    }
+
     fun clearConverterSource() {
         if (_converterIsConverting.value) return
         converterSourceUri = null
@@ -3775,6 +3782,8 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         _converterDescriptorFilename.value = null
         _converterParsedSheet.value = null
         _converterLastReport.value = null
+        _converterLastOutputUri.value = null
+        _converterOptions.value = _converterOptions.value.copy(customVolumeLabel = "")
         _converterProgress.value = 0f
         _converterStatus.value = null
     }
@@ -3873,6 +3882,8 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 _converterSourceBytes.value = size
                 _converterDetectedLayout.value = layout
                 _converterLastReport.value = null
+                _converterLastOutputUri.value = null
+                _converterOptions.value = _converterOptions.value.copy(customVolumeLabel = "")
                 _converterProgress.value = 0f
                 _converterStatus.value = if (layout.isChd && layout.chdInfo?.isReadableCodec == false) {
                     layout.chdInfo.unsupportedCodecReason
@@ -3939,6 +3950,12 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         onReady()
     }
 
+    fun inspectConverterOutputInExplorer(onReady: () -> Unit) {
+        val outUri = _converterLastOutputUri.value ?: return
+        openAndInspectIso(outUri)
+        onReady()
+    }
+
     fun convertOpticalImage(
         targetFormat: DiscConvertFormat,
         primaryOutUri: Uri,
@@ -3956,6 +3973,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
             _converterIsConverting.value = true
             _converterProgress.value = 0f
             _converterLastReport.value = null
+            _converterLastOutputUri.value = null
             _converterStatus.value = "Converting to ${targetFormat.label}..."
             beginBackgroundTask(
                 taskId = taskId,
@@ -4014,6 +4032,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 _converterProgress.value = 1f
                 _converterLastReport.value = report
+                _converterLastOutputUri.value = primaryOutUri
                 _converterStatus.value = resultMsg
                 finishBackgroundTask(
                     taskId = taskId,

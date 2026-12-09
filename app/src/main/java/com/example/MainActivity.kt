@@ -137,6 +137,7 @@ fun DiscForgeApp(
     val converterParsedSheet by viewModel.converterParsedSheet.collectAsStateWithLifecycle()
     val converterOptions by viewModel.converterOptions.collectAsStateWithLifecycle()
     val converterLastReport by viewModel.converterLastReport.collectAsStateWithLifecycle()
+    val converterLastOutputUri by viewModel.converterLastOutputUri.collectAsStateWithLifecycle()
     val converterProgress by viewModel.converterProgress.collectAsStateWithLifecycle()
     val converterIsConverting by viewModel.converterIsConverting.collectAsStateWithLifecycle()
     val converterStatus by viewModel.converterStatus.collectAsStateWithLifecycle()
@@ -922,14 +923,21 @@ fun DiscForgeApp(
                             isConverting = converterIsConverting,
                             conversionProgress = converterProgress,
                             statusMessage = converterStatus,
+                            hasLastOutputToInspect = converterLastOutputUri != null,
                             onPickSourceImage = { pickConverterSourceLauncher.launch(arrayOf("*/*")) },
                             onPickDescriptorSheet = { pickConverterDescriptorLauncher.launch(arrayOf("*/*")) },
                             onClearDescriptorSheet = viewModel::clearConverterDescriptor,
                             onClearSource = viewModel::clearConverterSource,
                             onUpdateOptions = viewModel::updateConverterOptions,
+                            onResetOptions = viewModel::resetConverterOptions,
                             onCancelConversion = viewModel::cancelConverterTask,
                             onInspectInExplorer = {
                                 viewModel.inspectConverterSourceInExplorer {
+                                    switchPrimaryTab(AppDestination.EXPLORER)
+                                }
+                            },
+                            onInspectConvertedOutput = {
+                                viewModel.inspectConverterOutputInExplorer {
                                     switchPrimaryTab(AppDestination.EXPLORER)
                                 }
                             },

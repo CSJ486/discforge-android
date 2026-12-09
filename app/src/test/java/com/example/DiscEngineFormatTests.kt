@@ -2792,4 +2792,92 @@ class DiscEngineFormatTests {
         }
         assertTrue(threw)
     }
+
+    @Test
+    fun `cd converter strings are localized across all 26 languages including german and rtl`() {
+        val concreteLanguages = AppLanguage.entries.filter { it != AppLanguage.SYSTEM }
+        val en = AppLocalization.stringsFor(AppLanguage.ENGLISH)
+
+        assertEquals("CDs & Optical Image Converter", en.converter.heroTitle)
+        assertEquals("Bootable (El Torito)", en.converter.bootableBadge)
+        assertEquals("Inspect Output in Explorer", en.converter.inspectOutputButton)
+
+        concreteLanguages.forEach { lang ->
+            val conv = AppLocalization.stringsFor(lang).converter
+            assertTrue("${lang.name} heroTitle blank", conv.heroTitle.isNotBlank())
+            assertTrue("${lang.name} sourceSectionTitle blank", conv.sourceSectionTitle.isNotBlank())
+            assertTrue("${lang.name} targetSectionTitle blank", conv.targetSectionTitle.isNotBlank())
+            assertTrue("${lang.name} optionsSectionTitle blank", conv.optionsSectionTitle.isNotBlank())
+            assertTrue("${lang.name} categoryFilesystem blank", conv.categoryFilesystem.isNotBlank())
+            assertTrue("${lang.name} categoryContainerRaw blank", conv.categoryContainerRaw.isNotBlank())
+            assertTrue("${lang.name} convertSaveCtaPrefix blank", conv.convertSaveCtaPrefix.isNotBlank())
+            assertTrue("${lang.name} inspectOutputButton blank", conv.inspectOutputButton.isNotBlank())
+            assertTrue("${lang.name} resetOptionsButton blank", conv.resetOptionsButton.isNotBlank())
+
+            DiscConvertFormat.entries.forEach { fmt ->
+                val fmtText = conv.formatText(fmt)
+                assertTrue("${lang.name} ${fmt.name} label blank", fmtText.label.isNotBlank())
+                assertTrue("${lang.name} ${fmt.name} description blank", fmtText.description.isNotBlank())
+            }
+
+            if (lang != AppLanguage.ENGLISH) {
+                assertNotEquals("${lang.name} heroTitle still English", en.converter.heroTitle, conv.heroTitle)
+                assertNotEquals("${lang.name} sourceSectionTitle still English", en.converter.sourceSectionTitle, conv.sourceSectionTitle)
+                assertNotEquals("${lang.name} optionsSectionTitle still English", en.converter.optionsSectionTitle, conv.optionsSectionTitle)
+                assertNotEquals("${lang.name} inspectOutputButton still English", en.converter.inspectOutputButton, conv.inspectOutputButton)
+            }
+        }
+
+        // German deep check across sections, options, and format descriptions
+        val de = AppLocalization.stringsFor(AppLanguage.GERMAN).converter
+        assertEquals("CD- & Abbild-Konverter", de.heroTitle)
+        assertEquals("Bootfähig (El Torito)", de.bootableBadge)
+        assertEquals("Ausgabe im Explorer prüfen", de.inspectOutputButton)
+        assertEquals("Zurücksetzen", de.resetOptionsButton)
+        assertNotEquals(
+            en.converter.formatText(DiscConvertFormat.ISO_9660_JOLIET).description,
+            de.formatText(DiscConvertFormat.ISO_9660_JOLIET).description
+        )
+        assertNotEquals(
+            en.converter.formatText(DiscConvertFormat.UDF).description,
+            de.formatText(DiscConvertFormat.UDF).description
+        )
+    }
+
+    @Test
+    fun `converter detectInputLayout reports bootable flag on el torito iso`() = runBlocking {
+        val dir = tempFolder.newFolder("conv_boot_probe")
+        val bootPayload = ByteArray(1_474_560) { 0x55 }
+        val root = DiscFolder(
+            id = "root",
+            name = "ROOT",
+            parentId = null,
+            children = listOf(
+                DiscFile("f1", "BOOTTEST.TXT", "root", source = FileContentSource.InMemoryBytes("boot".toByteArray()))
+            )
+        )
+        val bootIso = File(dir, "bootable_dos.iso")
+        FileOutputStream(bootIso).use { os ->
+            DiscImageWriterEngine(ContentStreamResolver(null)).writeImage(
+                root = root,
+                fsConfig = FileSystemConfig(preset = FileSystemPreset.ISO_9660_JOLIET),
+                capacityConfig = DiscCapacityConfig(),
+                metadata = DiscMetadata(volumeLabel = "BOOT_TEST"),
+                bootConfig = BootConfig(
+                    enabled = true,
+                    bootImageName = "dos.img",
+                    bootImageSource = FileContentSource.InMemoryBytes(bootPayload),
+                    bootImageSize = bootPayload.size.toLong(),
+                    emulationType = BootEmulationType.FLOPPY_1_44
+                ),
+                outputStream = os
+            ).toList()
+        }
+        IsoImageReader().openLocalFile(bootIso).use { src ->
+            val layout = DiscConverterEngine.detectInputLayout(src, bootIso.name)
+            assertTrue(layout.hasOpticalFilesystem)
+            assertTrue("Expected El Torito bootable disc detection", layout.isBootable)
+        }
+    }
 }
+
