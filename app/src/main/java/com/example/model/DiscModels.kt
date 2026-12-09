@@ -565,18 +565,103 @@ enum class FloppyPreset(
     val totalBytes: Long get() = totalSectors.toLong() * 512L
 }
 
+enum class ConvertFormatCategory(val label: String) {
+    FILESYSTEM("ISO & Optical Filesystem"),
+    CONTAINER_RAW("CD Track, Raw & Archive")
+}
+
 enum class DiscConvertFormat(
     val extension: String,
     val label: String,
     val description: String,
-    val sidecarExtension: String? = null
+    val sidecarExtension: String? = null,
+    val category: ConvertFormatCategory = ConvertFormatCategory.CONTAINER_RAW,
+    val isFilesystemRebuild: Boolean = false
 ) {
-    ISO("iso", "ISO (.iso)", "Standard 2048 B/sector optical disc image"),
-    BIN_CUE("bin", "BIN / CUE (.bin + .cue)", "Raw 2352 B/sector image with CUE track sheet", "cue"),
-    CCD_IMG("img", "CCD / IMG (.img + .ccd)", "CloneCD raw optical image + .ccd TOC & track descriptor", "ccd"),
-    CHD("chd", "MAME CHD (.chd)", "Compressed Hunks of Data optical archive with track metadata"),
-    MDF_MDS("mdf", "MDF / MDS (.mdf + .mds)", "Alcohol 120% raw 2352 B image + Media Descriptor sidecar", "mds"),
-    IMG_RAW("img", "Raw Optical IMG (.img)", "Unpacked 2048 B/sector raw optical image")
+    ISO_9660(
+        extension = "iso",
+        label = "ISO 9660 (.iso)",
+        description = "Rebuilds pure ECMA-119 ISO 9660 filesystem (DOS, legacy BIOS & retro systems)",
+        category = ConvertFormatCategory.FILESYSTEM,
+        isFilesystemRebuild = true
+    ),
+    ISO_9660_JOLIET(
+        extension = "iso",
+        label = "ISO 9660 + Joliet (.iso)",
+        description = "Rebuilds ISO 9660 with Joliet UCS-2 Unicode long filenames (Windows & cross-OS)",
+        category = ConvertFormatCategory.FILESYSTEM,
+        isFilesystemRebuild = true
+    ),
+    ISO_9660_ROCK_RIDGE(
+        extension = "iso",
+        label = "ISO 9660 + Rock Ridge (.iso)",
+        description = "Rebuilds ISO 9660 with POSIX Rock Ridge long names & permissions (Linux / Unix)",
+        category = ConvertFormatCategory.FILESYSTEM,
+        isFilesystemRebuild = true
+    ),
+    UDF(
+        extension = "iso",
+        label = "UDF (.iso)",
+        description = "Rebuilds pure Universal Disk Format (UDF 1.02–2.60) for large files & DVD/BD",
+        category = ConvertFormatCategory.FILESYSTEM,
+        isFilesystemRebuild = true
+    ),
+    ISO_UDF_BRIDGE(
+        extension = "iso",
+        label = "ISO 9660 + UDF Bridge (.iso)",
+        description = "Rebuilds hybrid ISO 9660 / Joliet + UDF bridge for DVD players & modern OSes",
+        category = ConvertFormatCategory.FILESYSTEM,
+        isFilesystemRebuild = true
+    ),
+    ISO(
+        extension = "iso",
+        label = "ISO Direct Copy (.iso)",
+        description = "Raw 2048 B/sector copy (preserves original descriptors, console & boot sectors)"
+    ),
+    BIN_CUE(
+        extension = "bin",
+        label = "BIN / CUE (.bin + .cue)",
+        description = "Raw 2352 B/sector image with CUE track sheet",
+        sidecarExtension = "cue"
+    ),
+    CCD_IMG(
+        extension = "img",
+        label = "CCD / IMG (.img + .ccd)",
+        description = "CloneCD raw optical image + .ccd TOC & track descriptor",
+        sidecarExtension = "ccd"
+    ),
+    TOC_BIN(
+        extension = "bin",
+        label = "TOC / BIN (.bin + .toc)",
+        description = "Raw 2352 B/sector CD image + cdrdao .toc track descriptor",
+        sidecarExtension = "toc"
+    ),
+    NRG(
+        extension = "nrg",
+        label = "Nero Image (.nrg)",
+        description = "Nero Burning ROM optical image with NER5 / ETN2 track trailer"
+    ),
+    CSO(
+        extension = "cso",
+        label = "Compressed ISO / CSO (.cso)",
+        description = "CISO v1 Zlib-compressed 2048 B sector archive"
+    ),
+    CHD(
+        extension = "chd",
+        label = "MAME CHD (.chd)",
+        description = "Compressed Hunks of Data optical archive with track metadata"
+    ),
+    MDF_MDS(
+        extension = "mdf",
+        label = "MDF / MDS (.mdf + .mds)",
+        description = "Alcohol 120% raw 2352 B image + Media Descriptor sidecar",
+        sidecarExtension = "mds"
+    ),
+    IMG_RAW(
+        extension = "img",
+        label = "Raw Optical IMG (.img)",
+        description = "Unpacked 2048 B/sector raw optical image"
+    )
 }
 
 enum class ChdOutputMode(val label: String, val shortLabel: String) {
@@ -633,8 +718,14 @@ data class DiscConversionOptions(
     val sectorOverride: ConverterSectorOverride = ConverterSectorOverride.AUTO,
     val chdOutputMode: ChdOutputMode = ChdOutputMode.V4_ZLIB,
     val chdZlibLevel: Int = 6,
+    val csoZlibLevel: Int = 6,
     val ccdInclude2448Subchannel: Boolean = false,
-    val verifyChecksums: Boolean = true
+    val verifyChecksums: Boolean = true,
+    val isoLevel: Iso9660Level = Iso9660Level.LEVEL_2,
+    val udfRevision: UdfRevision = UdfRevision.REV_2_01,
+    val bridgeIncludeJoliet: Boolean = true,
+    val customVolumeLabel: String = "",
+    val preserveElToritoBoot: Boolean = true
 )
 
 data class DiscConversionReport(
@@ -651,7 +742,8 @@ data class DiscConversionReport(
     val crc32Hex: String?,
     val elapsedMs: Long,
     val generatedSidecarPreview: String? = null,
-    val compressionSavedPercent: Double? = null
+    val compressionSavedPercent: Double? = null,
+    val filesystemSummary: String? = null
 )
 
 enum class FileConflictAction {

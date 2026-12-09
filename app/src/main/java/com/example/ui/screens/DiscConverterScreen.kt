@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Warning
@@ -30,15 +31,19 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.engine.CapacityCalculator
 import com.example.engine.DetectedOpticalImageLayout
 import com.example.model.ChdOutputMode
+import com.example.model.ConvertFormatCategory
 import com.example.model.ConverterSectorOverride
 import com.example.model.DiscConversionOptions
 import com.example.model.DiscConversionReport
 import com.example.model.DiscConvertFormat
+import com.example.model.Iso9660Level
 import com.example.model.ParsedCueOrCcdSheet
+import com.example.model.UdfRevision
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -63,13 +68,20 @@ fun DiscConverterScreen(
     onInspectInExplorer: () -> Unit,
     onConvertClick: (DiscConvertFormat) -> Unit
 ) {
-    var targetFormat by remember { mutableStateOf(DiscConvertFormat.ISO) }
+    var targetFormat by remember { mutableStateOf(DiscConvertFormat.ISO_9660_JOLIET) }
+    var activeCategory by remember { mutableStateOf(ConvertFormatCategory.FILESYSTEM) }
     var showTracksInspector by remember { mutableStateOf(false) }
     var showSidecarPreview by remember { mutableStateOf(false) }
+
+    val missingRequiredFilesystem = targetFormat.isFilesystemRebuild &&
+        detectedLayout != null &&
+        !detectedLayout.isDescriptorOnly &&
+        !detectedLayout.hasOpticalFilesystem
 
     val canConvert = detectedLayout != null &&
         !detectedLayout.isDescriptorOnly &&
         (detectedLayout.chdInfo?.isReadableCodec ?: true) &&
+        !missingRequiredFilesystem &&
         !isConverting
 
     Column(
@@ -114,7 +126,7 @@ fun DiscConverterScreen(
                         )
                     }
                     Text(
-                        "Convert offline between .ISO, .BIN/.CUE, CloneCD (.CCD/.IMG), MAME .CHD (v4 Zlib & v5), .MDF/.MDS, and raw 2048/2352/2448 optical discs.",
+                        "Convert filesystems (ISO 9660, Joliet, Rock Ridge, UDF, Bridge) and disc containers (.ISO, .BIN/.CUE, .CCD/.IMG, .TOC/.BIN, .NRG, .CSO, .CHD, .MDF/.MDS).",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -155,7 +167,7 @@ fun DiscConverterScreen(
                 }
 
                 Text(
-                    "Supported inputs: .iso, .bin, .ccd, .img, .chd, .mdf, .cue",
+                    "Supported inputs: .iso, .bin, .ccd, .img, .chd, .cso, .nrg, .mdf, .cue",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -175,7 +187,9 @@ fun DiscConverterScreen(
                             "Select Paired .IMG / .BIN Data Image"
                         } else {
                             sourceFilename ?: "Select Source Optical Image"
-                        }
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -195,7 +209,11 @@ fun DiscConverterScreen(
                     ) {
                         Icon(Icons.Filled.Description, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(descriptorFilename ?: "Attach .CCD / .CUE Sheet")
+                        Text(
+                            descriptorFilename ?: "Attach .CCD / .CUE Sheet",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     if (descriptorFilename != null && !isConverting) {
                         IconButton(
@@ -259,6 +277,35 @@ fun DiscConverterScreen(
                                         if (detectedLayout.subchannelBytes > 0) " (+${detectedLayout.subchannelBytes}B subchannel)" else "",
                                     style = MaterialTheme.typography.bodySmall
                                 )
+                                if (detectedLayout.hasOpticalFilesystem) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        detectedLayout.filesystemSummary?.let { fs ->
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.secondaryContainer
+                                            ) {
+                                                Text(
+                                                    fs,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                        detectedLayout.volumeLabel?.let { vol ->
+                                            Text(
+                                                "Label: $vol",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
                             }
 
                             detectedLayout.chdInfo?.let { chd ->
@@ -274,6 +321,14 @@ fun DiscConverterScreen(
                                         color = MaterialTheme.colorScheme.error
                                     )
                                 }
+                            }
+
+                            detectedLayout.csoInfo?.let { cso ->
+                                Text(
+                                    "CISO v${cso.version} • ${cso.totalBlocks} compressed blocks (${CapacityCalculator.formatBytes(cso.totalBytes)} logical)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
 
                             // Track & metadata collapsible inspector + Explore handoff
@@ -299,7 +354,7 @@ fun DiscConverterScreen(
                                         Text("${tracks.size.coerceAtLeast(1)} Track(s)")
                                     }
                                 }
-                                if (!detectedLayout.isDescriptorOnly && !detectedLayout.isChd) {
+                                if (!detectedLayout.isDescriptorOnly && (detectedLayout.chdInfo?.isReadableCodec != false)) {
                                     TextButton(
                                         onClick = onInspectInExplorer,
                                         enabled = !isConverting,
@@ -352,86 +407,169 @@ fun DiscConverterScreen(
             }
         }
 
-        // 2. Output Format Card
+        // 2. Output Format Card (Grouped by Filesystem vs Container/Raw)
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    "2. Target Output Format",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-                DiscConvertFormat.entries.forEach { fmt ->
-                    val selected = targetFormat == fmt
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(enabled = !isConverting) { targetFormat = fmt }
-                            .testTag("converter_target_${fmt.name.lowercase(Locale.US)}"),
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
-                            else MaterialTheme.colorScheme.surfaceContainerHigh
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "2. Target Output Format",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Text(
+                            targetFormat.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ConvertFormatCategory.entries.forEach { cat ->
+                        FilterChip(
+                            selected = activeCategory == cat,
+                            onClick = { activeCategory = cat },
+                            label = {
+                                Text(
+                                    cat.label,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            enabled = !isConverting,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("converter_category_${cat.name.lowercase(Locale.US)}")
+                        )
+                    }
+                }
+
+                DiscConvertFormat.entries
+                    .filter { it.category == activeCategory }
+                    .forEach { fmt ->
+                        val selected = targetFormat == fmt
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !isConverting) { targetFormat = fmt }
+                                .testTag("converter_target_${fmt.name.lowercase(Locale.US)}"),
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceContainerHigh
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                RadioButton(
+                                    selected = selected,
+                                    onClick = { if (!isConverting) targetFormat = fmt },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(fmt.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                        if (fmt.sidecarExtension != null) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.secondaryContainer
+                                            ) {
+                                                Text(
+                                                    "+.${fmt.sidecarExtension.uppercase(Locale.US)}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        } else if (fmt == DiscConvertFormat.CHD || fmt == DiscConvertFormat.CSO) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.tertiaryContainer
+                                            ) {
+                                                Text(
+                                                    "COMPRESSED",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        } else if (fmt.isFilesystemRebuild) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.secondaryContainer
+                                            ) {
+                                                Text(
+                                                    "REBUILD FS",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        fmt.description,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                if (missingRequiredFilesystem) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(10.dp)
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                .padding(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            RadioButton(
-                                selected = selected,
-                                onClick = { if (!isConverting) targetFormat = fmt },
-                                modifier = Modifier.minimumInteractiveComponentSize()
+                            Icon(
+                                Icons.Filled.Warning,
+                                contentDescription = "No ISO or UDF filesystem detected",
+                                tint = MaterialTheme.colorScheme.error
                             )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(fmt.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                    if (fmt.sidecarExtension != null) {
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = MaterialTheme.colorScheme.secondaryContainer
-                                        ) {
-                                            Text(
-                                                "+.${fmt.sidecarExtension.uppercase(Locale.US)}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                    } else if (fmt == DiscConvertFormat.CHD) {
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = MaterialTheme.colorScheme.tertiaryContainer
-                                        ) {
-                                            Text(
-                                                "COMPRESSED",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                                Text(
-                                    fmt.description,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                            Text(
+                                "This source has no ISO 9660 or UDF filesystem (e.g. Audio CD or raw binary). Switch to 'CD Track, Raw & Archive' and pick ISO Direct Copy or BIN / CUE.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
                         }
                     }
                 }
             }
         }
 
-        // 3. Conversion Options Card (Sector Mode, CHD Compression, CCD Subchannels, Integrity Hash)
+        // 3. Conversion Options Card
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
             Column(
                 modifier = Modifier
@@ -444,6 +582,161 @@ fun DiscConverterScreen(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
+
+                // Filesystem Rebuild Settings (ISO 9660, Joliet, Rock Ridge, UDF, Bridge)
+                AnimatedVisibility(visible = targetFormat.isFilesystemRebuild) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Filled.Storage, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text(
+                                "Target Filesystem Configuration",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = options.customVolumeLabel,
+                            onValueChange = { text ->
+                                onUpdateOptions { it.copy(customVolumeLabel = text.take(32)) }
+                            },
+                            label = { Text("Volume Label Override (Optional)") },
+                            placeholder = {
+                                Text(detectedLayout?.volumeLabel ?: "Preserve source volume label")
+                            },
+                            singleLine = true,
+                            enabled = !isConverting,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("converter_volume_label_input")
+                        )
+
+                        if (targetFormat != DiscConvertFormat.UDF) {
+                            Text(
+                                "ISO 9660 Conformance Level",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(
+                                    Iso9660Level.LEVEL_1 to "Level 1",
+                                    Iso9660Level.LEVEL_2 to "Level 2",
+                                    Iso9660Level.LEVEL_3 to "Level 3"
+                                ).forEach { (lvl, shortLbl) ->
+                                    FilterChip(
+                                        selected = options.isoLevel == lvl,
+                                        onClick = {
+                                            if (!isConverting) onUpdateOptions { it.copy(isoLevel = lvl) }
+                                        },
+                                        label = { Text(shortLbl) },
+                                        enabled = !isConverting,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("converter_iso_level_${lvl.name.lowercase(Locale.US)}")
+                                    )
+                                }
+                            }
+                        }
+
+                        if (targetFormat == DiscConvertFormat.UDF || targetFormat == DiscConvertFormat.ISO_UDF_BRIDGE) {
+                            Text(
+                                "UDF Standard Revision",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(
+                                    UdfRevision.REV_1_02 to "1.02",
+                                    UdfRevision.REV_1_50 to "1.50",
+                                    UdfRevision.REV_2_01 to "2.01",
+                                    UdfRevision.REV_2_50 to "2.50"
+                                ).forEach { (rev, shortLbl) ->
+                                    FilterChip(
+                                        selected = options.udfRevision == rev,
+                                        onClick = {
+                                            if (!isConverting) onUpdateOptions { it.copy(udfRevision = rev) }
+                                        },
+                                        label = { Text(shortLbl) },
+                                        enabled = !isConverting,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("converter_udf_rev_${shortLbl.replace(".", "_")}")
+                                    )
+                                }
+                            }
+                        }
+
+                        if (targetFormat == DiscConvertFormat.ISO_UDF_BRIDGE) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        "Include Joliet in Bridge",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        "Adds Joliet UCS-2 descriptor alongside ISO 9660 + UDF.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = options.bridgeIncludeJoliet,
+                                    onCheckedChange = { checked ->
+                                        if (!isConverting) onUpdateOptions { it.copy(bridgeIncludeJoliet = checked) }
+                                    },
+                                    enabled = !isConverting,
+                                    modifier = Modifier.testTag("converter_bridge_joliet_switch")
+                                )
+                            }
+                        }
+
+                        if (targetFormat != DiscConvertFormat.UDF) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        "Preserve El Torito Boot Catalog",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        "Carries BIOS / UEFI boot images from bootable source discs.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = options.preserveElToritoBoot,
+                                    onCheckedChange = { checked ->
+                                        if (!isConverting) onUpdateOptions { it.copy(preserveElToritoBoot = checked) }
+                                    },
+                                    enabled = !isConverting,
+                                    modifier = Modifier.testTag("converter_preserve_boot_switch")
+                                )
+                            }
+                        }
+                        HorizontalDivider()
+                    }
+                }
 
                 Text(
                     "Sector Layout Handling",
@@ -516,13 +809,7 @@ fun DiscConverterScreen(
                                 ) {
                                     Text("Deflate Compression Level", style = MaterialTheme.typography.bodySmall)
                                     Text(
-                                        "Level ${options.chdZlibLevel} (${
-                                            when {
-                                                options.chdZlibLevel <= 3 -> "Fast"
-                                                options.chdZlibLevel <= 6 -> "Balanced"
-                                                else -> "Best Ratio"
-                                            }
-                                        })",
+                                        "Level ${options.chdZlibLevel} (${compressionLevelLabel(options.chdZlibLevel)})",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.primary
@@ -540,6 +827,45 @@ fun DiscConverterScreen(
                                 )
                             }
                         }
+                    }
+                }
+
+                AnimatedVisibility(visible = targetFormat == DiscConvertFormat.CSO) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        HorizontalDivider()
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Filled.Archive, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text(
+                                "CISO (.cso) Compression Settings",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Zlib Deflate Level", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                "Level ${options.csoZlibLevel} (${compressionLevelLabel(options.csoZlibLevel)})",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Slider(
+                            value = options.csoZlibLevel.toFloat(),
+                            onValueChange = { raw ->
+                                onUpdateOptions { it.copy(csoZlibLevel = raw.roundToInt().coerceIn(1, 9)) }
+                            },
+                            valueRange = 1f..9f,
+                            steps = 7,
+                            enabled = !isConverting,
+                            modifier = Modifier.testTag("converter_cso_zlib_slider")
+                        )
                     }
                 }
 
@@ -698,6 +1024,14 @@ fun DiscConverterScreen(
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Medium
                     )
+                    report.filesystemSummary?.takeIf { report.targetFormat.isFilesystemRebuild }?.let { fs ->
+                        Text(
+                            "Filesystem: $fs",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     Text(
                         "Sectors: ${report.sectorCount} x ${report.outputSectorSize} B • Time: ${report.elapsedMs} ms",
                         style = MaterialTheme.typography.labelSmall,
@@ -773,4 +1107,10 @@ fun DiscConverterScreen(
             Text("Convert & Save as ${targetFormat.label}")
         }
     }
+}
+
+private fun compressionLevelLabel(level: Int): String = when {
+    level <= 3 -> "Fast"
+    level <= 6 -> "Balanced"
+    else -> "Best Ratio"
 }

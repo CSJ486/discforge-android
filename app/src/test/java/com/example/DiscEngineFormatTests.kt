@@ -2533,8 +2533,263 @@ class DiscEngineFormatTests {
         assertEquals("Alpine Glider", parsed.allFileTracks[1].title)
         assertEquals("Sahara Horizon", parsed.allFileTracks[2].title)
     }
+
+    @Test
+    fun `converter rebuilds ISO 9660 to Joliet, Rock Ridge, UDF, and ISO UDF Bridge accurately`() = runBlocking {
+        val dir = tempFolder.newFolder("conv_fs_rebuild")
+        val isoSrcFile = File(dir, "source_iso9660.iso")
+        val payloadA = "Hello Optical Filesystem Conversion!".toByteArray()
+        val payloadB = ByteArray(4096) { (it % 251).toByte() }
+        val root = DiscFolder(
+            id = "root",
+            name = "ROOT",
+            parentId = null,
+            children = listOf(
+                DiscFolder(
+                    id = "d1",
+                    name = "Documents & Media",
+                    parentId = "root",
+                    children = listOf(
+                        DiscFile("f1", "readme_notes.txt", "d1", source = FileContentSource.InMemoryBytes(payloadA))
+                    )
+                ),
+                DiscFile("f2", "DATA.BIN", "root", source = FileContentSource.InMemoryBytes(payloadB))
+            )
+        )
+
+        // Create source ISO 9660 Level 2 image
+        FileOutputStream(isoSrcFile).use { os ->
+            DiscImageWriterEngine(ContentStreamResolver(null)).writeImage(
+                root = root,
+                fsConfig = FileSystemConfig(preset = FileSystemPreset.ISO_9660, isoLevel = Iso9660Level.LEVEL_2),
+                capacityConfig = DiscCapacityConfig(mediaPreset = DiscMediaPreset.CUSTOM, totalSectors = 300L),
+                metadata = DiscMetadata(volumeLabel = "ORIG_DISC"),
+                bootConfig = BootConfig(),
+                outputStream = os
+            ).toList()
+        }
+
+        val reader = IsoImageReader()
+
+        // 1. Convert ISO 9660 -> ISO 9660 + Joliet
+        val jolietFile = File(dir, "out_joliet.iso")
+        reader.openLocalFile(isoSrcFile).use { src ->
+            FileOutputStream(jolietFile).use { out ->
+                val outcome = DiscConverterEngine.convertImageWithReport(
+                    source = src,
+                    sourceFilename = "source_iso9660.iso",
+                    targetFormat = DiscConvertFormat.ISO_9660_JOLIET,
+                    primaryOut = out,
+                    sidecarOut = null,
+                    primaryOutputFilename = "out_joliet.iso",
+                    options = DiscConversionOptions(customVolumeLabel = "JOLIET_CONV")
+                )
+                assertTrue(outcome.report.filesystemSummary?.contains("Joliet") == true)
+            }
+        }
+        val inspectedJoliet = reader.openLocalFile(jolietFile).use { src ->
+            reader.inspectImage(src, "out_joliet.iso", "")
+        }
+        assertTrue(inspectedJoliet.hasJoliet)
+        assertNull(inspectedJoliet.udfRevision)
+        assertEquals("JOLIET_CONV", inspectedJoliet.volumeLabel)
+        assertTrue(inspectedJoliet.entries.any { !it.isDirectory && it.name.equals("DATA.BIN", ignoreCase = true) && it.sizeBytes == payloadB.size.toLong() })
+
+        // 2. Convert ISO 9660 + Joliet -> Pure UDF 2.01
+        val udfFile = File(dir, "out_udf.iso")
+        reader.openLocalFile(jolietFile).use { src ->
+            FileOutputStream(udfFile).use { out ->
+                DiscConverterEngine.convertImageWithReport(
+                    source = src,
+                    sourceFilename = "out_joliet.iso",
+                    targetFormat = DiscConvertFormat.UDF,
+                    primaryOut = out,
+                    sidecarOut = null,
+                    primaryOutputFilename = "out_udf.iso",
+                    options = DiscConversionOptions(udfRevision = UdfRevision.REV_2_01, customVolumeLabel = "UDF_TARGET")
+                )
+            }
+        }
+        val inspectedUdf = reader.openLocalFile(udfFile).use { src ->
+            reader.inspectImage(src, "out_udf.iso", "")
+        }
+        assertNull(inspectedUdf.iso9660Level)
+        assertEquals("UDF 2.01", inspectedUdf.udfRevision)
+        assertEquals("UDF_TARGET", inspectedUdf.volumeLabel)
+        val udfDataEntry = inspectedUdf.entries.first { !it.isDirectory && it.name == "DATA.BIN" }
+        val extractedFromUdf = ByteArrayOutputStream()
+        reader.openLocalFile(udfFile).use { src ->
+            reader.extractEntryToStream(src, udfDataEntry, extractedFromUdf)
+        }
+        assertArrayEquals(payloadB, extractedFromUdf.toByteArray())
+
+        // 3. Convert UDF -> ISO 9660 + Rock Ridge
+        val rrFile = File(dir, "out_rr.iso")
+        reader.openLocalFile(udfFile).use { src ->
+            FileOutputStream(rrFile).use { out ->
+                DiscConverterEngine.convertImageWithReport(
+                    source = src,
+                    sourceFilename = "out_udf.iso",
+                    targetFormat = DiscConvertFormat.ISO_9660_ROCK_RIDGE,
+                    primaryOut = out,
+                    sidecarOut = null,
+                    primaryOutputFilename = "out_rr.iso"
+                )
+            }
+        }
+        val inspectedRr = reader.openLocalFile(rrFile).use { src ->
+            reader.inspectImage(src, "out_rr.iso", "")
+        }
+        assertNotNull(inspectedRr.iso9660Level)
+        assertTrue(inspectedRr.hasRockRidge)
+        assertNull(inspectedRr.udfRevision)
+
+        // 4. Convert -> ISO 9660 + UDF Bridge
+        val bridgeFile = File(dir, "out_bridge.iso")
+        reader.openLocalFile(rrFile).use { src ->
+            FileOutputStream(bridgeFile).use { out ->
+                DiscConverterEngine.convertImageWithReport(
+                    source = src,
+                    sourceFilename = "out_rr.iso",
+                    targetFormat = DiscConvertFormat.ISO_UDF_BRIDGE,
+                    primaryOut = out,
+                    sidecarOut = null,
+                    primaryOutputFilename = "out_bridge.iso",
+                    options = DiscConversionOptions(udfRevision = UdfRevision.REV_1_02, bridgeIncludeJoliet = true)
+                )
+            }
+        }
+        val inspectedBridge = reader.openLocalFile(bridgeFile).use { src ->
+            reader.inspectImage(src, "out_bridge.iso", "")
+        }
+        assertNotNull(inspectedBridge.iso9660Level)
+        assertTrue(inspectedBridge.hasJoliet)
+        assertEquals("UDF 1.02", inspectedBridge.udfRevision)
+    }
+
+    @Test
+    fun `converter writes and reads CSO, Nero NRG NER5, and cdrdao TOC BIN accurately`() = runBlocking {
+        val dir = tempFolder.newFolder("conv_containers")
+        val isoSrc = File(dir, "base.iso")
+        val payload = ByteArray(8192) { (it * 7 and 0xFF).toByte() }
+        val root = DiscFolder(
+            id = "root",
+            name = "ROOT",
+            parentId = null,
+            children = listOf(DiscFile("f1", "TESTFILE.DAT", "root", source = FileContentSource.InMemoryBytes(payload)))
+        )
+        FileOutputStream(isoSrc).use { os ->
+            DiscImageWriterEngine(ContentStreamResolver(null)).writeImage(
+                root = root,
+                fsConfig = FileSystemConfig(preset = FileSystemPreset.ISO_9660_JOLIET),
+                capacityConfig = DiscCapacityConfig(mediaPreset = DiscMediaPreset.CUSTOM, totalSectors = 180L),
+                metadata = DiscMetadata(volumeLabel = "CONTAINER_TEST"),
+                bootConfig = BootConfig(),
+                outputStream = os
+            ).toList()
+        }
+
+        val reader = IsoImageReader()
+
+        // 1. ISO -> CSO & CSO -> ISO round-trip
+        val csoFile = File(dir, "disc.cso")
+        reader.openLocalFile(isoSrc).use { src ->
+            FileOutputStream(csoFile).use { out ->
+                val res = DiscConverterEngine.convertImageWithReport(
+                    source = src,
+                    sourceFilename = "base.iso",
+                    targetFormat = DiscConvertFormat.CSO,
+                    primaryOut = out,
+                    sidecarOut = null,
+                    primaryOutputFilename = "disc.cso",
+                    cacheDir = dir
+                )
+                assertTrue(res.report.outputBytes < isoSrc.length())
+            }
+        }
+        val inspectedCso = reader.openOpticalLocalFile(csoFile).use { src ->
+            reader.inspectImage(src, "disc.cso", "")
+        }
+        assertEquals("CONTAINER_TEST", inspectedCso.volumeLabel)
+        val csoEntry = inspectedCso.entries.first { !it.isDirectory && it.name == "TESTFILE.DAT" }
+        val csoBytes = ByteArrayOutputStream()
+        reader.openOpticalLocalFile(csoFile).use { src ->
+            reader.extractEntryToStream(src, csoEntry, csoBytes)
+        }
+        assertArrayEquals(payload, csoBytes.toByteArray())
+
+        // 2. CSO -> NRG (NER5 trailer) & inspect NRG
+        val nrgFile = File(dir, "disc.nrg")
+        reader.openLocalFile(csoFile).use { src ->
+            val layout = DiscConverterEngine.detectInputLayout(src, "disc.cso")
+            assertTrue(layout.isCso)
+            assertTrue(layout.hasOpticalFilesystem)
+            FileOutputStream(nrgFile).use { out ->
+                DiscConverterEngine.convertImageWithReport(
+                    source = src,
+                    sourceFilename = "disc.cso",
+                    targetFormat = DiscConvertFormat.NRG,
+                    primaryOut = out,
+                    sidecarOut = null,
+                    primaryOutputFilename = "disc.nrg"
+                )
+            }
+        }
+        val nrgTail = nrgFile.readBytes().let { it.copyOfRange(it.size - 12, it.size) }
+        assertEquals("NER5", String(nrgTail, 0, 4))
+        val inspectedNrg = reader.openOpticalLocalFile(nrgFile).use { src ->
+            reader.inspectImage(src, "disc.nrg", "")
+        }
+        assertEquals("CONTAINER_TEST", inspectedNrg.volumeLabel)
+        assertTrue(inspectedNrg.entries.any { !it.isDirectory && it.name == "TESTFILE.DAT" })
+
+        // 3. NRG -> TOC / BIN
+        val tocBinFile = File(dir, "disc_toc.bin")
+        val tocSidecar = ByteArrayOutputStream()
+        reader.openLocalFile(nrgFile).use { src ->
+            val nrgLayout = DiscConverterEngine.detectInputLayout(src, "disc.nrg")
+            assertTrue(nrgLayout.isNrg)
+            FileOutputStream(tocBinFile).use { out ->
+                val res = DiscConverterEngine.convertImageWithReport(
+                    source = src,
+                    sourceFilename = "disc.nrg",
+                    targetFormat = DiscConvertFormat.TOC_BIN,
+                    primaryOut = out,
+                    sidecarOut = tocSidecar,
+                    primaryOutputFilename = "disc_toc.bin",
+                    sidecarOutputFilename = "disc_toc.toc"
+                )
+                assertEquals(2352, res.report.outputSectorSize)
+            }
+        }
+        val tocText = tocSidecar.toString()
+        assertTrue(tocText.contains("CD_ROM"))
+        assertTrue(tocText.contains("TRACK MODE1_RAW"))
+        assertTrue(tocText.contains("DATAFILE \"disc_toc.bin\""))
+        assertEquals(0L, tocBinFile.length() % 2352L)
+    }
+
+    @Test
+    fun `converter rejects filesystem rebuild on raw audio cd bin with clear error`() = runBlocking {
+        val dir = tempFolder.newFolder("conv_audio_guard")
+        val rawAudioBin = File(dir, "audio_only.bin")
+        rawAudioBin.writeBytes(ByteArray(2352 * 40) { 0x22 })
+        val out = ByteArrayOutputStream()
+        var threw = false
+        try {
+            IsoImageReader().openLocalFile(rawAudioBin).use { src ->
+                DiscConverterEngine.convertImageWithReport(
+                    source = src,
+                    sourceFilename = "audio_only.bin",
+                    targetFormat = DiscConvertFormat.ISO_9660,
+                    primaryOut = out,
+                    sidecarOut = null,
+                    primaryOutputFilename = "audio_only.iso"
+                )
+            }
+        } catch (e: IllegalStateException) {
+            threw = e.message?.contains("no ISO 9660 or UDF filesystem", ignoreCase = true) == true
+        }
+        assertTrue(threw)
+    }
 }
-
-
-
-

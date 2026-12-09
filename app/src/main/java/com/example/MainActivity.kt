@@ -939,7 +939,15 @@ fun DiscForgeApp(
                                     .lowercase()
                                     .replace(Regex("[^a-z0-9_-]"), "_")
                                     .ifBlank { "converted_disc" }
-                                convertPrimaryOutputLauncher.launch("$stem.${targetFmt.extension}")
+                                val fsSuffix = when (targetFmt) {
+                                    DiscConvertFormat.ISO_9660 -> "_iso9660"
+                                    DiscConvertFormat.ISO_9660_JOLIET -> "_joliet"
+                                    DiscConvertFormat.ISO_9660_ROCK_RIDGE -> "_rockridge"
+                                    DiscConvertFormat.UDF -> "_udf"
+                                    DiscConvertFormat.ISO_UDF_BRIDGE -> "_udf_bridge"
+                                    else -> ""
+                                }
+                                convertPrimaryOutputLauncher.launch("$stem$fsSuffix.${targetFmt.extension}")
                             }
                         )
                     }

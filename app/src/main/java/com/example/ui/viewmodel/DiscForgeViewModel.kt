@@ -1740,7 +1740,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 }
 
                 val newSource = withContext(Dispatchers.IO) {
-                    imageReader.openSafUri(appContext, uri)
+                    imageReader.openOpticalSafUri(appContext, uri)
                 }
                 val result = imageReader.inspectImage(newSource, resolvedName, uri.toString())
                 pendingCueText = null
@@ -3933,7 +3933,8 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun inspectConverterSourceInExplorer(onReady: () -> Unit) {
         val srcUri = converterSourceUri ?: return
-        if (_converterDetectedLayout.value?.isDescriptorOnly == true || _converterDetectedLayout.value?.isChd == true) return
+        val layout = _converterDetectedLayout.value
+        if (layout?.isDescriptorOnly == true || layout?.chdInfo?.isReadableCodec == false) return
         openAndInspectIso(srcUri)
         onReady()
     }
@@ -4002,6 +4003,9 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 val report = outcome.report
                 val resultMsg = buildString {
                     append("Converted ${report.sectorCount} sectors (${CapacityCalculator.formatBytes(report.outputBytes)}) to ${targetFormat.label}")
+                    report.filesystemSummary?.takeIf { targetFormat.isFilesystemRebuild }?.let { fs ->
+                        append(" [$fs]")
+                    }
                     report.compressionSavedPercent?.let { saved ->
                         if (saved > 0.0) {
                             append(" • Saved ${"%.1f".format(saved)}%")

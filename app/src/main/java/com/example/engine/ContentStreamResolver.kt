@@ -9,9 +9,9 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.zip.ZipInputStream
 
-class ContentStreamResolver(val context: Context?) {
+open class ContentStreamResolver(val context: Context?) {
 
-    fun openStream(source: FileContentSource): InputStream {
+    open fun openStream(source: FileContentSource): InputStream {
         return when (source) {
             is FileContentSource.InMemoryBytes -> ByteArrayInputStream(source.bytes)
             is FileContentSource.LocalFile -> {
@@ -49,12 +49,12 @@ class ContentStreamResolver(val context: Context?) {
             is FileContentSource.IsoExtentSlice -> {
                 val ctx = context ?: throw IllegalStateException("Android Context required for ISO extent URI")
                 val reader = IsoImageReader()
-                val sectorSource = reader.openSafUri(ctx, source.uri)
+                val sectorSource = reader.openOpticalSafUri(ctx, source.uri)
                 reader.openExtentStream(sectorSource, source.extentLba, source.sizeBytes)
             }
             is FileContentSource.LocalIsoExtentSlice -> {
                 val reader = IsoImageReader()
-                val sectorSource = reader.openLocalFile(File(source.filePath))
+                val sectorSource = reader.openOpticalLocalFile(File(source.filePath))
                 reader.openExtentStream(sectorSource, source.extentLba, source.sizeBytes)
             }
         }

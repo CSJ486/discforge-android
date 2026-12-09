@@ -166,6 +166,10 @@ class IsoImageReader {
         return ChannelSectorSource(fis.channel, fis)
     }
 
+    fun openOpticalLocalFile(file: File): RandomAccessSectorSource {
+        return wrapOpticalContainerIfNeeded(openLocalFile(file))
+    }
+
     fun openSafUri(context: Context, uri: Uri): RandomAccessSectorSource {
         val pfd: ParcelFileDescriptor = context.contentResolver.openFileDescriptor(uri, "r")
             ?: throw IOException("Cannot open file descriptor for URI: $uri")
@@ -174,6 +178,43 @@ class IsoImageReader {
             fis.close()
             pfd.close()
         })
+    }
+
+    fun openOpticalSafUri(context: Context, uri: Uri): RandomAccessSectorSource {
+        return wrapOpticalContainerIfNeeded(openSafUri(context, uri))
+    }
+
+    private fun wrapOpticalContainerIfNeeded(raw: RandomAccessSectorSource): RandomAccessSectorSource {
+        return try {
+            val probe = ByteArray(16)
+            val n = raw.readRawBytesAt(0L, probe, 0, 16)
+            if (n >= 8 && ChdCodecEngine.isChdHeader(probe)) {
+                val chdInfo = ChdCodecEngine.inspectChd(raw)
+                if (chdInfo != null && chdInfo.isReadableCodec) {
+                    val chdSrc = ChdCodecEngine.openChdAsSectorSource(raw)
+                    return object : RandomAccessSectorSource by chdSrc {
+                        override fun close() {
+                            chdSrc.close()
+                            raw.close()
+                        }
+                    }
+                }
+            }
+            if (n >= 4 && OpticalContainerCodec.isCsoHeader(probe)) {
+                val csoInfo = OpticalContainerCodec.inspectCso(raw)
+                if (csoInfo != null) {
+                    return OpticalContainerCodec.CsoSectorSource(raw, csoInfo, closeRawOnClose = true)
+                }
+            }
+            val nrgInfo = OpticalContainerCodec.inspectNrg(raw)
+            if (nrgInfo != null) {
+                return OpticalContainerCodec.NrgSectorSource(raw, nrgInfo, closeRawOnClose = true)
+            }
+            raw
+        } catch (t: Throwable) {
+            raw.close()
+            throw t
+        }
     }
 
     suspend fun inspectImage(
@@ -412,9 +453,9 @@ class IsoImageReader {
                         when (vTag) {
                             1 -> {
                                 if (udfVolumeLabel.isBlank()) {
-                                    val dLen = vSec[24 + 31].toInt() and 0xFF
+                                    val dLen = (vSec[24 + 31].toInt() and 0xFF).coerceAtMost(31)
                                     if (dLen > 1) {
-                                        udfVolumeLabel = decodeUdfCs0(vSec, 24, dLen - 1)
+                                        udfVolumeLabel = decodeUdfCs0(vSec, 24, dLen)
                                     }
                                 }
                             }
@@ -1573,7 +1614,8 @@ class IsoImageReader {
     fun openExtentStream(
         source: RandomAccessSectorSource,
         extentLba: Long,
-        sizeBytes: Long
+        sizeBytes: Long,
+        closeSource: Boolean = true
     ): InputStream {
         return object : InputStream() {
             private var offset = 0L
@@ -1603,7 +1645,7 @@ class IsoImageReader {
             }
 
             override fun close() {
-                source.close()
+                if (closeSource) source.close()
             }
         }
     }
