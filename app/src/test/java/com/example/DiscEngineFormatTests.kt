@@ -3133,6 +3133,25 @@ class DiscEngineFormatTests {
         assertEquals(20L, info.tracks[1].startLba)
         assertEquals(2352, info.tracks[1].sectorSize)
     }
+
+    @Test
+    fun `deriveGroupBinaryDiscName formats single summary bin label for multi bin cue discs`() {
+        assertEquals(
+            "Monster Truck Madness 2 (USA) (OEM).bin",
+            com.example.ui.screens.deriveGroupBinaryDiscName(
+                cueFilename = "Monster Truck Madness 2 (USA) (OEM).cue",
+                binFilenames = (1..10).map { "Monster Truck Madness 2 (USA) (OEM) (Track %02d).bin".format(it) }
+            )
+        )
+        assertEquals(
+            "Game Disc.bin",
+            com.example.ui.screens.deriveGroupBinaryDiscName(
+                cueFilename = "",
+                binFilenames = listOf("Game Disc (Track 01).bin", "Game Disc (Track 02).bin")
+            )
+        )
+    }
 }
+
 
 
