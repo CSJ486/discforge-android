@@ -182,6 +182,7 @@ fun DiscForgeApp(
     val proAudioStage by viewModel.proAudioStage.collectAsStateWithLifecycle()
     val proAudioIsPlayingPreview by viewModel.proAudioIsPlayingPreview.collectAsStateWithLifecycle()
     val proAudioPreviewProgress by viewModel.proAudioPreviewProgress.collectAsStateWithLifecycle()
+    val proAudioPreviewPositionMs by viewModel.proAudioPreviewPositionMs.collectAsStateWithLifecycle()
     val proAudioLastReport by viewModel.proAudioLastReport.collectAsStateWithLifecycle()
     val proAudioStatus by viewModel.proAudioStatus.collectAsStateWithLifecycle()
 
@@ -1116,11 +1117,13 @@ fun DiscForgeApp(
                             conversionStage = proAudioStage,
                             isPlayingPreview = proAudioIsPlayingPreview,
                             previewProgress = proAudioPreviewProgress,
+                            previewPositionMs = proAudioPreviewPositionMs,
                             lastReport = proAudioLastReport,
                             statusMessage = proAudioStatus,
                             onPickSourceAudio = { proAudioPickLauncher.launch(arrayOf("audio/*", "*/*")) },
                             onClearSource = viewModel::clearProAudioSource,
                             onTogglePreviewPlay = viewModel::toggleProAudioPreview,
+                            onSeekPreview = viewModel::seekProAudioPreview,
                             onUpdateOptions = viewModel::updateProAudioOptions,
                             onConvertAndSave = { targetFmt ->
                                 pendingProAudioFormat = targetFmt

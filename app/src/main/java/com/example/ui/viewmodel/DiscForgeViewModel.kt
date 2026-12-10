@@ -20,11 +20,13 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.media.MediaPlayer
 import com.example.service.DiscNotificationHelper
 import com.example.service.DiscProcessingService
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
@@ -34,6 +36,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.FilterOutputStream
 import java.util.Locale
+import kotlin.math.pow
 
 private const val TAG = "DiscForgeViewModel"
 
@@ -267,6 +270,9 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
     private val _proAudioPreviewProgress = MutableStateFlow(0f)
     val proAudioPreviewProgress: StateFlow<Float> = _proAudioPreviewProgress.asStateFlow()
 
+    private val _proAudioPreviewPositionMs = MutableStateFlow(0L)
+    val proAudioPreviewPositionMs: StateFlow<Long> = _proAudioPreviewPositionMs.asStateFlow()
+
     private val _proAudioLastReport = MutableStateFlow<AudioProConversionReport?>(null)
     val proAudioLastReport: StateFlow<AudioProConversionReport?> = _proAudioLastReport.asStateFlow()
 
@@ -274,6 +280,8 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
     val proAudioStatus: StateFlow<String?> = _proAudioStatus.asStateFlow()
 
     private var proAudioPreviewJob: Job? = null
+    private var activeProMediaPlayer: MediaPlayer? = null
+    private var activeProAudioTrack: AudioTrack? = null
 
     // CD+G Imported lyrics event (filename to raw text)
     private val _importedCdgLyrics = MutableStateFlow<Pair<String, String>?>(null)
@@ -4943,6 +4951,15 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 )
                 proAudioSourceUri = uri
                 _proAudioSourceMeta.value = meta
+                _proAudioOptions.update { cur ->
+                    cur.copy(
+                        tagTitle = meta.detectedTitle.ifBlank { meta.filename.substringBeforeLast('.') },
+                        tagArtist = meta.detectedArtist,
+                        tagAlbum = meta.detectedAlbum,
+                        trimStartMs = 0L,
+                        trimEndMs = 0L
+                    )
+                }
                 _proAudioStatus.value = "Loaded ${meta.filename} (${meta.codecLabel}, ${meta.sampleRate} Hz)"
             } catch (e: Exception) {
                 Log.e(TAG, "Audio Converter Pro probe failed", e)
@@ -4965,6 +4982,22 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         _proAudioOptions.update(transform)
     }
 
+    fun seekProAudioPreview(fraction: Float) {
+        val clamped = fraction.coerceIn(0f, 1f)
+        val meta = _proAudioSourceMeta.value ?: return
+        val dur = meta.durationMs.coerceAtLeast(1L)
+        val targetMs = (clamped * dur).toLong()
+        _proAudioPreviewProgress.value = clamped
+        _proAudioPreviewPositionMs.value = targetMs
+        runCatching {
+            activeProMediaPlayer?.let { mp ->
+                if (mp.duration > 0) {
+                    mp.seekTo((clamped * mp.duration).toInt())
+                }
+            }
+        }
+    }
+
     fun toggleProAudioPreview() {
         if (_proAudioIsPlayingPreview.value) {
             stopProAudioPreview()
@@ -4973,72 +5006,131 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         val uri = proAudioSourceUri ?: return
         val meta = _proAudioSourceMeta.value ?: return
         stopAudioTrackPreview()
-        proAudioPreviewJob?.cancel()
+        stopProAudioPreview()
+        val initialSeekFrac = _proAudioPreviewProgress.value.coerceIn(0f, 0.98f)
         proAudioPreviewJob = viewModelScope.launch(Dispatchers.IO) {
-            var track: AudioTrack? = null
-            val tempPcm = File(appContext.cacheDir, "pro_preview_${System.currentTimeMillis()}.pcm")
+            var player: MediaPlayer? = null
+            var audioTrack: AudioTrack? = null
             try {
                 _proAudioIsPlayingPreview.value = true
-                _proAudioPreviewProgress.value = 0f
-                val docFile = SafDocumentHelper.resolveDocumentFile(appContext, uri, "root")
                 val opts = _proAudioOptions.value
-                val previewOpts = AudioProConversionOptions(
-                    outputFormat = AudioProOutputFormat.RAW_PCM,
-                    targetSampleRate = 44_100,
-                    stereoChannels = true,
-                    normalizePeak = opts.normalizePeak,
-                    fadeInMs = opts.fadeInMs,
-                    fadeOutMs = opts.fadeOutMs,
-                    trimStartMs = opts.trimStartMs,
-                    trimEndMs = opts.trimEndMs
-                )
-                FileOutputStream(tempPcm).use { fos ->
-                    AudioConverterProEngine.convertAudioPro(
+                val docFile = SafDocumentHelper.resolveDocumentFile(appContext, uri, "root")
+
+                // 1. Primary path: Hardware-accelerated Android MediaPlayer (instant start, zero temp file lag)
+                val startedWithMediaPlayer = runCatching {
+                    val mp = MediaPlayer().apply {
+                        setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                .build()
+                        )
+                        setDataSource(appContext, uri)
+                        prepare()
+                    }
+                    player = mp
+                    activeProMediaPlayer = mp
+                    val totalDurMs = mp.duration.toLong().coerceAtLeast(meta.durationMs.coerceAtLeast(1L))
+                    val trimStart = opts.trimStartMs.coerceIn(0L, (totalDurMs - 100L).coerceAtLeast(0L))
+                    val trimEnd = if (opts.trimEndMs > trimStart && opts.trimEndMs > 0L) minOf(opts.trimEndMs, totalDurMs) else totalDurMs
+                    val initialStartMs = maxOf(trimStart, (initialSeekFrac * totalDurMs).toLong()).coerceIn(0L, (trimEnd - 50L).coerceAtLeast(0L))
+                    if (initialStartMs > 0L) {
+                        mp.seekTo(initialStartMs.toInt())
+                    }
+                    val baseVol = 10.0.pow(opts.preampGainDb.coerceIn(-12f, 0f) / 20.0).toFloat().coerceIn(0.15f, 1.0f)
+                    mp.setVolume(baseVol, baseVol)
+                    var completed = false
+                    mp.setOnCompletionListener { completed = true }
+                    mp.start()
+
+                    while (isActive && !completed) {
+                        val posMs = runCatching { mp.currentPosition.toLong() }.getOrDefault(0L)
+                        _proAudioPreviewPositionMs.value = posMs
+                        _proAudioPreviewProgress.value = (posMs.toFloat() / totalDurMs.toFloat()).coerceIn(0f, 1f)
+                        if (trimEnd > trimStart && posMs >= trimEnd) {
+                            break
+                        }
+                        // Live preview of fade-in / fade-out volume envelope
+                        val latestOpts = _proAudioOptions.value
+                        var env = 1.0f
+                        val relPos = (posMs - trimStart).coerceAtLeast(0L)
+                        val relEnd = (trimEnd - posMs).coerceAtLeast(0L)
+                        if (latestOpts.fadeInMs > 0 && relPos < latestOpts.fadeInMs) {
+                            env *= (relPos.toFloat() / latestOpts.fadeInMs.toFloat()).coerceIn(0.05f, 1f)
+                        }
+                        if (latestOpts.fadeOutMs > 0 && relEnd < latestOpts.fadeOutMs) {
+                            env *= (relEnd.toFloat() / latestOpts.fadeOutMs.toFloat()).coerceIn(0f, 1f)
+                        }
+                        val v = (baseVol * env).coerceIn(0f, 1f)
+                        runCatching { mp.setVolume(v, v) }
+                        if (!runCatching { mp.isPlaying }.getOrDefault(false) && posMs > trimStart + 200L) {
+                            break
+                        }
+                        delay(60L)
+                    }
+                    true
+                }.getOrElse { false }
+
+                // 2. Streaming PCM AudioTrack fallback (for AIFF / raw PCM / exotic URIs not handled by MediaPlayer)
+                if (!startedWithMediaPlayer && isActive) {
+                    runCatching { player?.release() }
+                    player = null
+                    activeProMediaPlayer = null
+
+                    val minBuf = AudioTrack.getMinBufferSize(
+                        44_100,
+                        AudioFormat.CHANNEL_OUT_STEREO,
+                        AudioFormat.ENCODING_PCM_16BIT
+                    ).coerceAtLeast(8192)
+                    val trackBufBytes = maxOf(minBuf * 4, 32_768)
+                    val track = AudioTrack.Builder()
+                        .setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                .build()
+                        )
+                        .setAudioFormat(
+                            AudioFormat.Builder()
+                                .setSampleRate(44_100)
+                                .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                .build()
+                        )
+                        .setBufferSizeInBytes(trackBufBytes)
+                        .setTransferMode(AudioTrack.MODE_STREAM)
+                        .build()
+                    if (track.state != AudioTrack.STATE_INITIALIZED) {
+                        track.release()
+                        throw IllegalStateException("AudioTrack failed to initialize for preview")
+                    }
+                    audioTrack = track
+                    activeProAudioTrack = track
+                    track.play()
+
+                    val totalDurMs = meta.durationMs.coerceAtLeast(1L)
+                    val startMs = maxOf(opts.trimStartMs, (initialSeekFrac * totalDurMs).toLong())
+                    val gainLin = 10.0.pow(opts.preampGainDb.coerceIn(-12f, 12f) / 20.0).toFloat()
+
+                    AudioConverterProEngine.streamPreviewPcm44kS16LE(
                         context = appContext,
                         streamResolver = streamResolver,
                         source = docFile.source,
-                        sourceFilename = meta.filename,
-                        outputFilename = tempPcm.name,
-                        options = previewOpts,
-                        outputStream = fos
-                    )
-                }
-                val totalBytes = tempPcm.length()
-                if (totalBytes <= 0L) return@launch
-
-                val minBuf = AudioTrack.getMinBufferSize(
-                    44_100,
-                    AudioFormat.CHANNEL_OUT_STEREO,
-                    AudioFormat.ENCODING_PCM_16BIT
-                ).coerceAtLeast(8192)
-                track = AudioTrack.Builder()
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                            .build()
-                    )
-                    .setAudioFormat(
-                        AudioFormat.Builder()
-                            .setSampleRate(44_100)
-                            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
-                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                            .build()
-                    )
-                    .setBufferSizeInBytes(minBuf)
-                    .setTransferMode(AudioTrack.MODE_STREAM)
-                    .build()
-
-                track.play()
-                val byteBuf = ByteArray(8192)
-                var streamed = 0L
-                java.io.FileInputStream(tempPcm).use { ins ->
-                    while (isActive) {
-                        val n = ins.read(byteBuf)
-                        if (n <= 0) break
-                        track.write(byteBuf, 0, n)
-                        streamed += n.toLong()
-                        _proAudioPreviewProgress.value = (streamed.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                        filename = meta.filename,
+                        trimStartMs = startMs,
+                        trimEndMs = opts.trimEndMs,
+                        gainLinear = gainLin
+                    ) { pcmBytes, len, playedMs ->
+                        if (!isActive || !_proAudioIsPlayingPreview.value) return@streamPreviewPcm44kS16LE false
+                        var written = 0
+                        while (written < len && isActive) {
+                            val w = track.write(pcmBytes, written, len - written, AudioTrack.WRITE_BLOCKING)
+                            if (w <= 0) break
+                            written += w
+                        }
+                        _proAudioPreviewPositionMs.value = playedMs
+                        _proAudioPreviewProgress.value = (playedMs.toFloat() / totalDurMs.toFloat()).coerceIn(0f, 1f)
+                        isActive
                     }
                 }
             } catch (ce: CancellationException) {
@@ -5047,24 +5139,43 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 Log.e(TAG, "Pro audio preview playback error", e)
                 _proAudioStatus.value = "Preview error: ${e.localizedMessage}"
             } finally {
+                if (activeProMediaPlayer === player) activeProMediaPlayer = null
+                if (activeProAudioTrack === audioTrack) activeProAudioTrack = null
                 runCatching {
-                    track?.pause()
-                    track?.flush()
-                    track?.stop()
-                    track?.release()
+                    player?.stop()
+                    player?.release()
                 }
-                tempPcm.delete()
+                runCatching {
+                    audioTrack?.pause()
+                    audioTrack?.flush()
+                    audioTrack?.stop()
+                    audioTrack?.release()
+                }
                 _proAudioIsPlayingPreview.value = false
                 _proAudioPreviewProgress.value = 0f
+                _proAudioPreviewPositionMs.value = 0L
             }
         }
     }
 
     private fun stopProAudioPreview() {
+        _proAudioIsPlayingPreview.value = false
         proAudioPreviewJob?.cancel()
         proAudioPreviewJob = null
-        _proAudioIsPlayingPreview.value = false
+        runCatching {
+            activeProMediaPlayer?.stop()
+            activeProMediaPlayer?.release()
+        }
+        activeProMediaPlayer = null
+        runCatching {
+            activeProAudioTrack?.pause()
+            activeProAudioTrack?.flush()
+            activeProAudioTrack?.stop()
+            activeProAudioTrack?.release()
+        }
+        activeProAudioTrack = null
         _proAudioPreviewProgress.value = 0f
+        _proAudioPreviewPositionMs.value = 0L
     }
 
     fun convertProAudioToUri(destUri: Uri, outputFilename: String) {

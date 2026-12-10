@@ -3450,4 +3450,108 @@ class DiscEngineFormatTests {
         assertEquals(res.md5, res2.md5)
         assertEquals(res.sha256, res2.sha256)
     }
+
+    @Test
+    fun `audio converter pro encodes mp3 and ogg with custom sample rates bitrates and metadata`() = runBlocking {
+        // Check supportsBitrate restriction: ONLY MP3, M4A_AAC, OGG support bitrate
+        assertTrue(AudioProOutputFormat.MP3.supportsBitrate)
+        assertTrue(AudioProOutputFormat.M4A_AAC.supportsBitrate)
+        assertTrue(AudioProOutputFormat.OGG.supportsBitrate)
+        assertFalse(AudioProOutputFormat.WAV_16.supportsBitrate)
+        assertFalse(AudioProOutputFormat.WAV_24.supportsBitrate)
+        assertFalse(AudioProOutputFormat.FLAC.supportsBitrate)
+        assertFalse(AudioProOutputFormat.AIFF.supportsBitrate)
+        assertFalse(AudioProOutputFormat.RAW_PCM.supportsBitrate)
+
+        // Generate 0.5s 440 Hz stereo 44.1 kHz sine tone WAV
+        val sr = 44_100
+        val totalSamples = sr / 2
+        val pcmBytes = ByteArray(totalSamples * 4)
+        for (i in 0 until totalSamples) {
+            val s = (kotlin.math.sin(2.0 * kotlin.math.PI * 440.0 * i / sr.toDouble()) * 16000.0).toInt()
+            val lo = (s and 0xFF).toByte()
+            val hi = ((s ushr 8) and 0xFF).toByte()
+            pcmBytes[i * 4] = lo; pcmBytes[i * 4 + 1] = hi
+            pcmBytes[i * 4 + 2] = lo; pcmBytes[i * 4 + 3] = hi
+        }
+        val wavBytes = AudioConverterProEngine.buildWavHeader44(pcmBytes.size.toLong(), sr, 2, 16) + pcmBytes
+        val source = FileContentSource.InMemoryBytes(wavBytes)
+        val resolver = ContentStreamResolver(null)
+
+        // 1. Encode to .MP3 with custom bitrate (192 kbps), custom sample rate (48000 Hz), ID3 tags, and DC offset removal
+        val mp3Out = ByteArrayOutputStream()
+        val mp3Report = AudioConverterProEngine.convertAudioPro(
+            context = null,
+            streamResolver = resolver,
+            source = source,
+            sourceFilename = "test_tone.wav",
+            outputFilename = "test_tone.mp3",
+            options = AudioProConversionOptions(
+                outputFormat = AudioProOutputFormat.MP3,
+                targetSampleRate = 48_000,
+                bitrateKbps = 192,
+                removeDcOffset = true,
+                preampGainDb = 2.0f,
+                tagTitle = "Sine 440",
+                tagArtist = "DiscForge Studio",
+                tagAlbum = "Lab"
+            ),
+            outputStream = mp3Out
+        )
+        val mp3Bytes = mp3Out.toByteArray()
+        assertTrue(mp3Bytes.size > 1000)
+        assertEquals("ID3", String(mp3Bytes, 0, 3, Charsets.US_ASCII))
+        assertEquals(48_000, mp3Report.targetSampleRate)
+        assertEquals(192, mp3Report.bitrateKbps)
+        // Verify MPEG-1 Layer III frame sync word exists after ID3 header
+        val id3Size = ((mp3Bytes[6].toInt() and 0x7F) shl 21) or
+            ((mp3Bytes[7].toInt() and 0x7F) shl 14) or
+            ((mp3Bytes[8].toInt() and 0x7F) shl 7) or
+            (mp3Bytes[9].toInt() and 0x7F)
+        val frameStart = 10 + id3Size
+        assertEquals(0xFF, mp3Bytes[frameStart].toInt() and 0xFF)
+        assertEquals(0xFA, mp3Bytes[frameStart + 1].toInt() and 0xFE) // MPEG-1 Layer III no-CRC = 0xFB
+
+        // 2. Encode to .OGG with custom sample rate (24000 Hz) & bitrate
+        val oggOut = ByteArrayOutputStream()
+        val oggReport = AudioConverterProEngine.convertAudioPro(
+            context = null,
+            streamResolver = resolver,
+            source = source,
+            sourceFilename = "test_tone.wav",
+            outputFilename = "test_tone.ogg",
+            options = AudioProConversionOptions(
+                outputFormat = AudioProOutputFormat.OGG,
+                targetSampleRate = 24_000,
+                bitrateKbps = 128,
+                tagTitle = "Ogg Track"
+            ),
+            outputStream = oggOut
+        )
+        val oggBytes = oggOut.toByteArray()
+        assertTrue(oggBytes.size > 500)
+        assertEquals("OggS", String(oggBytes, 0, 4, Charsets.US_ASCII))
+        assertEquals(24_000, oggReport.targetSampleRate)
+        assertEquals(128, oggReport.bitrateKbps)
+
+        // 3. Custom sample rate works for RAW_PCM / WAV_16 (e.g. 88200 Hz)
+        val customRateOut = ByteArrayOutputStream()
+        val customRep = AudioConverterProEngine.convertAudioPro(
+            context = null,
+            streamResolver = resolver,
+            source = source,
+            sourceFilename = "test_tone.wav",
+            outputFilename = "custom_88k.pcm",
+            options = AudioProConversionOptions(
+                outputFormat = AudioProOutputFormat.RAW_PCM,
+                targetSampleRate = 88_200,
+                stereoChannels = false
+            ),
+            outputStream = customRateOut
+        )
+        assertEquals(88_200, customRep.targetSampleRate)
+        assertEquals(1, customRep.channels)
+        assertEquals(null, customRep.bitrateKbps)
+        assertTrue(AudioConverterProEngine.estimateOutputSizeBytes(10_000L, AudioProConversionOptions(outputFormat = AudioProOutputFormat.MP3, bitrateKbps = 320)) > 350_000L)
+    }
 }

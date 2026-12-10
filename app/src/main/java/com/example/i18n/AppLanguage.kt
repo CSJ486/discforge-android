@@ -442,7 +442,7 @@ data class AppStrings(
     val dashAboutTitle: String,
     val dashAboutSub: String,
     val dashAudioConverterProTitle: String = "Audio Converter Pro",
-    val dashAudioConverterProSub: String = "WAV / FLAC / M4A / AIFF",
+    val dashAudioConverterProSub: String = "MP3 / OGG / M4A / FLAC / WAV",
     val dashCapacityCalcTitle: String = "Calculator Capacity",
     val dashCapacityCalcSub: String = "Disc size, tracks & overhead",
 

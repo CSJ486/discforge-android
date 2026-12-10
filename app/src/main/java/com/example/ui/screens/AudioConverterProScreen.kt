@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -10,6 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -18,11 +20,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.engine.AudioConverterProEngine
 import com.example.engine.CapacityCalculator
 import com.example.i18n.LocalAppStrings
 import com.example.model.AudioProConversionOptions
@@ -32,6 +36,9 @@ import com.example.model.AudioProSourceMetadata
 import com.example.ui.theme.LaserSuccess
 import com.example.ui.theme.LocalContentBarPadding
 import kotlin.math.roundToInt
+
+private val SAMPLE_RATE_PRESETS = listOf(8_000, 16_000, 22_050, 32_000, 44_100, 48_000, 88_200, 96_000, 192_000)
+private val BITRATE_PRESETS = listOf(64, 96, 128, 160, 192, 256, 320)
 
 @Composable
 fun AudioConverterProScreen(
@@ -43,17 +50,39 @@ fun AudioConverterProScreen(
     conversionStage: String,
     isPlayingPreview: Boolean,
     previewProgress: Float,
+    previewPositionMs: Long,
     lastReport: AudioProConversionReport?,
     statusMessage: String?,
     onPickSourceAudio: () -> Unit,
     onClearSource: () -> Unit,
     onTogglePreviewPlay: () -> Unit,
+    onSeekPreview: (Float) -> Unit,
     onUpdateOptions: ((AudioProConversionOptions) -> AudioProConversionOptions) -> Unit,
     onConvertAndSave: (AudioProOutputFormat) -> Unit,
     onAddSourceOrOutputToAudioCd: () -> Unit
 ) {
     val strings = LocalAppStrings.current
     val barPadding = LocalContentBarPadding.current
+
+    val effectiveRate = remember(options.targetSampleRate, options.outputFormat) {
+        AudioConverterProEngine.resolveEffectiveSampleRate(options.targetSampleRate, options.outputFormat)
+    }
+    val effectiveBitrate = remember(options.bitrateKbps, options.outputFormat, effectiveRate) {
+        AudioConverterProEngine.resolveEffectiveBitrateKbps(options.bitrateKbps, options.outputFormat, effectiveRate)
+    }
+    val estimatedOutputBytes = remember(sourceMeta?.durationMs, options) {
+        AudioConverterProEngine.estimateOutputSizeBytes(sourceMeta?.durationMs ?: 0L, options)
+    }
+
+    var customRateOpen by remember { mutableStateOf(options.targetSampleRate !in SAMPLE_RATE_PRESETS) }
+    var customRateText by remember(options.targetSampleRate) {
+        mutableStateOf(options.targetSampleRate.toString())
+    }
+    var customBitrateOpen by remember { mutableStateOf(options.bitrateKbps !in BITRATE_PRESETS) }
+    var customBitrateText by remember(options.bitrateKbps) {
+        mutableStateOf(options.bitrateKbps.toString())
+    }
+    var tagsExpanded by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -100,7 +129,7 @@ fun AudioConverterProScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Studio transcoding for WAV 16/24-bit, FLAC Lossless, AAC/M4A, AIFF & Red Book PCM with normalization, fade & trim.",
+                            text = "Studio transcoding for MP3, OGG, M4A, FLAC, WAV 16/24-bit, AIFF & Raw PCM with custom sample rate, bitrate, ID3/Vorbis tags & mastering.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                         )
@@ -109,7 +138,7 @@ fun AudioConverterProScreen(
             }
         }
 
-        // 1. Source Audio & Waveform Inspector
+        // 1. Source Audio & Interactive Waveform Inspector
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
@@ -153,7 +182,7 @@ fun AudioConverterProScreen(
                     ) {
                         Icon(Icons.Filled.AudioFile, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
-                        Text(if (sourceMeta == null) "Select Audio File (.mp3, .wav, .flac, .m4a, .ogg, .aiff)" else "Change Source Audio")
+                        Text(if (sourceMeta == null) "Select Audio File (.mp3, .ogg, .m4a, .flac, .wav, .aiff)" else "Change Source Audio")
                     }
 
                     if (isProbing) {
@@ -200,22 +229,34 @@ fun AudioConverterProScreen(
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.primary
                                         )
+                                        val clockText = if (isPlayingPreview || previewPositionMs > 0L) {
+                                            "${formatMillisClock(previewPositionMs)} / ${formatMillisClock(sourceMeta.durationMs)} • Tap waveform to seek"
+                                        } else {
+                                            "Duration: ${formatMillisClock(sourceMeta.durationMs)} • ${sourceMeta.bitsPerSample}-bit"
+                                        }
                                         Text(
-                                            text = "Duration: ${formatMillisClock(sourceMeta.durationMs)} • ${sourceMeta.bitsPerSample}-bit",
+                                            text = clockText,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                 }
 
-                                // Waveform bar visualizer
+                                // Interactive Seekable Waveform Bar Visualizer
                                 val activeColor = MaterialTheme.colorScheme.primary
                                 val inactiveColor = MaterialTheme.colorScheme.outlineVariant
                                 val peaks = sourceMeta.waveformPeaks.ifEmpty { List(40) { 0.35f } }
                                 Canvas(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(48.dp)
+                                        .height(52.dp)
+                                        .pointerInput(sourceMeta.filename) {
+                                            detectTapGestures { offset ->
+                                                if (size.width > 0) {
+                                                    onSeekPreview((offset.x / size.width.toFloat()).coerceIn(0f, 1f))
+                                                }
+                                            }
+                                        }
                                         .testTag("audio_pro_waveform")
                                 ) {
                                     val count = peaks.size.coerceAtLeast(1)
@@ -224,7 +265,8 @@ fun AudioConverterProScreen(
                                     val centerY = size.height / 2f
                                     peaks.forEachIndexed { idx, amp ->
                                         val frac = idx.toFloat() / count.toFloat()
-                                        val barColor = if (isPlayingPreview && frac <= previewProgress) activeColor else activeColor.copy(alpha = 0.55f)
+                                        val isPlayed = frac <= previewProgress && (isPlayingPreview || previewProgress > 0f)
+                                        val barColor = if (isPlayed) activeColor else activeColor.copy(alpha = 0.42f)
                                         val barH = (amp.coerceIn(0.08f, 1f) * size.height * 0.88f).coerceAtLeast(4f)
                                         drawRoundRect(
                                             color = if (peaks.isEmpty()) inactiveColor else barColor,
@@ -253,6 +295,113 @@ fun AudioConverterProScreen(
             }
         }
 
+        // Quick Studio Presets
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Quick Mastering Presets",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AssistChip(
+                            onClick = {
+                                onUpdateOptions {
+                                    it.copy(
+                                        outputFormat = AudioProOutputFormat.MP3,
+                                        targetSampleRate = 44_100,
+                                        bitrateKbps = 320,
+                                        stereoChannels = true
+                                    )
+                                }
+                            },
+                            leadingIcon = { Icon(Icons.Filled.MusicNote, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text("MP3 320 kbps") },
+                            modifier = Modifier.testTag("audio_pro_preset_mp3")
+                        )
+                        AssistChip(
+                            onClick = {
+                                onUpdateOptions {
+                                    it.copy(
+                                        outputFormat = AudioProOutputFormat.OGG,
+                                        targetSampleRate = 48_000,
+                                        bitrateKbps = 160,
+                                        stereoChannels = true
+                                    )
+                                }
+                            },
+                            label = { Text("OGG 160 kbps") },
+                            modifier = Modifier.testTag("audio_pro_preset_ogg")
+                        )
+                        AssistChip(
+                            onClick = {
+                                onUpdateOptions {
+                                    it.copy(
+                                        outputFormat = AudioProOutputFormat.M4A_AAC,
+                                        targetSampleRate = 44_100,
+                                        bitrateKbps = 256,
+                                        stereoChannels = true
+                                    )
+                                }
+                            },
+                            label = { Text("M4A 256 kbps") }
+                        )
+                        AssistChip(
+                            onClick = {
+                                onUpdateOptions {
+                                    it.copy(
+                                        outputFormat = AudioProOutputFormat.WAV_16,
+                                        targetSampleRate = 44_100,
+                                        stereoChannels = true
+                                    )
+                                }
+                            },
+                            label = { Text("CD Master (44.1kHz)") }
+                        )
+                        AssistChip(
+                            onClick = {
+                                onUpdateOptions {
+                                    it.copy(
+                                        outputFormat = AudioProOutputFormat.WAV_24,
+                                        targetSampleRate = 96_000,
+                                        stereoChannels = true,
+                                        normalizePeak = true
+                                    )
+                                }
+                            },
+                            label = { Text("Hi-Res 24-bit/96kHz") }
+                        )
+                        AssistChip(
+                            onClick = {
+                                onUpdateOptions {
+                                    it.copy(
+                                        outputFormat = AudioProOutputFormat.FLAC,
+                                        targetSampleRate = 48_000,
+                                        stereoChannels = true
+                                    )
+                                }
+                            },
+                            label = { Text("FLAC Archival") }
+                        )
+                    }
+                }
+            }
+        }
+
         // 2. Output Format Selector
         item {
             Card(
@@ -276,13 +425,7 @@ fun AudioConverterProScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    onUpdateOptions {
-                                        if (fmt == AudioProOutputFormat.RAW_PCM) {
-                                            it.copy(outputFormat = fmt, targetSampleRate = 44_100, stereoChannels = true)
-                                        } else {
-                                            it.copy(outputFormat = fmt)
-                                        }
-                                    }
+                                    onUpdateOptions { cur -> cur.copy(outputFormat = fmt) }
                                 }
                                 .testTag("audio_pro_format_${fmt.name.lowercase()}"),
                             colors = CardDefaults.cardColors(
@@ -301,15 +444,7 @@ fun AudioConverterProScreen(
                             ) {
                                 RadioButton(
                                     selected = selected,
-                                    onClick = {
-                                        onUpdateOptions {
-                                            if (fmt == AudioProOutputFormat.RAW_PCM) {
-                                                it.copy(outputFormat = fmt, targetSampleRate = 44_100, stereoChannels = true)
-                                            } else {
-                                                it.copy(outputFormat = fmt)
-                                            }
-                                        }
-                                    }
+                                    onClick = { onUpdateOptions { cur -> cur.copy(outputFormat = fmt) } }
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(fmt.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
@@ -331,7 +466,7 @@ fun AudioConverterProScreen(
             }
         }
 
-        // 3. Mastering & DSP Options
+        // 3. Sample Rate (All Formats), Custom Bitrate (.MP3 / .M4A / .OGG only) & Mastering DSP
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
@@ -344,74 +479,210 @@ fun AudioConverterProScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        text = "3. Mastering & DSP Controls",
+                        text = "3. Sample Rate, Bitrate & DSP",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
 
-                    val isRawCd = options.outputFormat == AudioProOutputFormat.RAW_PCM
-                    Text("Sample Rate", style = MaterialTheme.typography.labelLarge)
+                    // Sample Rate available for ALL output formats
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Sample Rate (All Formats)", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = "${options.targetSampleRate} Hz",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        val rates = if (isRawCd) listOf(44_100) else listOf(44_100, 48_000, 96_000)
-                        rates.forEach { rate ->
+                        SAMPLE_RATE_PRESETS.forEach { rate ->
+                            val isSelected = !customRateOpen && options.targetSampleRate == rate
                             FilterChip(
-                                selected = options.targetSampleRate == rate,
-                                onClick = { onUpdateOptions { it.copy(targetSampleRate = rate) } },
+                                selected = isSelected,
+                                onClick = {
+                                    customRateOpen = false
+                                    onUpdateOptions { it.copy(targetSampleRate = rate) }
+                                },
                                 label = {
                                     val label = when (rate) {
+                                        8_000 -> "8 kHz"
+                                        16_000 -> "16 kHz"
+                                        22_050 -> "22.05 kHz"
+                                        32_000 -> "32 kHz"
                                         44_100 -> "44.1 kHz (CD)"
                                         48_000 -> "48 kHz (DVD)"
-                                        else -> "96 kHz (Hi-Res)"
+                                        88_200 -> "88.2 kHz"
+                                        96_000 -> "96 kHz (Hi-Res)"
+                                        192_000 -> "192 kHz (Studio)"
+                                        else -> "${rate} Hz"
                                     }
                                     Text(label)
                                 },
                                 modifier = Modifier.testTag("audio_pro_rate_$rate")
                             )
                         }
+                        FilterChip(
+                            selected = customRateOpen,
+                            onClick = { customRateOpen = !customRateOpen },
+                            leadingIcon = { Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text("Custom Hz") },
+                            modifier = Modifier.testTag("audio_pro_rate_custom_chip")
+                        )
                     }
 
-                    if (!isRawCd) {
-                        Text("Channels", style = MaterialTheme.typography.labelLarge)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = options.stereoChannels,
-                                onClick = { onUpdateOptions { it.copy(stereoChannels = true) } },
-                                label = { Text("Stereo (2 ch)") },
-                                modifier = Modifier.testTag("audio_pro_ch_stereo")
+                    AnimatedVisibility(visible = customRateOpen) {
+                        OutlinedTextField(
+                            value = customRateText,
+                            onValueChange = { raw ->
+                                val digits = raw.filter { it.isDigit() }.take(6)
+                                customRateText = digits
+                                digits.toIntOrNull()?.let { hz ->
+                                    if (hz >= 8_000) {
+                                        onUpdateOptions { it.copy(targetSampleRate = hz.coerceIn(8_000, 192_000)) }
+                                    }
+                                }
+                            },
+                            label = { Text("Custom Sample Rate (8000 – 192000 Hz)") },
+                            suffix = { Text("Hz") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("audio_pro_custom_rate_input")
+                        )
+                    }
+
+                    if (effectiveRate != options.targetSampleRate) {
+                        Text(
+                            text = "Note: ${options.outputFormat.label} uses nearest compliant codec rate $effectiveRate Hz.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    // Bitrate ONLY for MP3, M4A, & OGG
+                    if (options.outputFormat.supportsBitrate) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${options.outputFormat.extension.uppercase()} Bitrate",
+                                style = MaterialTheme.typography.labelLarge
                             )
-                            FilterChip(
-                                selected = !options.stereoChannels,
-                                onClick = { onUpdateOptions { it.copy(stereoChannels = false) } },
-                                label = { Text("Mono (1 ch)") },
-                                modifier = Modifier.testTag("audio_pro_ch_mono")
+                            Text(
+                                text = "${effectiveBitrate ?: options.bitrateKbps} kbps",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
-                    }
-
-                    if (options.outputFormat.supportsBitrate) {
-                        Text("AAC Bitrate", style = MaterialTheme.typography.labelLarge)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            listOf(128, 192, 256, 320).forEach { kbps ->
+                            BITRATE_PRESETS.forEach { kbps ->
+                                val isSelected = !customBitrateOpen && options.bitrateKbps == kbps
                                 FilterChip(
-                                    selected = options.aacBitrateKbps == kbps,
-                                    onClick = { onUpdateOptions { it.copy(aacBitrateKbps = kbps) } },
-                                    label = { Text("$kbps kbps") }
+                                    selected = isSelected,
+                                    onClick = {
+                                        customBitrateOpen = false
+                                        onUpdateOptions { it.copy(bitrateKbps = kbps) }
+                                    },
+                                    label = { Text("$kbps kbps") },
+                                    modifier = Modifier.testTag("audio_pro_bitrate_$kbps")
                                 )
                             }
+                            FilterChip(
+                                selected = customBitrateOpen,
+                                onClick = { customBitrateOpen = !customBitrateOpen },
+                                leadingIcon = { Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                label = { Text("Custom kbps") },
+                                modifier = Modifier.testTag("audio_pro_bitrate_custom_chip")
+                            )
+                        }
+
+                        AnimatedVisibility(visible = customBitrateOpen) {
+                            val maxKbps = if (options.outputFormat == AudioProOutputFormat.MP3) 320 else 510
+                            OutlinedTextField(
+                                value = customBitrateText,
+                                onValueChange = { raw ->
+                                    val digits = raw.filter { it.isDigit() }.take(3)
+                                    customBitrateText = digits
+                                    digits.toIntOrNull()?.let { kbps ->
+                                        if (kbps >= 16) {
+                                            onUpdateOptions { it.copy(bitrateKbps = kbps.coerceIn(16, maxKbps)) }
+                                        }
+                                    }
+                                },
+                                label = { Text("Custom Bitrate (16 – $maxKbps kbps)") },
+                                suffix = { Text("kbps") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("audio_pro_custom_bitrate_input")
+                            )
                         }
                     }
 
+                    // Channels (Stereo / Mono)
+                    Text("Channels", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = options.stereoChannels,
+                            onClick = { onUpdateOptions { it.copy(stereoChannels = true) } },
+                            label = { Text("Stereo (2 ch)") },
+                            modifier = Modifier.testTag("audio_pro_ch_stereo")
+                        )
+                        FilterChip(
+                            selected = !options.stereoChannels,
+                            onClick = { onUpdateOptions { it.copy(stereoChannels = false) } },
+                            label = { Text("Mono (1 ch)") },
+                            modifier = Modifier.testTag("audio_pro_ch_mono")
+                        )
+                    }
+
                     HorizontalDivider()
+
+                    // Manual Preamp Gain (-12 dB .. +12 dB)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val sign = if (options.preampGainDb > 0.05f) "+" else ""
+                        Text(
+                            text = "Preamp Gain: $sign${"%.1f".format(options.preampGainDb)} dB",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        if (kotlin.math.abs(options.preampGainDb) > 0.1f) {
+                            TextButton(onClick = { onUpdateOptions { it.copy(preampGainDb = 0f) } }) {
+                                Text("Reset 0 dB")
+                            }
+                        }
+                    }
+                    Slider(
+                        value = options.preampGainDb,
+                        onValueChange = { v ->
+                            val snapped = ((v * 2f).roundToInt() / 2f).coerceIn(-12f, 12f)
+                            onUpdateOptions { it.copy(preampGainDb = snapped) }
+                        },
+                        valueRange = -12f..12f,
+                        modifier = Modifier.testTag("audio_pro_gain_slider")
+                    )
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -430,6 +701,26 @@ fun AudioConverterProScreen(
                             checked = options.normalizePeak,
                             onCheckedChange = { on -> onUpdateOptions { it.copy(normalizePeak = on) } },
                             modifier = Modifier.testTag("audio_pro_normalize_switch")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Remove DC Offset", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Centers waveform at 0V to eliminate start/end clicks.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = options.removeDcOffset,
+                            onCheckedChange = { on -> onUpdateOptions { it.copy(removeDcOffset = on) } },
+                            modifier = Modifier.testTag("audio_pro_dcoffset_switch")
                         )
                     }
 
@@ -497,6 +788,55 @@ fun AudioConverterProScreen(
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
+                    }
+
+                    // Collapsible Embedded Audio Metadata Tags (ID3v2 / VorbisComment / RIFF INFO)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { tagsExpanded = !tagsExpanded }
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Label, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text("Embedded Track Metadata (ID3 / Vorbis)", style = MaterialTheme.typography.labelLarge)
+                        }
+                        Icon(
+                            imageVector = if (tagsExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                            contentDescription = "Toggle metadata tags"
+                        )
+                    }
+                    AnimatedVisibility(visible = tagsExpanded) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = options.tagTitle,
+                                onValueChange = { v -> onUpdateOptions { it.copy(tagTitle = v) } },
+                                label = { Text("Title") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = options.tagArtist,
+                                    onValueChange = { v -> onUpdateOptions { it.copy(tagArtist = v) } },
+                                    label = { Text("Artist") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedTextField(
+                                    value = options.tagAlbum,
+                                    onValueChange = { v -> onUpdateOptions { it.copy(tagAlbum = v) } },
+                                    label = { Text("Album") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -568,11 +908,15 @@ fun AudioConverterProScreen(
                             fontWeight = FontWeight.Bold,
                             color = LaserSuccess
                         )
+                        val brNote = rep.bitrateKbps?.let { " • $it kbps" }.orEmpty()
                         Text(
-                            text = "${rep.outputFormat.label} • ${rep.targetSampleRate} Hz • ${if (rep.channels == 1) "Mono" else "Stereo"} • ${CapacityCalculator.formatBytes(rep.outputBytes)}",
+                            text = "${rep.outputFormat.label} • ${rep.targetSampleRate} Hz$brNote • ${if (rep.channels == 1) "Mono" else "Stereo"} • ${CapacityCalculator.formatBytes(rep.outputBytes)}",
                             style = MaterialTheme.typography.bodySmall
                         )
-                        val gainNote = if (rep.peakNormalizedGainDb > 0.05f) " • Normalized +${"%.1f".format(rep.peakNormalizedGainDb)} dB" else ""
+                        val gainNote = if (kotlin.math.abs(rep.peakNormalizedGainDb) > 0.05f) {
+                            val sign = if (rep.peakNormalizedGainDb > 0f) "+" else ""
+                            " • Gain $sign${"%.1f".format(rep.peakNormalizedGainDb)} dB"
+                        } else ""
                         Text(
                             text = "Duration: ${formatMillisClock(rep.durationMs)} • Elapsed: ${rep.elapsedMs} ms$gainNote",
                             style = MaterialTheme.typography.labelSmall,
@@ -583,19 +927,30 @@ fun AudioConverterProScreen(
             }
         }
 
-        // Convert & Save CTA
+        // Convert & Save CTA + Estimated Size readout
         item {
-            Button(
-                onClick = { onConvertAndSave(options.outputFormat) },
-                enabled = sourceMeta != null && !isConverting && !isProbing,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp)
-                    .testTag("audio_pro_convert_button")
-            ) {
-                Icon(Icons.Filled.Transform, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Convert & Save as ${options.outputFormat.label}")
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (sourceMeta != null && estimatedOutputBytes > 0L) {
+                    val estRateNote = "$effectiveRate Hz" + (effectiveBitrate?.let { " • $it kbps" } ?: "")
+                    Text(
+                        text = "Estimated Output: ~${CapacityCalculator.formatBytes(estimatedOutputBytes)} ($estRateNote • ${if (options.stereoChannels) "Stereo" else "Mono"})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
+                }
+                Button(
+                    onClick = { onConvertAndSave(options.outputFormat) },
+                    enabled = sourceMeta != null && !isConverting && !isProbing,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .testTag("audio_pro_convert_button")
+                ) {
+                    Icon(Icons.Filled.Transform, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Convert & Save as ${options.outputFormat.label}")
+                }
             }
         }
     }

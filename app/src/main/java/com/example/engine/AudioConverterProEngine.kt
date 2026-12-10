@@ -67,8 +67,14 @@ object AudioConverterProEngine {
         filename: String
     ): AudioProSourceMetadata = withContext(Dispatchers.IO) {
         val ext = filename.substringAfterLast('.', "").uppercase()
+        val parsedFileTags = AudioCdEngine.parseTrackMetadataFromFilename(filename)
         // 1. Try pure-Kotlin WAV / AIFF inspection first
-        probeWavOrAiff(streamResolver, source, filename)?.let { return@withContext it }
+        probeWavOrAiff(streamResolver, source, filename)?.let { wavMeta ->
+            return@withContext wavMeta.copy(
+                detectedTitle = parsedFileTags.first,
+                detectedArtist = parsedFileTags.second
+            )
+        }
 
         // 2. Fallback to Android MediaExtractor for MP3 / FLAC / M4A / OGG / OPUS / WMA / AAC
         if (context == null) {
@@ -80,16 +86,41 @@ object AudioConverterProEngine {
                 bitsPerSample = 16,
                 durationMs = 0L,
                 fileSizeBytes = source.sizeBytes,
-                waveformPeaks = emptyList()
+                waveformPeaks = emptyList(),
+                detectedTitle = parsedFileTags.first,
+                detectedArtist = parsedFileTags.second
             )
         }
 
         val extractor = MediaExtractor()
         var tempFile: File? = null
+        var detectedTitle = parsedFileTags.first
+        var detectedArtist = parsedFileTags.second
+        var detectedAlbum = ""
         try {
             when (source) {
-                is FileContentSource.SafUri -> extractor.setDataSource(context, source.uri, null)
-                is FileContentSource.LocalFile -> extractor.setDataSource(source.path)
+                is FileContentSource.SafUri -> {
+                    extractor.setDataSource(context, source.uri, null)
+                    runCatching {
+                        val mmr = android.media.MediaMetadataRetriever()
+                        mmr.setDataSource(context, source.uri)
+                        mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }?.let { detectedTitle = it }
+                        mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() }?.let { detectedArtist = it }
+                        mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_ALBUM)?.takeIf { it.isNotBlank() }?.let { detectedAlbum = it }
+                        mmr.release()
+                    }
+                }
+                is FileContentSource.LocalFile -> {
+                    extractor.setDataSource(source.path)
+                    runCatching {
+                        val mmr = android.media.MediaMetadataRetriever()
+                        mmr.setDataSource(source.path)
+                        mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }?.let { detectedTitle = it }
+                        mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() }?.let { detectedArtist = it }
+                        mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_ALBUM)?.takeIf { it.isNotBlank() }?.let { detectedAlbum = it }
+                        mmr.release()
+                    }
+                }
                 else -> {
                     val temp = File(context.cacheDir, "pro_probe_${UUID.randomUUID()}.${ext.lowercase().ifBlank { "tmp" }}")
                     tempFile = temp
@@ -143,11 +174,56 @@ object AudioConverterProEngine {
                 bitsPerSample = bits,
                 durationMs = (durationUs / 1000L).coerceAtLeast(0L),
                 fileSizeBytes = source.sizeBytes,
-                waveformPeaks = peaks
+                waveformPeaks = peaks,
+                detectedTitle = detectedTitle,
+                detectedArtist = detectedArtist,
+                detectedAlbum = detectedAlbum
             )
         } finally {
             try { extractor.release() } catch (_: Exception) {}
             tempFile?.delete()
+        }
+    }
+
+    fun resolveEffectiveSampleRate(requestedHz: Int, format: AudioProOutputFormat): Int {
+        val clamped = requestedHz.coerceIn(8_000, 192_000)
+        return when (format) {
+            AudioProOutputFormat.MP3 -> Mp3PureEncoder.resolveNearestMpegSampleRate(clamped)
+            AudioProOutputFormat.M4A_AAC -> Mp3PureEncoder.resolveNearestMpegSampleRate(clamped)
+            else -> clamped
+        }
+    }
+
+    fun resolveEffectiveBitrateKbps(requestedKbps: Int, format: AudioProOutputFormat, sampleRateHz: Int): Int? {
+        if (!format.supportsBitrate) return null
+        return when (format) {
+            AudioProOutputFormat.MP3 -> Mp3PureEncoder.resolveNearestMpegBitrate(requestedKbps.coerceIn(8, 320), sampleRateHz)
+            AudioProOutputFormat.M4A_AAC -> requestedKbps.coerceIn(32, 512)
+            AudioProOutputFormat.OGG -> requestedKbps.coerceIn(16, 510)
+            else -> null
+        }
+    }
+
+    fun estimateOutputSizeBytes(durationMs: Long, options: AudioProConversionOptions): Long {
+        if (durationMs <= 0L) return 0L
+        val trimStart = options.trimStartMs.coerceAtLeast(0L)
+        val effectiveDurMs = if (options.trimEndMs > trimStart && options.trimEndMs > 0L) {
+            (minOf(durationMs, options.trimEndMs) - trimStart).coerceAtLeast(0L)
+        } else {
+            (durationMs - trimStart).coerceAtLeast(0L)
+        }
+        val sec = effectiveDurMs / 1000.0
+        val ch = if (options.stereoChannels) 2 else 1
+        val rate = resolveEffectiveSampleRate(options.targetSampleRate, options.outputFormat)
+        return when (options.outputFormat) {
+            AudioProOutputFormat.WAV_16, AudioProOutputFormat.AIFF -> (sec * rate * ch * 2.0 + 64.0).toLong()
+            AudioProOutputFormat.WAV_24 -> (sec * rate * ch * 3.0 + 64.0).toLong()
+            AudioProOutputFormat.RAW_PCM -> (sec * rate * ch * 2.0).toLong()
+            AudioProOutputFormat.FLAC -> ((sec * rate * ch * 2.0) * 0.58).toLong()
+            AudioProOutputFormat.MP3, AudioProOutputFormat.M4A_AAC, AudioProOutputFormat.OGG -> {
+                val kbps = resolveEffectiveBitrateKbps(options.bitrateKbps, options.outputFormat, rate) ?: 192
+                ((sec * kbps * 1000.0) / 8.0 + 2048.0).toLong()
+            }
         }
     }
 
@@ -162,8 +238,12 @@ object AudioConverterProEngine {
         onProgress: ((Float, String) -> Unit)? = null
     ): AudioProConversionReport = withContext(Dispatchers.IO) {
         val startMs = System.currentTimeMillis()
-        val effectiveRate = if (options.outputFormat == AudioProOutputFormat.RAW_PCM) 44_100 else options.targetSampleRate
-        val effectiveChannels = if (options.outputFormat == AudioProOutputFormat.RAW_PCM) 2 else if (options.stereoChannels) 2 else 1
+        val effectiveRate = resolveEffectiveSampleRate(options.targetSampleRate, options.outputFormat)
+        val effectiveChannels = if (options.stereoChannels) 2 else 1
+        val effectiveBitrateKbps = resolveEffectiveBitrateKbps(options.bitrateKbps, options.outputFormat, effectiveRate)
+        val tagTitle = options.tagTitle.trim().ifBlank { sourceFilename.substringBeforeLast('.') }
+        val tagArtist = options.tagArtist.trim()
+        val tagAlbum = options.tagAlbum.trim()
 
         onProgress?.invoke(0.05f, "Decoding source audio stream...")
 
@@ -183,7 +263,7 @@ object AudioConverterProEngine {
                 trimStartMs = options.trimStartMs,
                 trimEndMs = options.trimEndMs,
                 destFloatFile = decodedPcmFile,
-                onProgress = { frac -> onProgress?.invoke(0.05f + frac * 0.45f, "Decoding & resampling to ${effectiveRate} Hz...") }
+                onProgress = { frac -> onProgress?.invoke(0.05f + frac * 0.45f, "Decoding & resampling to $effectiveRate Hz...") }
             )
 
             val totalFrames = decodeStats.totalFrames
@@ -191,11 +271,20 @@ object AudioConverterProEngine {
                 throw IOException("Decoded audio contains 0 samples (check trim range or source audio).")
             }
 
-            // Compute normalization gain & fade parameters
-            val gain = if (options.normalizePeak && decodeStats.peakAbs > 0.0001f && decodeStats.peakAbs < 0.966f) {
-                0.966f / decodeStats.peakAbs // Target -0.3 dBFS peak
+            // Compute combined DC offset, manual preamp gain, and peak normalization (-0.3 dBFS)
+            val dcL = if (options.removeDcOffset) decodeStats.meanL else 0f
+            val dcR = if (options.removeDcOffset) decodeStats.meanR else 0f
+            val manualGain = if (abs(options.preampGainDb) > 0.05f) {
+                10.0.pow((options.preampGainDb.coerceIn(-12f, 12f) / 20.0)).toFloat()
             } else 1.0f
-            val gainDb = if (gain > 1.001f) (20.0 * log10(gain.toDouble())).toFloat() else 0f
+            val adjustedPeak = (decodeStats.peakAbs * manualGain).coerceAtLeast(0.0001f)
+            val normGain = if (options.normalizePeak && adjustedPeak > 0.0001f && adjustedPeak < 0.966f) {
+                0.966f / adjustedPeak
+            } else if (options.normalizePeak && adjustedPeak > 0.966f) {
+                0.966f / adjustedPeak
+            } else 1.0f
+            val totalGain = manualGain * normGain
+            val gainDb = if (abs(totalGain - 1.0f) > 0.005f) (20.0 * log10(totalGain.toDouble())).toFloat() else 0f
 
             val fadeInFrames = ((options.fadeInMs.toLong() * effectiveRate) / 1000L).coerceIn(0L, totalFrames / 2L)
             val fadeOutFrames = ((options.fadeOutMs.toLong() * effectiveRate) / 1000L).coerceIn(0L, totalFrames / 2L)
@@ -205,30 +294,34 @@ object AudioConverterProEngine {
             val countingOut = CountingOutputStream(BufferedOutputStream(outputStream, 131_072))
             when (options.outputFormat) {
                 AudioProOutputFormat.WAV_16 -> {
+                    val infoChunk = buildWavRiffInfoChunk(tagTitle, tagArtist, tagAlbum)
                     val dataBytes = totalFrames * effectiveChannels * 2L
-                    countingOut.write(buildWavHeader44(dataBytes, effectiveRate, effectiveChannels, 16))
-                    streamProcessedPcm(decodedPcmFile, totalFrames, effectiveChannels, gain, fadeInFrames, fadeOutFrames, bitsPerSample = 16, bigEndian = false, countingOut) { f ->
+                    countingOut.write(buildWavHeader44(dataBytes, effectiveRate, effectiveChannels, 16, extraChunkBytes = infoChunk.size.toLong()))
+                    streamProcessedPcm(decodedPcmFile, totalFrames, effectiveChannels, totalGain, dcL, dcR, fadeInFrames, fadeOutFrames, bitsPerSample = 16, bigEndian = false, countingOut) { f ->
                         onProgress?.invoke(0.55f + f * 0.43f, "Writing WAV 16-bit PCM...")
                     }
+                    if (infoChunk.isNotEmpty()) countingOut.write(infoChunk)
                 }
                 AudioProOutputFormat.WAV_24 -> {
+                    val infoChunk = buildWavRiffInfoChunk(tagTitle, tagArtist, tagAlbum)
                     val dataBytes = totalFrames * effectiveChannels * 3L
-                    countingOut.write(buildWavHeader44(dataBytes, effectiveRate, effectiveChannels, 24))
-                    streamProcessedPcm(decodedPcmFile, totalFrames, effectiveChannels, gain, fadeInFrames, fadeOutFrames, bitsPerSample = 24, bigEndian = false, countingOut) { f ->
+                    countingOut.write(buildWavHeader44(dataBytes, effectiveRate, effectiveChannels, 24, extraChunkBytes = infoChunk.size.toLong()))
+                    streamProcessedPcm(decodedPcmFile, totalFrames, effectiveChannels, totalGain, dcL, dcR, fadeInFrames, fadeOutFrames, bitsPerSample = 24, bigEndian = false, countingOut) { f ->
                         onProgress?.invoke(0.55f + f * 0.43f, "Writing WAV 24-bit Hi-Res PCM...")
                     }
+                    if (infoChunk.isNotEmpty()) countingOut.write(infoChunk)
                 }
                 AudioProOutputFormat.AIFF -> {
                     val dataBytes = totalFrames * effectiveChannels * 2L
                     countingOut.write(buildAiffHeader54(totalFrames, effectiveRate, effectiveChannels, 16))
-                    streamProcessedPcm(decodedPcmFile, totalFrames, effectiveChannels, gain, fadeInFrames, fadeOutFrames, bitsPerSample = 16, bigEndian = true, countingOut) { f ->
+                    streamProcessedPcm(decodedPcmFile, totalFrames, effectiveChannels, totalGain, dcL, dcR, fadeInFrames, fadeOutFrames, bitsPerSample = 16, bigEndian = true, countingOut) { f ->
                         onProgress?.invoke(0.55f + f * 0.43f, "Writing AIFF Big-Endian PCM...")
                     }
                     if ((dataBytes and 1L) != 0L) countingOut.write(0)
                 }
                 AudioProOutputFormat.RAW_PCM -> {
-                    streamProcessedPcm(decodedPcmFile, totalFrames, 2, gain, fadeInFrames, fadeOutFrames, bitsPerSample = 16, bigEndian = false, countingOut) { f ->
-                        onProgress?.invoke(0.55f + f * 0.43f, "Writing Red Book 44.1 kHz Raw PCM...")
+                    streamProcessedPcm(decodedPcmFile, totalFrames, effectiveChannels, totalGain, dcL, dcR, fadeInFrames, fadeOutFrames, bitsPerSample = 16, bigEndian = false, countingOut) { f ->
+                        onProgress?.invoke(0.55f + f * 0.43f, "Writing Raw PCM ($effectiveRate Hz)...")
                     }
                     // Pad cleanly to 2352-byte CD-DA sector boundary
                     val rem = (countingOut.bytesWritten % 2352L).toInt()
@@ -236,26 +329,50 @@ object AudioConverterProEngine {
                 }
                 AudioProOutputFormat.FLAC -> {
                     FileOutputStream(processedPcmFile).use { fos ->
-                        streamProcessedPcm(decodedPcmFile, totalFrames, effectiveChannels, gain, fadeInFrames, fadeOutFrames, bitsPerSample = 16, bigEndian = false, fos) { f ->
+                        streamProcessedPcm(decodedPcmFile, totalFrames, effectiveChannels, totalGain, dcL, dcR, fadeInFrames, fadeOutFrames, bitsPerSample = 16, bigEndian = false, fos) { f ->
                             onProgress?.invoke(0.55f + f * 0.15f, "Preparing PCM for FLAC...")
                         }
                     }
-                    encodeS16FileAsFlac(
+                    encodeS16FileAsFlacInternal(
                         pcmFile = processedPcmFile,
                         totalFrames = totalFrames,
                         sampleRate = effectiveRate,
                         channels = effectiveChannels,
-                        title = sourceFilename.substringBeforeLast('.'),
+                        title = tagTitle,
+                        artist = tagArtist,
+                        album = tagAlbum,
                         out = countingOut
                     ) { f ->
                         onProgress?.invoke(0.70f + f * 0.28f, "Compressing FLAC lossless frames...")
                     }
                 }
+                AudioProOutputFormat.MP3 -> {
+                    val mp3Bitrate = effectiveBitrateKbps ?: 192
+                    FileOutputStream(processedPcmFile).use { fos ->
+                        streamProcessedPcm(decodedPcmFile, totalFrames, effectiveChannels, totalGain, dcL, dcR, fadeInFrames, fadeOutFrames, bitsPerSample = 16, bigEndian = false, fos) { f ->
+                            onProgress?.invoke(0.55f + f * 0.12f, "Preparing PCM for MP3 encoder...")
+                        }
+                    }
+                    Mp3PureEncoder.encodeS16FileAsMp3(
+                        pcmFile = processedPcmFile,
+                        totalFrames = totalFrames,
+                        sampleRate = effectiveRate,
+                        channels = effectiveChannels,
+                        bitrateKbps = mp3Bitrate,
+                        title = tagTitle,
+                        artist = tagArtist,
+                        album = tagAlbum,
+                        out = countingOut
+                    ) { f ->
+                        onProgress?.invoke(0.67f + f * 0.31f, "Encoding MP3 ($mp3Bitrate kbps • $effectiveRate Hz)...")
+                    }
+                }
                 AudioProOutputFormat.M4A_AAC -> {
+                    val aacBitrate = effectiveBitrateKbps ?: 192
                     val tempM4a = File(workDir, "discforge_aac_${UUID.randomUUID()}.m4a")
                     try {
                         FileOutputStream(processedPcmFile).use { fos ->
-                            streamProcessedPcm(decodedPcmFile, totalFrames, effectiveChannels, gain, fadeInFrames, fadeOutFrames, bitsPerSample = 16, bigEndian = false, fos) { f ->
+                            streamProcessedPcm(decodedPcmFile, totalFrames, effectiveChannels, totalGain, dcL, dcR, fadeInFrames, fadeOutFrames, bitsPerSample = 16, bigEndian = false, fos) { f ->
                                 onProgress?.invoke(0.55f + f * 0.15f, "Preparing PCM for AAC encoder...")
                             }
                         }
@@ -264,14 +381,36 @@ object AudioConverterProEngine {
                             totalFrames = totalFrames,
                             sampleRate = effectiveRate,
                             channels = effectiveChannels,
-                            bitrateKbps = options.aacBitrateKbps,
+                            bitrateKbps = aacBitrate,
                             destM4aFile = tempM4a
                         ) { f ->
-                            onProgress?.invoke(0.70f + f * 0.25f, "Encoding AAC (${options.aacBitrateKbps} kbps)...")
+                            onProgress?.invoke(0.70f + f * 0.25f, "Encoding AAC ($aacBitrate kbps • $effectiveRate Hz)...")
                         }
                         FileInputStream(tempM4a).use { ins -> ins.copyTo(countingOut) }
                     } finally {
                         tempM4a.delete()
+                    }
+                }
+                AudioProOutputFormat.OGG -> {
+                    val oggBitrate = effectiveBitrateKbps ?: 160
+                    FileOutputStream(processedPcmFile).use { fos ->
+                        streamProcessedPcm(decodedPcmFile, totalFrames, effectiveChannels, totalGain, dcL, dcR, fadeInFrames, fadeOutFrames, bitsPerSample = 16, bigEndian = false, fos) { f ->
+                            onProgress?.invoke(0.55f + f * 0.15f, "Preparing PCM for Ogg encoder...")
+                        }
+                    }
+                    OggEncoder.encodeS16FileAsOgg(
+                        pcmFile = processedPcmFile,
+                        totalFrames = totalFrames,
+                        sampleRate = effectiveRate,
+                        channels = effectiveChannels,
+                        bitrateKbps = oggBitrate,
+                        title = tagTitle,
+                        artist = tagArtist,
+                        album = tagAlbum,
+                        canTryMediaCodec = context != null,
+                        out = countingOut
+                    ) { f ->
+                        onProgress?.invoke(0.70f + f * 0.28f, "Encoding OGG ($oggBitrate kbps • $effectiveRate Hz)...")
                     }
                 }
             }
@@ -286,6 +425,7 @@ object AudioConverterProEngine {
                 outputBytes = countingOut.bytesWritten,
                 targetSampleRate = effectiveRate,
                 channels = effectiveChannels,
+                bitrateKbps = effectiveBitrateKbps,
                 durationMs = durMs,
                 peakNormalizedGainDb = gainDb,
                 elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
@@ -321,11 +461,17 @@ object AudioConverterProEngine {
         return hdr
     }
 
-    fun buildWavHeader44(pcmDataBytes: Long, sampleRate: Int, channels: Int, bitsPerSample: Int): ByteArray {
+    fun buildWavHeader44(
+        pcmDataBytes: Long,
+        sampleRate: Int,
+        channels: Int,
+        bitsPerSample: Int,
+        extraChunkBytes: Long = 0L
+    ): ByteArray {
         val header = ByteArray(44)
         val byteRate = sampleRate.toLong() * channels * (bitsPerSample / 8)
         val blockAlign = channels * (bitsPerSample / 8)
-        val riffSize = (36L + pcmDataBytes).coerceAtMost(0xFFFFFFFFL)
+        val riffSize = (36L + pcmDataBytes + extraChunkBytes).coerceAtMost(0xFFFFFFFFL)
         val dataSize = pcmDataBytes.coerceAtMost(0xFFFFFFFFL)
         "RIFF".toByteArray(StandardCharsets.US_ASCII).copyInto(header, 0)
         BinaryPrimitives.putU32LE(header, 4, riffSize)
@@ -342,7 +488,40 @@ object AudioConverterProEngine {
         return header
     }
 
-    private data class FloatDecodeStats(val totalFrames: Long, val peakAbs: Float)
+    private fun buildWavRiffInfoChunk(title: String, artist: String, album: String): ByteArray {
+        val fields = listOfNotNull(
+            title.takeIf { it.isNotBlank() }?.let { "INAM" to it },
+            artist.takeIf { it.isNotBlank() }?.let { "IART" to it },
+            album.takeIf { it.isNotBlank() }?.let { "IPRD" to it }
+        )
+        if (fields.isEmpty()) return ByteArray(0)
+        val sub = ByteArrayOutputStream()
+        sub.write("INFO".toByteArray(StandardCharsets.US_ASCII))
+        for ((tag, value) in fields) {
+            val raw = (value + "\u0000").toByteArray(StandardCharsets.UTF_8)
+            sub.write(tag.toByteArray(StandardCharsets.US_ASCII), 0, 4)
+            val lenArr = ByteArray(4)
+            BinaryPrimitives.putU32LE(lenArr, 0, raw.size.toLong())
+            sub.write(lenArr)
+            sub.write(raw)
+            if ((raw.size and 1) != 0) sub.write(0)
+        }
+        val payload = sub.toByteArray()
+        val out = ByteArrayOutputStream()
+        out.write("LIST".toByteArray(StandardCharsets.US_ASCII))
+        val hdrLen = ByteArray(4)
+        BinaryPrimitives.putU32LE(hdrLen, 0, payload.size.toLong())
+        out.write(hdrLen)
+        out.write(payload)
+        return out.toByteArray()
+    }
+
+    private data class FloatDecodeStats(
+        val totalFrames: Long,
+        val peakAbs: Float,
+        val meanL: Float,
+        val meanR: Float
+    )
 
     private suspend fun decodeToFloatPcmFile(
         context: Context?,
@@ -376,9 +555,100 @@ object AudioConverterProEngine {
                 writer.finish()
                 bos.flush()
                 onProgress(1.0f)
-                return FloatDecodeStats(writer.emittedFrames, writer.peakAbs)
+                return FloatDecodeStats(writer.emittedFrames, writer.peakAbs, writer.meanL, writer.meanR)
             }
         }
+    }
+
+    /**
+     * Real-time streaming PCM decoder at 44.1 kHz Stereo S16LE for instant AudioTrack preview
+     * (starts emitting PCM chunks immediately with zero full-file temp buffering).
+     */
+    suspend fun streamPreviewPcm44kS16LE(
+        context: Context?,
+        streamResolver: ContentStreamResolver,
+        source: FileContentSource,
+        filename: String,
+        trimStartMs: Long,
+        trimEndMs: Long,
+        gainLinear: Float,
+        onPcmChunk: (pcmBytes: ByteArray, length: Int, totalPlayedMs: Long) -> Boolean
+    ) = withContext(Dispatchers.IO) {
+        var totalFramesEmitted = 0L
+        val sinkStream = object : OutputStream() {
+            private val fBuf = ByteArray(4)
+            private var fPos = 0
+            private val pcmChunk = ByteArray(8192)
+            private var pcmPos = 0
+            private var stopped = false
+
+            override fun write(b: Int) {
+                if (stopped) return
+                fBuf[fPos++] = b.toByte()
+                if (fPos == 4) {
+                    val bits = (fBuf[0].toInt() and 0xFF) or
+                        ((fBuf[1].toInt() and 0xFF) shl 8) or
+                        ((fBuf[2].toInt() and 0xFF) shl 16) or
+                        ((fBuf[3].toInt() and 0xFF) shl 24)
+                    val s = (java.lang.Float.intBitsToFloat(bits) * gainLinear).coerceIn(-1f, 1f)
+                    val s16 = (s * 32767.0f).roundToInt().coerceIn(-32768, 32767)
+                    pcmChunk[pcmPos++] = (s16 and 0xFF).toByte()
+                    pcmChunk[pcmPos++] = ((s16 ushr 8) and 0xFF).toByte()
+                    fPos = 0
+                    if (pcmPos >= pcmChunk.size) flushPcm()
+                }
+            }
+
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                if (stopped) return
+                var i = off
+                val end = off + len
+                while (i < end && !stopped) {
+                    if (fPos == 0 && i + 4 <= end) {
+                        val bits = (b[i].toInt() and 0xFF) or
+                            ((b[i + 1].toInt() and 0xFF) shl 8) or
+                            ((b[i + 2].toInt() and 0xFF) shl 16) or
+                            ((b[i + 3].toInt() and 0xFF) shl 24)
+                        val s = (java.lang.Float.intBitsToFloat(bits) * gainLinear).coerceIn(-1f, 1f)
+                        val s16 = (s * 32767.0f).roundToInt().coerceIn(-32768, 32767)
+                        pcmChunk[pcmPos++] = (s16 and 0xFF).toByte()
+                        pcmChunk[pcmPos++] = ((s16 ushr 8) and 0xFF).toByte()
+                        if (pcmPos >= pcmChunk.size) flushPcm()
+                        i += 4
+                    } else {
+                        write(b[i].toInt())
+                        i++
+                    }
+                }
+            }
+
+            private fun flushPcm() {
+                if (pcmPos <= 0 || stopped) return
+                totalFramesEmitted += (pcmPos / 4L)
+                val ms = trimStartMs + (totalFramesEmitted * 1000L) / 44_100L
+                val keepGoing = onPcmChunk(pcmChunk, pcmPos, ms)
+                pcmPos = 0
+                if (!keepGoing) stopped = true
+            }
+
+            override fun flush() {
+                flushPcm()
+            }
+        }
+
+        val writer = FloatChannelResamplingWriter(
+            dstRate = 44_100,
+            dstChannels = 2,
+            trimStartMs = trimStartMs,
+            trimEndMs = trimEndMs,
+            out = sinkStream
+        )
+        val pure = tryDecodeWavOrAiffToWriter(streamResolver, source, writer)
+        if (!pure && context != null) {
+            decodeViaMediaCodecToWriter(context, streamResolver, source, filename, writer) {}
+        }
+        writer.finish()
+        sinkStream.flush()
     }
 
     private suspend fun tryDecodeWavOrAiffToWriter(
@@ -667,6 +937,8 @@ object AudioConverterProEngine {
         totalFrames: Long,
         channels: Int,
         gain: Float,
+        dcOffsetL: Float,
+        dcOffsetR: Float,
         fadeInFrames: Long,
         fadeOutFrames: Long,
         bitsPerSample: Int,
@@ -711,7 +983,8 @@ object AudioConverterProEngine {
                     }
                     val effGain = gain * fadeMult
                     for (c in 0 until channels) {
-                        val s = (bbIn.getFloat((f * channels + c) * 4) * effGain).coerceIn(-1f, 1f)
+                        val dc = if (c == 0) dcOffsetL else dcOffsetR
+                        val s = ((bbIn.getFloat((f * channels + c) * 4) - dc) * effGain).coerceIn(-1f, 1f)
                         when (bitsPerSample) {
                             16 -> {
                                 val v = (s * 32767.0f).roundToInt().coerceIn(-32768, 32767)
@@ -744,12 +1017,14 @@ object AudioConverterProEngine {
         }
     }
 
-    private suspend fun encodeS16FileAsFlac(
+    internal suspend fun encodeS16FileAsFlacInternal(
         pcmFile: File,
         totalFrames: Long,
         sampleRate: Int,
         channels: Int,
         title: String,
+        artist: String = "",
+        album: String = "",
         out: OutputStream,
         onProgress: (Float) -> Unit
     ) {
@@ -783,7 +1058,7 @@ object AudioConverterProEngine {
 
         // Stream signature + STREAMINFO
         out.write(byteArrayOf(0x66, 0x4C, 0x61, 0x43)) // "fLaC"
-        val vorbisComment = buildVorbisComment(title)
+        val vorbisComment = buildVorbisComment(title, artist, album)
         val hasComment = vorbisComment.isNotEmpty()
         out.write(if (hasComment) 0x00 else 0x80) // METADATA_BLOCK_STREAMINFO
         out.write(0x00)
@@ -1201,6 +1476,12 @@ object AudioConverterProEngine {
             private set
         var peakAbs: Float = 0f
             private set
+        private var sumL: Double = 0.0
+        private var sumR: Double = 0.0
+        val meanL: Float
+            get() = if (emittedFrames > 0L) (sumL / emittedFrames.toDouble()).toFloat() else 0f
+        val meanR: Float
+            get() = if (emittedFrames > 0L) (sumR / emittedFrames.toDouble()).toFloat() else 0f
 
         private val chunkBuf = ByteArray(8192)
         private val bb = ByteBuffer.wrap(chunkBuf).order(ByteOrder.LITTLE_ENDIAN)
@@ -1251,12 +1532,16 @@ object AudioConverterProEngine {
                 val mono = ((l + r) * 0.5f).coerceIn(-1f, 1f)
                 val absV = abs(mono)
                 if (absV > peakAbs) peakAbs = absV
+                sumL += mono.toDouble()
+                sumR += mono.toDouble()
                 writeFloatLE(mono)
             } else {
                 val cl = l.coerceIn(-1f, 1f)
                 val cr = r.coerceIn(-1f, 1f)
                 val absMax = maxOf(abs(cl), abs(cr))
                 if (absMax > peakAbs) peakAbs = absMax
+                sumL += cl.toDouble()
+                sumR += cr.toDouble()
                 writeFloatLE(cl)
                 writeFloatLE(cr)
             }
@@ -1300,7 +1585,7 @@ object AudioConverterProEngine {
         }
     }
 
-    private fun buildVorbisComment(title: String): ByteArray {
+    private fun buildVorbisComment(title: String, artist: String = "", album: String = ""): ByteArray {
         val baos = ByteArrayOutputStream()
         fun writeU32LE(v: Int) {
             baos.write(v and 0xFF)
@@ -1311,7 +1596,11 @@ object AudioConverterProEngine {
         val vendor = "DiscForge Audio Converter Pro".toByteArray(StandardCharsets.UTF_8)
         writeU32LE(vendor.size)
         baos.write(vendor)
-        val comments = listOfNotNull(title.takeIf { it.isNotBlank() }?.let { "TITLE=$it" })
+        val comments = buildList {
+            if (title.isNotBlank()) add("TITLE=$title")
+            if (artist.isNotBlank()) add("ARTIST=$artist")
+            if (album.isNotBlank()) add("ALBUM=$album")
+        }
         writeU32LE(comments.size)
         comments.forEach { c ->
             val cb = c.toByteArray(StandardCharsets.UTF_8)

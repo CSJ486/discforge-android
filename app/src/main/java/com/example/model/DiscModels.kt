@@ -882,21 +882,28 @@ enum class AudioProOutputFormat(
     WAV_16("wav", "audio/wav", "WAV 16-bit PCM", "Uncompressed Red Book / studio 16-bit signed PCM (.wav)"),
     WAV_24("wav", "audio/wav", "WAV 24-bit PCM", "High-resolution 24-bit studio mastering PCM (.wav)"),
     FLAC("flac", "audio/flac", "FLAC Lossless", "Bit-exact compressed lossless audio with metadata tags (.flac)"),
-    M4A_AAC("m4a", "audio/mp4", "AAC / M4A", "Hardware-encoded MPEG-4 AAC audio (.m4a)", supportsBitrate = true),
+    MP3("mp3", "audio/mpeg", "MP3 (MPEG Layer III)", "Universal MPEG Layer III audio with ID3v2 tags & custom bitrate (.mp3)", supportsBitrate = true),
+    M4A_AAC("m4a", "audio/mp4", "AAC / M4A", "Hardware-encoded MPEG-4 AAC audio with custom bitrate (.m4a)", supportsBitrate = true),
+    OGG("ogg", "audio/ogg", "OGG (Opus / Ogg-FLAC)", "Open-source Ogg container with custom bitrate & Vorbis comments (.ogg)", supportsBitrate = true),
     AIFF("aiff", "audio/aiff", "AIFF Uncompressed", "Big-endian Apple/Broadcast 16-bit PCM (.aiff)"),
-    RAW_PCM("pcm", "application/octet-stream", "CD-DA Raw PCM", "Headerless 16-bit 44.1 kHz stereo Red Book stream (.pcm)")
+    RAW_PCM("pcm", "application/octet-stream", "CD-DA Raw PCM", "Headerless 16-bit Red Book raw PCM stream (.pcm)")
 }
 
 data class AudioProConversionOptions(
     val outputFormat: AudioProOutputFormat = AudioProOutputFormat.WAV_16,
     val targetSampleRate: Int = 44_100,
     val stereoChannels: Boolean = true,
-    val aacBitrateKbps: Int = 256,
+    val bitrateKbps: Int = 192,
     val normalizePeak: Boolean = false,
+    val preampGainDb: Float = 0f,
+    val removeDcOffset: Boolean = false,
     val fadeInMs: Int = 0,
     val fadeOutMs: Int = 0,
     val trimStartMs: Long = 0L,
-    val trimEndMs: Long = 0L
+    val trimEndMs: Long = 0L,
+    val tagTitle: String = "",
+    val tagArtist: String = "",
+    val tagAlbum: String = ""
 )
 
 data class AudioProSourceMetadata(
@@ -908,7 +915,10 @@ data class AudioProSourceMetadata(
     val bitsPerSample: Int,
     val durationMs: Long,
     val fileSizeBytes: Long,
-    val waveformPeaks: List<Float> = emptyList()
+    val waveformPeaks: List<Float> = emptyList(),
+    val detectedTitle: String = "",
+    val detectedArtist: String = "",
+    val detectedAlbum: String = ""
 )
 
 data class AudioProConversionReport(
@@ -918,6 +928,7 @@ data class AudioProConversionReport(
     val outputBytes: Long,
     val targetSampleRate: Int,
     val channels: Int,
+    val bitrateKbps: Int? = null,
     val durationMs: Long,
     val peakNormalizedGainDb: Float = 0f,
     val elapsedMs: Long = 0L
