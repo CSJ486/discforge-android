@@ -1,4 +1,4 @@
-# iOS Version is now Available (Now on Beta)
+iOS Version is now Available (Now on Beta)
 
 [https://github.com/CSJ486/DiscForge-iOS](https://github.com/CSJ486/DiscForge-iOS)
 ---
