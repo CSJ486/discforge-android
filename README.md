@@ -14,7 +14,7 @@ This app was building using **Gemini 4 Hydrogen** from Google AI Studio.
 
 ## Architecture
 
-- **UI Layer (`com.example.ui`)**: Material 3 adaptive screens (`NavigationBar` on phones, `NavigationRail` + two-pane folder tree on tablets), drag-and-drop file addition, live capacity telemetry, and optional Gemini Disc Assistant (`Firebase.ai` + App Check).
+- **UI Layer (`com.example.ui`)**: Material 3 adaptive screens (`NavigationBar` on phones, `NavigationRail` + two-pane folder tree on tablets), & drag-and-drop file addition, live capacity telemetry.
 - **ViewModel (`com.example.ui.viewmodel`)**: `DiscForgeViewModel` coordinates immutable tree edits, streaming image builds, SAF extraction, and DataStore persistence.
 - **Authoring & Reader Engines (`com.example.engine`)**:
   - `DiscImageWriterEngine`: Deterministic single-pass streaming sector writer supporting `.iso` (2048 B) and `.bin + .cue` (2352 B raw Mode 1 / Mode 2 XA).
