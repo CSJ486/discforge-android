@@ -49,11 +49,13 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.engine.AudioCdEngine
 import com.example.i18n.AppLocalization
 import com.example.i18n.LocalAppStrings
 import com.example.model.*
 import com.example.service.DiscNotificationHelper
 import com.example.storage.SafDocumentHelper
+import com.example.ui.components.ChecksumCalculatorDialog
 import com.example.ui.components.ImageBuildProgressDialog
 import com.example.ui.screens.*
 import com.example.ui.theme.BackdropCaptureState
@@ -166,6 +168,25 @@ fun DiscForgeApp(
     val discUtilsSectorHex by viewModel.discUtilsSectorHex.collectAsStateWithLifecycle()
     val discUtilsStatus by viewModel.discUtilsStatus.collectAsStateWithLifecycle()
 
+    val lastGeneratedImageInfo by viewModel.lastGeneratedImageInfo.collectAsStateWithLifecycle()
+    val dialogChecksumFilename by viewModel.dialogChecksumFilename.collectAsStateWithLifecycle()
+    val dialogChecksumResult by viewModel.dialogChecksumResult.collectAsStateWithLifecycle()
+    val isComputingDialogChecksums by viewModel.isComputingDialogChecksums.collectAsStateWithLifecycle()
+    val dialogChecksumError by viewModel.dialogChecksumError.collectAsStateWithLifecycle()
+
+    val proAudioSourceMeta by viewModel.proAudioSourceMeta.collectAsStateWithLifecycle()
+    val proAudioOptions by viewModel.proAudioOptions.collectAsStateWithLifecycle()
+    val proAudioIsProbing by viewModel.proAudioIsProbing.collectAsStateWithLifecycle()
+    val proAudioIsConverting by viewModel.proAudioIsConverting.collectAsStateWithLifecycle()
+    val proAudioProgress by viewModel.proAudioProgress.collectAsStateWithLifecycle()
+    val proAudioStage by viewModel.proAudioStage.collectAsStateWithLifecycle()
+    val proAudioIsPlayingPreview by viewModel.proAudioIsPlayingPreview.collectAsStateWithLifecycle()
+    val proAudioPreviewProgress by viewModel.proAudioPreviewProgress.collectAsStateWithLifecycle()
+    val proAudioLastReport by viewModel.proAudioLastReport.collectAsStateWithLifecycle()
+    val proAudioStatus by viewModel.proAudioStatus.collectAsStateWithLifecycle()
+
+    val importedCdgLyrics by viewModel.importedCdgLyrics.collectAsStateWithLifecycle()
+
     val requestNotificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { }
@@ -201,6 +222,13 @@ fun DiscForgeApp(
     var pendingConvertFormat by remember { mutableStateOf(DiscConvertFormat.ISO) }
     var pendingConvertPrimaryUri by remember { mutableStateOf<Uri?>(null) }
     var pendingConvertPrimaryName by remember { mutableStateOf("converted.bin") }
+
+    var showChecksumDialog by remember { mutableStateOf(false) }
+    var pendingProAudioFormat by remember { mutableStateOf(AudioProOutputFormat.WAV_16) }
+    var pendingExportCdgBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var pendingExportCdgLabel by remember { mutableStateOf("track.cdg") }
+    var pendingExportLrcBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var pendingExportLrcLabel by remember { mutableStateOf("track.lrc") }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -555,6 +583,64 @@ fun DiscForgeApp(
         if (uri != null) viewModel.convertDiscUtilsVhdToImg(uri)
     }
 
+    // Dashboard MD5/SHA-256 Checksum Dialog Picker
+    val pickChecksumFileLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.computeDialogChecksumsForUri(uri)
+    }
+
+    // Audio Converter Pro Launchers
+    val proAudioPickLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.pickProAudioSource(uri)
+    }
+
+    val proAudioSaveLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { destUri ->
+        if (destUri != null) {
+            val fmt = pendingProAudioFormat
+            val stem = (proAudioSourceMeta?.filename?.substringBeforeLast('.') ?: "audio_output")
+                .replace(Regex("[^a-zA-Z0-9_-]"), "_")
+                .ifBlank { "audio_output" }
+            val resolvedName = SafDocumentHelper.resolveDisplayName(context, destUri)
+                ?.takeIf { it.isNotBlank() }
+                ?: "$stem.${fmt.extension}"
+            viewModel.convertProAudioToUri(destUri, resolvedName)
+        }
+    }
+
+    // CD+G Lyrics Import / Export Launchers
+    val importCdgLyricsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.importCdgLyricsFileFromUri(uri)
+    }
+
+    val exportCdgBinaryLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        val bytes = pendingExportCdgBytes
+        val label = pendingExportCdgLabel
+        pendingExportCdgBytes = null
+        if (uri != null && bytes != null) {
+            viewModel.writeBytesToSafUri(uri, bytes, label)
+        }
+    }
+
+    val exportLrcTextLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        val bytes = pendingExportLrcBytes
+        val label = pendingExportLrcLabel
+        pendingExportLrcBytes = null
+        if (uri != null && bytes != null) {
+            viewModel.writeBytesToSafUri(uri, bytes, label)
+        }
+    }
+
     val primaryNavItems = listOf(
         Triple(AppDestination.DASHBOARD, Icons.Filled.Dashboard, strings.navHome),
         Triple(AppDestination.AUTHOR, Icons.Filled.CreateNewFolder, strings.navAuthor),
@@ -674,6 +760,9 @@ fun DiscForgeApp(
                                     switchPrimaryTab(AppDestination.EXPLORER)
                                 }
                             },
+                            onOpenChecksumDialog = {
+                                showChecksumDialog = true
+                            },
                             onNavigate = { dest ->
                                 if (dest.route in primaryRoutes) switchPrimaryTab(dest) else openScreen(dest)
                             }
@@ -765,7 +854,20 @@ fun DiscForgeApp(
                             onToggleBatchCopyPermit = viewModel::toggleBatchCopyPermitFlag,
                             onNavigateFloppyCreator = { openScreen(AppDestination.FLOPPY_CREATOR) },
                             onAttachWorkspaceFileAsBoot = viewModel::attachWorkspaceFileAsBoot,
-                            onSetManualCompressionRatio = viewModel::setManualCompressionRatio
+                            onSetManualCompressionRatio = viewModel::setManualCompressionRatio,
+                            importedCdgLyrics = importedCdgLyrics,
+                            onConsumeImportedCdgLyrics = viewModel::consumeImportedCdgLyrics,
+                            onRequestImportCdgLyrics = { importCdgLyricsLauncher.launch(arrayOf("*/*")) },
+                            onExportCdgBytes = { suggestedName, bytes ->
+                                pendingExportCdgBytes = bytes
+                                pendingExportCdgLabel = suggestedName
+                                exportCdgBinaryLauncher.launch(suggestedName)
+                            },
+                            onExportLrcText = { suggestedName, lrcText ->
+                                pendingExportLrcBytes = lrcText.toByteArray(Charsets.UTF_8)
+                                pendingExportLrcLabel = suggestedName
+                                exportLrcTextLauncher.launch(suggestedName)
+                            }
                         )
                     }
 
@@ -1004,6 +1106,57 @@ fun DiscForgeApp(
                         )
                     }
 
+                    composable(AppDestination.AUDIO_CONVERTER_PRO.route) {
+                        AudioConverterProScreen(
+                            sourceMeta = proAudioSourceMeta,
+                            options = proAudioOptions,
+                            isProbing = proAudioIsProbing,
+                            isConverting = proAudioIsConverting,
+                            conversionProgress = proAudioProgress,
+                            conversionStage = proAudioStage,
+                            isPlayingPreview = proAudioIsPlayingPreview,
+                            previewProgress = proAudioPreviewProgress,
+                            lastReport = proAudioLastReport,
+                            statusMessage = proAudioStatus,
+                            onPickSourceAudio = { proAudioPickLauncher.launch(arrayOf("audio/*", "*/*")) },
+                            onClearSource = viewModel::clearProAudioSource,
+                            onTogglePreviewPlay = viewModel::toggleProAudioPreview,
+                            onUpdateOptions = viewModel::updateProAudioOptions,
+                            onConvertAndSave = { targetFmt ->
+                                pendingProAudioFormat = targetFmt
+                                val stem = (proAudioSourceMeta?.filename?.substringBeforeLast('.') ?: "audio_pro")
+                                    .replace(Regex("[^a-zA-Z0-9_-]"), "_")
+                                    .ifBlank { "audio_pro" }
+                                proAudioSaveLauncher.launch("$stem.${targetFmt.extension}")
+                            },
+                            onAddSourceOrOutputToAudioCd = {
+                                viewModel.sendProAudioToAudioCd()
+                                switchPrimaryTab(AppDestination.AUTHOR)
+                            }
+                        )
+                    }
+
+                    composable(AppDestination.CAPACITY_CALCULATOR.route) {
+                        val projectAudioSecs = remember(projectState.rootFolder, projectState.isMixedAudioDataProject) {
+                            val tracks = if (projectState.isMixedAudioDataProject) {
+                                AudioCdEngine.collectMixedDataAndAudio(projectState.rootFolder).second
+                            } else {
+                                AudioCdEngine.collectOrderedAudioTracks(projectState.rootFolder)
+                            }
+                            tracks.sumOf { AudioCdEngine.estimateAudioCdTrackSectors(it) } / 75L
+                        }
+                        CapacityCalculatorScreen(
+                            activeProjectConfig = projectState.capacityConfig,
+                            activeProjectFs = projectState.fsConfig,
+                            activeProjectDataBytes = projectState.capacityStats.usedDataBytes,
+                            activeProjectAudioSeconds = projectAudioSecs,
+                            onApplyPresetToProject = { preset, sectors, sectorMode ->
+                                viewModel.applyCalculatorCapacityPreset(preset, sectors, sectorMode)
+                                switchPrimaryTab(AppDestination.AUTHOR)
+                            }
+                        )
+                    }
+
                     composable(AppDestination.SETTINGS.route) {
                         SettingsScreen(
                             settings = settings,
@@ -1068,6 +1221,8 @@ fun DiscForgeApp(
                             AppDestination.PROPERTIES -> strings.titleDiscDetails
                             AppDestination.FLOPPY_CREATOR -> strings.titleFloppyCreator
                             AppDestination.CONVERTER -> strings.titleConverter
+                            AppDestination.AUDIO_CONVERTER_PRO -> strings.titleAudioConverterPro
+                            AppDestination.CAPACITY_CALCULATOR -> strings.titleCapacityCalculator
                             AppDestination.DISCUTILS -> strings.titleDiscUtils
                             AppDestination.SETTINGS -> strings.titleSettings
                             AppDestination.ABOUT -> strings.titleAbout
@@ -1320,6 +1475,24 @@ fun DiscForgeApp(
                         }
                     }
                 }
+            }
+
+            if (showChecksumDialog) {
+                ChecksumCalculatorDialog(
+                    inspectedImage = inspectedImage,
+                    lastGeneratedImageName = lastGeneratedImageInfo?.second,
+                    targetFilename = dialogChecksumFilename,
+                    checksumResult = dialogChecksumResult,
+                    isComputing = isComputingDialogChecksums,
+                    errorMessage = dialogChecksumError,
+                    onCalculateOpenedImage = viewModel::computeDialogChecksumsForOpened,
+                    onCalculateLastGeneratedImage = viewModel::computeDialogChecksumsForLastGenerated,
+                    onPickIsoOrUdfFile = { pickChecksumFileLauncher.launch(arrayOf("*/*")) },
+                    onDismiss = {
+                        showChecksumDialog = false
+                        viewModel.clearDialogChecksumState()
+                    }
+                )
             }
         }
     }

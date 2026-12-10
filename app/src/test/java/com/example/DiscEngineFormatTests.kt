@@ -3233,4 +3233,221 @@ class DiscEngineFormatTests {
         val selfGuard = com.example.engine.DiscTreeManager.moveEntry(afterMoveToRoot, "dir_main", "dir_sub")
         assertEquals(afterMoveToRoot, selfGuard)
     }
+
+    @Test
+    fun `cdg lyrics engine parses lrc and txt converts and embeds enhanced cd session files`() = runBlocking {
+        val rawTxt = "Opening verse line\nChorus singing along"
+        val convertedLrc = CdgLyricsEngine.convertTxtToLrc(
+            rawText = rawTxt,
+            trackTitle = "Anthem",
+            artist = "DiscForge Band",
+            durationMs = 20_000L
+        )
+        assertTrue(convertedLrc.contains("[ti:Anthem]"))
+        assertTrue(convertedLrc.contains("[ar:DiscForge Band]"))
+        assertTrue(convertedLrc.contains("Opening verse line"))
+
+        val parsed = CdgLyricsEngine.parseLyrics(convertedLrc, 20_000L)
+        assertTrue(parsed.isSyncedLrc)
+        assertEquals(2, parsed.lines.size)
+
+        val cdgBytes = CdgLyricsEngine.generateCdgFileBytes(
+            rawLyricsText = convertedLrc,
+            trackTitle = "Anthem",
+            artist = "DiscForge Band",
+            durationMs = 12_000L,
+            palette = CdgPalettePreset.CLASSIC_BLUE
+        )
+        assertTrue(cdgBytes.isNotEmpty())
+        assertEquals(0, cdgBytes.size % CdgLyricsEngine.CDG_PACKET_SIZE)
+        val rendered = CdgLyricsEngine.renderCdgScreenAtTime(cdgBytes, 4_000L)
+        assertEquals(CdgLyricsEngine.CDG_SCREEN_WIDTH * CdgLyricsEngine.CDG_SCREEN_HEIGHT, rendered.size)
+
+        // Enhanced Audio CD BIN/CUE embeds CDG_LYRICS folder inside Session 2
+        val wavTrack = ByteArray(44 + 44_100 * 4 / 2).apply {
+            val wavHdr = AudioConverterProEngine.buildWavHeader44((size - 44).toLong(), 44_100, 2, 16)
+            wavHdr.copyInto(this, 0)
+        }
+        val audioFile = DiscFile(
+            id = "track_1",
+            name = "01_Anthem.wav",
+            extension = "WAV",
+            parentId = "root",
+            source = FileContentSource.InMemoryBytes(wavTrack)
+        )
+        val extrasDir = DiscFolder(
+            id = "extras",
+            name = "EXTRAS_DATA",
+            parentId = "root",
+            children = listOf(
+                DiscFile(
+                    id = "note",
+                    name = "NOTES.TXT",
+                    extension = "TXT",
+                    parentId = "extras",
+                    source = FileContentSource.InMemoryBytes("Bonus Notes".toByteArray())
+                )
+            )
+        )
+        val root = DiscFolder(id = "root", name = "ROOT", parentId = null, children = listOf(audioFile, extrasDir))
+        val trackMeta = mapOf(
+            "track_1" to AudioTrackMetadata(
+                title = "Anthem",
+                performer = "DiscForge Band",
+                cdgLyricsText = convertedLrc,
+                cdgLyricsFilename = "anthem.lrc",
+                cdgEnabled = true,
+                cdgPalette = CdgPalettePreset.CYAN_NEON
+            )
+        )
+
+        val binFile = File(tempFolder.root, "enhanced_cdg.bin")
+        val cueOut = ByteArrayOutputStream()
+        val writer = DiscImageWriterEngine(ContentStreamResolver(null))
+        FileOutputStream(binFile).use { bos ->
+            writer.writeImage(
+                root = root,
+                fsConfig = FileSystemConfig(
+                    outputFormat = OutputImageFormat.BIN_CUE,
+                    sectorMode = SectorMode.AUDIO_2352
+                ),
+                capacityConfig = DiscCapacityConfig(sectorMode = SectorMode.AUDIO_2352),
+                metadata = DiscMetadata(volumeLabel = "CDG_ENHANCED"),
+                bootConfig = BootConfig(),
+                outputStream = bos,
+                cueOutputStream = cueOut,
+                binFilenameForCue = binFile.name,
+                audioCdMetadata = AudioCdDiscMetadata(albumTitle = "Live Album", isEnhancedCdExtra = true),
+                trackMetadataMap = trackMeta,
+                authoringMode = DiscAuthoringMode.AUDIO_CD_ENHANCED
+            ).toList()
+        }
+        val cueStr = cueOut.toString(Charsets.UTF_8.name())
+        assertTrue(cueStr.contains("REM CDG_GRAPHICS ON"))
+        assertTrue(cueStr.contains("CDG_LYRICS/"))
+    }
+
+    @Test
+    fun `audio converter pro transcodes wav to flac aiff wav24 and raw pcm`() = runBlocking {
+        val sampleCount = 4410 * 2 // 0.1s stereo 44.1 kHz
+        val wavBytes = ByteArray(44 + sampleCount * 2)
+        AudioConverterProEngine.buildWavHeader44((sampleCount * 2).toLong(), 44_100, 2, 16).copyInto(wavBytes, 0)
+        for (i in 0 until sampleCount) {
+            val s = ((i % 200) - 100) * 100
+            wavBytes[44 + i * 2] = (s and 0xFF).toByte()
+            wavBytes[44 + i * 2 + 1] = ((s ushr 8) and 0xFF).toByte()
+        }
+        val source = FileContentSource.InMemoryBytes(wavBytes)
+        val resolver = ContentStreamResolver(null)
+
+        val meta = AudioConverterProEngine.probeSourceAudio(null, resolver, source, "tone.wav")
+        assertEquals(44_100, meta.sampleRate)
+        assertEquals(2, meta.channels)
+        assertTrue(meta.waveformPeaks.isNotEmpty())
+
+        // FLAC lossless
+        val flacOut = ByteArrayOutputStream()
+        val flacRep = AudioConverterProEngine.convertAudioPro(
+            context = null,
+            streamResolver = resolver,
+            source = source,
+            sourceFilename = "tone.wav",
+            outputFilename = "tone.flac",
+            options = AudioProConversionOptions(outputFormat = AudioProOutputFormat.FLAC, normalizePeak = true),
+            outputStream = flacOut
+        )
+        val flacBytes = flacOut.toByteArray()
+        assertTrue(flacBytes.size > 40)
+        assertEquals("fLaC", String(flacBytes, 0, 4, Charsets.US_ASCII))
+        assertTrue(flacRep.peakNormalizedGainDb > 0f)
+
+        // AIFF big-endian
+        val aiffOut = ByteArrayOutputStream()
+        AudioConverterProEngine.convertAudioPro(
+            context = null,
+            streamResolver = resolver,
+            source = source,
+            sourceFilename = "tone.wav",
+            outputFilename = "tone.aiff",
+            options = AudioProConversionOptions(outputFormat = AudioProOutputFormat.AIFF),
+            outputStream = aiffOut
+        )
+        val aiffBytes = aiffOut.toByteArray()
+        assertEquals("FORM", String(aiffBytes, 0, 4, Charsets.US_ASCII))
+        assertEquals("AIFF", String(aiffBytes, 8, 4, Charsets.US_ASCII))
+
+        // WAV 24-bit & Raw PCM sector-aligned
+        val rawOut = ByteArrayOutputStream()
+        AudioConverterProEngine.convertAudioPro(
+            context = null,
+            streamResolver = resolver,
+            source = source,
+            sourceFilename = "tone.wav",
+            outputFilename = "tone.pcm",
+            options = AudioProConversionOptions(outputFormat = AudioProOutputFormat.RAW_PCM),
+            outputStream = rawOut
+        )
+        assertEquals(0, rawOut.size() % 2352)
+    }
+
+    @Test
+    fun `capacity simulator calculates fit overflow and overhead across data and audio tracks`() {
+        val cdResult = CapacityCalculator.simulateOpticalCapacity(
+            mediaPreset = DiscMediaPreset.CD_R_700,
+            customTotalSectors = DiscMediaPreset.CD_R_700.defaultSectors,
+            sectorMode = SectorMode.AUDIO_2352,
+            fsPreset = FileSystemPreset.ISO_9660_JOLIET,
+            includeRockRidge = false,
+            includeBootloader = false,
+            dataItems = listOf(CapacityCalculator.CapacitySimDataItem("d1", "Extras", 50L * 1024L * 1024L)),
+            audioItems = listOf(CapacityCalculator.CapacitySimAudioItem("a1", "Song 1", 240L))
+        )
+        assertTrue(cdResult.fitsDisc)
+        assertEquals(18_150L, cdResult.audioSectors) // (240 + 2) * 75
+
+        val overflowResult = CapacityCalculator.simulateOpticalCapacity(
+            mediaPreset = DiscMediaPreset.CD_R_700,
+            customTotalSectors = DiscMediaPreset.CD_R_700.defaultSectors,
+            sectorMode = SectorMode.MODE_1_2048,
+            fsPreset = FileSystemPreset.ISO_9660,
+            includeRockRidge = true,
+            includeBootloader = true,
+            dataItems = listOf(CapacityCalculator.CapacitySimDataItem("big", "Big.bin", 900L * 1024L * 1024L)),
+            audioItems = emptyList()
+        )
+        assertFalse(overflowResult.fitsDisc)
+        assertTrue(overflowResult.overflowBytes > 0L)
+    }
+
+    @Test
+    fun `iso and udf checksum calculation returns valid deterministic md5 and sha256`() = runBlocking {
+        val (root, _) = buildSampleTree()
+        val udfFile = File(tempFolder.root, "checksum_test.iso")
+        val writer = DiscImageWriterEngine(ContentStreamResolver(null))
+        FileOutputStream(udfFile).use { os ->
+            writer.writeImage(
+                root = root,
+                fsConfig = FileSystemConfig(
+                    preset = FileSystemPreset.UDF_ONLY,
+                    includeUdf = true,
+                    udfRevision = UdfRevision.REV_1_02
+                ),
+                capacityConfig = DiscCapacityConfig(mediaPreset = DiscMediaPreset.DVD_5),
+                metadata = DiscMetadata(volumeLabel = "HASH_UDF"),
+                bootConfig = BootConfig(),
+                outputStream = os
+            ).toList()
+        }
+        val reader = IsoImageReader()
+        val res = reader.computeChecksums(udfFile)
+        assertEquals(32, res.md5.length)
+        assertEquals(64, res.sha256.length)
+        assertEquals(40, res.sha1.length)
+        assertEquals(udfFile.length(), res.byteCount)
+
+        // Recomputing yields identical hashes
+        val res2 = reader.computeChecksums(udfFile)
+        assertEquals(res.md5, res2.md5)
+        assertEquals(res.sha256, res2.sha256)
+    }
 }

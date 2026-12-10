@@ -356,4 +356,125 @@ object CapacityCalculator {
         val gb = mb / 1024.0
         return "%.2f GB".format(gb)
     }
+
+    data class CapacitySimDataItem(
+        val id: String,
+        val name: String,
+        val sizeBytes: Long
+    )
+
+    data class CapacitySimAudioItem(
+        val id: String,
+        val title: String,
+        val durationSeconds: Long,
+        val pregapSeconds: Int = 2
+    )
+
+    data class CapacitySimulationResult(
+        val discTotalSectors: Long,
+        val discCapacityBytes: Long,
+        val userSectorSizeBytes: Int,
+        val physicalSectorSizeBytes: Int,
+        val dataPayloadBytes: Long,
+        val dataSectors: Long,
+        val audioSectors: Long,
+        val audioTotalSeconds: Long,
+        val audioMaxSeconds: Long,
+        val fsOverheadSectors: Long,
+        val fsOverheadBytes: Long,
+        val totalRequiredSectors: Long,
+        val totalEstimatedImageBytes: Long,
+        val remainingBytes: Long,
+        val overflowBytes: Long,
+        val fillPercent: Float,
+        val fitsDisc: Boolean
+    )
+
+    fun simulateOpticalCapacity(
+        mediaPreset: DiscMediaPreset,
+        customTotalSectors: Long,
+        sectorMode: SectorMode,
+        fsPreset: FileSystemPreset,
+        includeRockRidge: Boolean,
+        includeBootloader: Boolean,
+        dataItems: List<CapacitySimDataItem>,
+        audioItems: List<CapacitySimAudioItem>
+    ): CapacitySimulationResult {
+        val discSectors = (if (mediaPreset.isConfigurable) customTotalSectors else mediaPreset.defaultSectors)
+            .coerceAtLeast(32L)
+        val userBytesPerSec = sectorMode.userDataBytes
+        val physBytesPerSec = sectorMode.physicalSectorBytes
+        val discCapBytes = discSectors * userBytesPerSec.toLong()
+
+        val dataBytes = dataItems.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+        val dataSectors = dataItems.sumOf { item ->
+            if (item.sizeBytes <= 0L) 0L else (item.sizeBytes + userBytesPerSec - 1L) / userBytesPerSec.toLong()
+        }
+
+        val audioSecs = audioItems.sumOf { it.durationSeconds.coerceAtLeast(0L) + it.pregapSeconds.coerceAtLeast(0).toLong() }
+        val audioSectors = audioItems.sumOf { item ->
+            (item.durationSeconds.coerceAtLeast(0L) * 75L) + (item.pregapSeconds.coerceAtLeast(0).toLong() * 75L)
+        }
+
+        val itemCount = dataItems.size + audioItems.size
+        var overheadSectors = if (sectorMode == SectorMode.AUDIO_2352 && dataItems.isEmpty()) {
+            0L // Audio CD lead-in/lead-out lives outside program area sectors
+        } else {
+            18L
+        }
+        if (sectorMode != SectorMode.AUDIO_2352 || dataItems.isNotEmpty()) {
+            if (fsPreset.hasIso9660) {
+                overheadSectors += 4L + (dataItems.size / 26L)
+                if (includeRockRidge) overheadSectors += 2L + (dataItems.size / 22L)
+            }
+            if (fsPreset.hasJoliet) {
+                overheadSectors += 4L + (dataItems.size / 18L)
+            }
+            if (fsPreset.hasUdf) {
+                overheadSectors += 45L + itemCount.toLong()
+            }
+            if (includeBootloader) {
+                overheadSectors += 722L // Standard 1.44MB El Torito + catalog
+            }
+            if (dataItems.isNotEmpty() && audioItems.isNotEmpty()) {
+                overheadSectors += 150L // Mixed-Mode post-data 2s pregap
+            }
+        }
+
+        val rawRequired = dataSectors + audioSectors + overheadSectors
+        val totalRequiredSectors = if (fsPreset.hasUdf && sectorMode != SectorMode.AUDIO_2352) {
+            maxOf(258L, rawRequired + 2L)
+        } else {
+            maxOf(if (sectorMode == SectorMode.AUDIO_2352) 0L else 20L, rawRequired)
+        }
+
+        val totalUserConsumed = totalRequiredSectors * userBytesPerSec.toLong()
+        val totalEstimatedImageBytes = totalRequiredSectors * physBytesPerSec.toLong()
+        val remaining = (discCapBytes - totalUserConsumed).coerceAtLeast(0L)
+        val overflow = (totalUserConsumed - discCapBytes).coerceAtLeast(0L)
+        val fillPct = if (discCapBytes > 0L) {
+            ((totalUserConsumed.toDouble() / discCapBytes.toDouble()) * 100.0).toFloat().coerceIn(0f, 150f)
+        } else 0f
+
+        return CapacitySimulationResult(
+            discTotalSectors = discSectors,
+            discCapacityBytes = discCapBytes,
+            userSectorSizeBytes = userBytesPerSec,
+            physicalSectorSizeBytes = physBytesPerSec,
+            dataPayloadBytes = dataBytes,
+            dataSectors = dataSectors,
+            audioSectors = audioSectors,
+            audioTotalSeconds = audioSecs,
+            audioMaxSeconds = discSectors / 75L,
+            fsOverheadSectors = overheadSectors,
+            fsOverheadBytes = overheadSectors * physBytesPerSec.toLong(),
+            totalRequiredSectors = totalRequiredSectors,
+            totalEstimatedImageBytes = totalEstimatedImageBytes,
+            remainingBytes = remaining,
+            overflowBytes = overflow,
+            fillPercent = fillPct,
+            fitsDisc = totalRequiredSectors <= discSectors
+        )
+    }
 }
+

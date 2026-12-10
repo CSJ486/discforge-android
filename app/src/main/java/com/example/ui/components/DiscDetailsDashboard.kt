@@ -33,7 +33,8 @@ fun DiscDetailsDashboardCard(
     modifier: Modifier = Modifier,
     onOpenDiscClick: (() -> Unit)? = null,
     onOpenExplorerClick: (() -> Unit)? = null,
-    onOpenFullDetailsClick: (() -> Unit)? = null
+    onOpenFullDetailsClick: (() -> Unit)? = null,
+    onOpenChecksumDialog: (() -> Unit)? = null
 ) {
     val strings = LocalAppStrings.current
     if (inspected == null) {
@@ -80,17 +81,36 @@ fun DiscDetailsDashboardCard(
                         )
                     }
                 }
-                if (onOpenDiscClick != null) {
-                    FilledTonalButton(
-                        onClick = onOpenDiscClick,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("disc_details_open_button")
+                if (onOpenDiscClick != null || onOpenChecksumDialog != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(strings.loadOpticalDisc)
+                        if (onOpenDiscClick != null) {
+                            FilledTonalButton(
+                                onClick = onOpenDiscClick,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("disc_details_open_button")
+                            ) {
+                                Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(strings.loadOpticalDisc, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        if (onOpenChecksumDialog != null) {
+                            OutlinedButton(
+                                onClick = onOpenChecksumDialog,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("disc_details_checksum_button")
+                            ) {
+                                Icon(Icons.Filled.Fingerprint, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("MD5 / SHA-256", maxLines = 1)
+                            }
+                        }
                     }
                 }
             }
@@ -313,7 +333,7 @@ fun DiscDetailsDashboardCard(
                 }
             }
 
-            if (onOpenExplorerClick != null || onOpenFullDetailsClick != null || onOpenDiscClick != null) {
+            if (onOpenExplorerClick != null || onOpenFullDetailsClick != null || onOpenChecksumDialog != null || onOpenDiscClick != null) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -330,6 +350,18 @@ fun DiscDetailsDashboardCard(
                             Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(strings.browseFiles)
+                        }
+                    }
+                    if (onOpenChecksumDialog != null) {
+                        FilledTonalButton(
+                            onClick = onOpenChecksumDialog,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("disc_details_checksum_button")
+                        ) {
+                            Icon(Icons.Filled.Fingerprint, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("MD5 / SHA-256")
                         }
                     }
                     if (onOpenFullDetailsClick != null) {

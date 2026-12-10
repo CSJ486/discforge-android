@@ -48,6 +48,7 @@ fun DashboardScreen(
     onNewDiscImage: () -> Unit,
     onOpenExistingIso: () -> Unit,
     onExtractIso: () -> Unit,
+    onOpenChecksumDialog: () -> Unit = {},
     onNavigate: (AppDestination) -> Unit
 ) {
     val strings = LocalAppStrings.current
@@ -75,6 +76,12 @@ fun DashboardScreen(
         },
         DashboardAction(strings.dashDiscUtilsTitle, strings.dashDiscUtilsSub, Icons.Filled.BuildCircle, "dash_discutils") {
             onNavigate(AppDestination.DISCUTILS)
+        },
+        DashboardAction(strings.dashAudioConverterProTitle, strings.dashAudioConverterProSub, Icons.Filled.GraphicEq, "dash_audio_converter_pro") {
+            onNavigate(AppDestination.AUDIO_CONVERTER_PRO)
+        },
+        DashboardAction(strings.dashCapacityCalcTitle, strings.dashCapacityCalcSub, Icons.Filled.Calculate, "dash_capacity_calculator") {
+            onNavigate(AppDestination.CAPACITY_CALCULATOR)
         },
         DashboardAction(strings.dashCustomCapacityTitle, strings.dashCustomCapacitySub, Icons.Filled.Tune, "dash_custom_capacity") {
             onNavigate(AppDestination.CAPACITY)
@@ -207,7 +214,8 @@ fun DashboardScreen(
                 inspected = inspectedImage,
                 onOpenDiscClick = onOpenExistingIso,
                 onOpenExplorerClick = { onNavigate(AppDestination.EXPLORER) },
-                onOpenFullDetailsClick = { onNavigate(AppDestination.PROPERTIES) }
+                onOpenFullDetailsClick = { onNavigate(AppDestination.PROPERTIES) },
+                onOpenChecksumDialog = onOpenChecksumDialog
             )
         }
 

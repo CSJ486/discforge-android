@@ -59,6 +59,7 @@ import com.example.engine.DiscTreeManager
 import com.example.engine.OpticalContainerCodec
 import com.example.i18n.LocalAppStrings
 import com.example.model.*
+import com.example.ui.components.CdgLyricsEditorDialog
 import com.example.ui.components.DiscUsageIndicator
 import com.example.ui.theme.ApplyWindowBackdropBlur
 import com.example.ui.theme.LaserError
@@ -128,7 +129,12 @@ fun AuthoringScreen(
     onToggleBatchCopyPermit: () -> Unit = {},
     onNavigateFloppyCreator: () -> Unit = { onNavigate(AppDestination.FLOPPY_CREATOR) },
     onAttachWorkspaceFileAsBoot: (DiscFile) -> Unit = {},
-    onSetManualCompressionRatio: (Int?) -> Unit = {}
+    onSetManualCompressionRatio: (Int?) -> Unit = {},
+    importedCdgLyrics: Pair<String, String>? = null,
+    onConsumeImportedCdgLyrics: () -> Unit = {},
+    onRequestImportCdgLyrics: () -> Unit = {},
+    onExportCdgBytes: (String, ByteArray) -> Unit = { _, _ -> },
+    onExportLrcText: (String, String) -> Unit = { _, _ -> }
 ) {
     val strings = LocalAppStrings.current
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -139,6 +145,7 @@ fun AuthoringScreen(
     var moveTarget by remember { mutableStateOf<DiscEntry?>(null) }
     var infoTarget by remember { mutableStateOf<DiscEntry?>(null) }
     var trackMetaTarget by remember { mutableStateOf<DiscFile?>(null) }
+    var cdgLyricsTarget by remember { mutableStateOf<DiscFile?>(null) }
 
     val memoCapacityStats = remember(
         state.rootFolder,
@@ -342,6 +349,7 @@ fun AuthoringScreen(
                 onOpenBootTab = { selectedTab = 2 },
                 onOpenAudioDiscMetadata = { showAudioDiscMetaDialog = true },
                 onEditTrackMeta = { trackMetaTarget = it },
+                onOpenCdgLyrics = { cdgLyricsTarget = it },
                 onToggleEnhancedCdExtra = onToggleEnhancedCdExtra,
                 onApplyBatchPregap = onApplyBatchPregap,
                 onAutoTagAudioTracks = onAutoTagAudioTracks,
@@ -569,10 +577,40 @@ fun AuthoringScreen(
         AudioTrackMetadataDialog(
             trackFilename = file.name,
             initial = state.trackMetadataMap[file.id] ?: AudioTrackMetadata(),
+            onOpenCdgLyrics = {
+                trackMetaTarget = null
+                cdgLyricsTarget = file
+            },
             onDismiss = { trackMetaTarget = null },
             onSave = { updated ->
                 onUpdateAudioTrackMetadata(file.id, updated)
                 trackMetaTarget = null
+            }
+        )
+    }
+
+    cdgLyricsTarget?.let { file ->
+        val estSectors = remember(file) { AudioCdEngine.estimateAudioCdTrackSectors(file) }
+        val estDurationMs = (estSectors * 1000L) / 75L
+        CdgLyricsEditorDialog(
+            trackFilename = file.name,
+            trackDurationMs = estDurationMs,
+            initial = state.trackMetadataMap[file.id] ?: AudioTrackMetadata(),
+            importedLyricsEvent = importedCdgLyrics,
+            onConsumeImportedLyrics = onConsumeImportedCdgLyrics,
+            onRequestImportLrcOrTxt = onRequestImportCdgLyrics,
+            onExportCdgFile = onExportCdgBytes,
+            onExportLrcFile = onExportLrcText,
+            onDismiss = { cdgLyricsTarget = null },
+            onSave = { updated ->
+                onUpdateAudioTrackMetadata(file.id, updated)
+                if (updated.cdgEnabled &&
+                    state.capacityConfig.sectorMode == SectorMode.AUDIO_2352 &&
+                    !state.audioCdMetadata.isEnhancedCdExtra
+                ) {
+                    onToggleEnhancedCdExtra(true)
+                }
+                cdgLyricsTarget = null
             }
         )
     }
@@ -596,6 +634,7 @@ private fun DiscContentTab(
     onOpenBootTab: () -> Unit,
     onOpenAudioDiscMetadata: () -> Unit,
     onEditTrackMeta: (DiscFile) -> Unit,
+    onOpenCdgLyrics: (DiscFile) -> Unit = {},
     onToggleEnhancedCdExtra: (Boolean) -> Unit,
     onApplyBatchPregap: (Long) -> Unit,
     onAutoTagAudioTracks: () -> Unit = {},
@@ -1618,6 +1657,9 @@ private fun DiscContentTab(
                         onEditTrackMeta = if (isAudioEntry) {
                             { onEditTrackMeta(entry as DiscFile) }
                         } else null,
+                        onOpenCdgLyrics = if (isAudioEntry) {
+                            { onOpenCdgLyrics(entry as DiscFile) }
+                        } else null,
                         onExportWav = if (entry is DiscFile && DiscFormatRules.isAudioTrackExtension(entry.extension)) {
                             { onExportWav(entry) }
                         } else null,
@@ -1722,6 +1764,7 @@ private fun DiscEntryRow(
     onMoveDown: () -> Unit,
     onOpenFolder: () -> Unit,
     onEditTrackMeta: (() -> Unit)?,
+    onOpenCdgLyrics: (() -> Unit)? = null,
     onExportWav: (() -> Unit)?,
     onRename: () -> Unit,
     onMove: () -> Unit,
@@ -1867,6 +1910,9 @@ private fun DiscEntryRow(
                                 add("FLAGS:${trackMeta.flags.joinToString(",") { it.code }}")
                             }
                             trackMeta?.pregapMsf?.takeIf { it.isNotBlank() }?.let { add("PREGAP $it") }
+                            if (trackMeta?.cdgEnabled == true && trackMeta.cdgLyricsText.isNotBlank()) {
+                                add("CD+G Lyrics")
+                            }
                         }.joinToString(" • ")
                         val extra = if (metaFlags.isNotBlank()) " • $metaFlags" else ""
                         "$extLabel • ${CapacityCalculator.formatBytes(entry.source.sizeBytes)}$estMsf$audioTag$extra"
@@ -1896,6 +1942,13 @@ private fun DiscEntryRow(
                             text = { Text(a.menuMetadataSubcodes) },
                             leadingIcon = { Icon(Icons.Filled.EditNote, contentDescription = null) },
                             onClick = { menuExpanded = false; editMeta() }
+                        )
+                    }
+                    onOpenCdgLyrics?.let { openCdg ->
+                        DropdownMenuItem(
+                            text = { Text("CD+G Lyrics (.lrc / .txt)") },
+                            leadingIcon = { Icon(Icons.Filled.Lyrics, contentDescription = null) },
+                            onClick = { menuExpanded = false; openCdg() }
                         )
                     }
                     onExportWav?.let { exportAction ->
@@ -2910,6 +2963,7 @@ private fun AudioCdDiscMetadataDialog(
 private fun AudioTrackMetadataDialog(
     trackFilename: String,
     initial: AudioTrackMetadata,
+    onOpenCdgLyrics: () -> Unit = {},
     onDismiss: () -> Unit,
     onSave: (AudioTrackMetadata) -> Unit
 ) {
@@ -3005,6 +3059,22 @@ private fun AudioTrackMetadataDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                FilledTonalButton(
+                    onClick = onOpenCdgLyrics,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("track_meta_open_cdg_button")
+                ) {
+                    Icon(Icons.Filled.Lyrics, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (initial.cdgEnabled && initial.cdgLyricsText.isNotBlank())
+                            "Edit CD+G Lyrics (.LRC / .TXT Attached)"
+                        else
+                            "Add CD+G Graphics & Lyrics (.lrc / .txt)"
+                    )
+                }
             }
         },
         confirmButton = {
@@ -3012,7 +3082,7 @@ private fun AudioTrackMetadataDialog(
             Button(
                 onClick = {
                     onSave(
-                        AudioTrackMetadata(
+                        initial.copy(
                             title = title,
                             performer = performer,
                             songwriter = songwriter,

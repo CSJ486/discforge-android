@@ -46,6 +46,8 @@ enum class AppDestination(val route: String, val label: String) {
     PROPERTIES("properties", "Disc Details"),
     FLOPPY_CREATOR("floppy_creator", "Floppy Creator"),
     CONVERTER("converter", "CDs Converter"),
+    AUDIO_CONVERTER_PRO("audio_converter_pro", "Audio Converter Pro"),
+    CAPACITY_CALCULATOR("capacity_calculator", "Calculator Capacity"),
     DISCUTILS("discutils", "DiscUtils"),
     SETTINGS("settings", "Settings"),
     ABOUT("about", "About"),
@@ -222,6 +224,60 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _isComputingChecksums = MutableStateFlow(false)
     val isComputingChecksums: StateFlow<Boolean> = _isComputingChecksums.asStateFlow()
+
+    // Dashboard Disc Details MD5 & SHA-256 Checksum Dialog state
+    private val _lastGeneratedImageInfo = MutableStateFlow<Pair<String, String>?>(null)
+    val lastGeneratedImageInfo: StateFlow<Pair<String, String>?> = _lastGeneratedImageInfo.asStateFlow()
+
+    private val _dialogChecksumFilename = MutableStateFlow<String?>(null)
+    val dialogChecksumFilename: StateFlow<String?> = _dialogChecksumFilename.asStateFlow()
+
+    private val _dialogChecksumResult = MutableStateFlow<ImageChecksumResult?>(null)
+    val dialogChecksumResult: StateFlow<ImageChecksumResult?> = _dialogChecksumResult.asStateFlow()
+
+    private val _isComputingDialogChecksums = MutableStateFlow(false)
+    val isComputingDialogChecksums: StateFlow<Boolean> = _isComputingDialogChecksums.asStateFlow()
+
+    private val _dialogChecksumError = MutableStateFlow<String?>(null)
+    val dialogChecksumError: StateFlow<String?> = _dialogChecksumError.asStateFlow()
+
+    // Audio Converter Pro state
+    private var proAudioSourceUri: Uri? = null
+    private val _proAudioSourceMeta = MutableStateFlow<AudioProSourceMetadata?>(null)
+    val proAudioSourceMeta: StateFlow<AudioProSourceMetadata?> = _proAudioSourceMeta.asStateFlow()
+
+    private val _proAudioOptions = MutableStateFlow(AudioProConversionOptions())
+    val proAudioOptions: StateFlow<AudioProConversionOptions> = _proAudioOptions.asStateFlow()
+
+    private val _proAudioIsProbing = MutableStateFlow(false)
+    val proAudioIsProbing: StateFlow<Boolean> = _proAudioIsProbing.asStateFlow()
+
+    private val _proAudioIsConverting = MutableStateFlow(false)
+    val proAudioIsConverting: StateFlow<Boolean> = _proAudioIsConverting.asStateFlow()
+
+    private val _proAudioProgress = MutableStateFlow(0f)
+    val proAudioProgress: StateFlow<Float> = _proAudioProgress.asStateFlow()
+
+    private val _proAudioStage = MutableStateFlow("")
+    val proAudioStage: StateFlow<String> = _proAudioStage.asStateFlow()
+
+    private val _proAudioIsPlayingPreview = MutableStateFlow(false)
+    val proAudioIsPlayingPreview: StateFlow<Boolean> = _proAudioIsPlayingPreview.asStateFlow()
+
+    private val _proAudioPreviewProgress = MutableStateFlow(0f)
+    val proAudioPreviewProgress: StateFlow<Float> = _proAudioPreviewProgress.asStateFlow()
+
+    private val _proAudioLastReport = MutableStateFlow<AudioProConversionReport?>(null)
+    val proAudioLastReport: StateFlow<AudioProConversionReport?> = _proAudioLastReport.asStateFlow()
+
+    private val _proAudioStatus = MutableStateFlow<String?>(null)
+    val proAudioStatus: StateFlow<String?> = _proAudioStatus.asStateFlow()
+
+    private var proAudioPreviewJob: Job? = null
+
+    // CD+G Imported lyrics event (filename to raw text)
+    private val _importedCdgLyrics = MutableStateFlow<Pair<String, String>?>(null)
+    val importedCdgLyrics: StateFlow<Pair<String, String>?> = _importedCdgLyrics.asStateFlow()
 
     private val _processingMessage = MutableStateFlow<String?>(null)
     val processingMessage: StateFlow<String?> = _processingMessage.asStateFlow()
@@ -1946,6 +2002,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 }
 
                 if (succeeded) {
+                    _lastGeneratedImageInfo.value = outputUri.toString() to binDisplayName
                     var completionDetail = "Created $binDisplayName (${CapacityCalculator.formatBytes(_buildProgress.value?.totalBytes ?: 0L)})"
                     if (settings.value.verifyAfterWrite && cueUri == null && outFormat == OutputImageFormat.ISO) {
                         _buildProgress.value = _buildProgress.value?.copy(
@@ -2095,6 +2152,46 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
             } finally {
                 _isComputingChecksums.value = false
             }
+        }
+    }
+
+    fun computeDialogChecksumsForOpened() {
+        val inspected = _inspectedImage.value ?: return
+        if (inspected.uriString.isBlank()) return
+        computeDialogChecksumsForUri(Uri.parse(inspected.uriString), inspected.filename)
+    }
+
+    fun computeDialogChecksumsForLastGenerated() {
+        val info = _lastGeneratedImageInfo.value ?: return
+        computeDialogChecksumsForUri(Uri.parse(info.first), info.second)
+    }
+
+    fun computeDialogChecksumsForUri(uri: Uri, overrideName: String? = null) {
+        if (_isComputingDialogChecksums.value) return
+        viewModelScope.launch {
+            _isComputingDialogChecksums.value = true
+            _dialogChecksumError.value = null
+            _dialogChecksumResult.value = null
+            try {
+                val resolvedName = overrideName ?: withContext(Dispatchers.IO) {
+                    SafDocumentHelper.resolveDisplayName(appContext, uri)
+                        ?: SafDocumentHelper.resolveDocumentFile(appContext, uri, "root").name
+                }
+                _dialogChecksumFilename.value = resolvedName
+                val res = imageReader.computeChecksums(appContext, uri)
+                _dialogChecksumResult.value = res
+            } catch (e: Exception) {
+                Log.e(TAG, "Dialog checksum computation failed", e)
+                _dialogChecksumError.value = "Checksum failed: ${e.localizedMessage ?: "Cannot read image stream"}"
+            } finally {
+                _isComputingDialogChecksums.value = false
+            }
+        }
+    }
+
+    fun clearDialogChecksumState() {
+        if (!_isComputingDialogChecksums.value) {
+            _dialogChecksumError.value = null
         }
     }
 
@@ -4544,6 +4641,9 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 _converterProgress.value = 1f
                 _converterLastReport.value = report
                 _converterLastOutputUri.value = primaryOutUri
+                if (targetFormat.isFilesystemRebuild || targetFormat == DiscConvertFormat.ISO) {
+                    _lastGeneratedImageInfo.value = primaryOutUri.toString() to primaryDisplayName
+                }
                 _converterStatus.value = resultMsg
                 finishBackgroundTask(
                     taskId = taskId,
@@ -4817,9 +4917,282 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    // ---------------- Audio Converter Pro & CD+G Lyrics ----------------
+
+    fun pickProAudioSource(uri: Uri) {
+        stopProAudioPreview()
+        viewModelScope.launch {
+            _proAudioIsProbing.value = true
+            _proAudioStatus.value = null
+            _proAudioLastReport.value = null
+            try {
+                runCatching {
+                    appContext.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+                val docFile = withContext(Dispatchers.IO) {
+                    SafDocumentHelper.resolveDocumentFile(appContext, uri, "root")
+                }
+                val meta = AudioConverterProEngine.probeSourceAudio(
+                    context = appContext,
+                    streamResolver = streamResolver,
+                    source = docFile.source,
+                    filename = docFile.name
+                )
+                proAudioSourceUri = uri
+                _proAudioSourceMeta.value = meta
+                _proAudioStatus.value = "Loaded ${meta.filename} (${meta.codecLabel}, ${meta.sampleRate} Hz)"
+            } catch (e: Exception) {
+                Log.e(TAG, "Audio Converter Pro probe failed", e)
+                _proAudioStatus.value = "Failed to inspect audio: ${e.localizedMessage}"
+            } finally {
+                _proAudioIsProbing.value = false
+            }
+        }
+    }
+
+    fun clearProAudioSource() {
+        stopProAudioPreview()
+        proAudioSourceUri = null
+        _proAudioSourceMeta.value = null
+        _proAudioLastReport.value = null
+        _proAudioStatus.value = null
+    }
+
+    fun updateProAudioOptions(transform: (AudioProConversionOptions) -> AudioProConversionOptions) {
+        _proAudioOptions.update(transform)
+    }
+
+    fun toggleProAudioPreview() {
+        if (_proAudioIsPlayingPreview.value) {
+            stopProAudioPreview()
+            return
+        }
+        val uri = proAudioSourceUri ?: return
+        val meta = _proAudioSourceMeta.value ?: return
+        stopAudioTrackPreview()
+        proAudioPreviewJob?.cancel()
+        proAudioPreviewJob = viewModelScope.launch(Dispatchers.IO) {
+            var track: AudioTrack? = null
+            val tempPcm = File(appContext.cacheDir, "pro_preview_${System.currentTimeMillis()}.pcm")
+            try {
+                _proAudioIsPlayingPreview.value = true
+                _proAudioPreviewProgress.value = 0f
+                val docFile = SafDocumentHelper.resolveDocumentFile(appContext, uri, "root")
+                val opts = _proAudioOptions.value
+                val previewOpts = AudioProConversionOptions(
+                    outputFormat = AudioProOutputFormat.RAW_PCM,
+                    targetSampleRate = 44_100,
+                    stereoChannels = true,
+                    normalizePeak = opts.normalizePeak,
+                    fadeInMs = opts.fadeInMs,
+                    fadeOutMs = opts.fadeOutMs,
+                    trimStartMs = opts.trimStartMs,
+                    trimEndMs = opts.trimEndMs
+                )
+                FileOutputStream(tempPcm).use { fos ->
+                    AudioConverterProEngine.convertAudioPro(
+                        context = appContext,
+                        streamResolver = streamResolver,
+                        source = docFile.source,
+                        sourceFilename = meta.filename,
+                        outputFilename = tempPcm.name,
+                        options = previewOpts,
+                        outputStream = fos
+                    )
+                }
+                val totalBytes = tempPcm.length()
+                if (totalBytes <= 0L) return@launch
+
+                val minBuf = AudioTrack.getMinBufferSize(
+                    44_100,
+                    AudioFormat.CHANNEL_OUT_STEREO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                ).coerceAtLeast(8192)
+                track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setSampleRate(44_100)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(minBuf)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+
+                track.play()
+                val byteBuf = ByteArray(8192)
+                var streamed = 0L
+                java.io.FileInputStream(tempPcm).use { ins ->
+                    while (isActive) {
+                        val n = ins.read(byteBuf)
+                        if (n <= 0) break
+                        track.write(byteBuf, 0, n)
+                        streamed += n.toLong()
+                        _proAudioPreviewProgress.value = (streamed.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.e(TAG, "Pro audio preview playback error", e)
+                _proAudioStatus.value = "Preview error: ${e.localizedMessage}"
+            } finally {
+                runCatching {
+                    track?.pause()
+                    track?.flush()
+                    track?.stop()
+                    track?.release()
+                }
+                tempPcm.delete()
+                _proAudioIsPlayingPreview.value = false
+                _proAudioPreviewProgress.value = 0f
+            }
+        }
+    }
+
+    private fun stopProAudioPreview() {
+        proAudioPreviewJob?.cancel()
+        proAudioPreviewJob = null
+        _proAudioIsPlayingPreview.value = false
+        _proAudioPreviewProgress.value = 0f
+    }
+
+    fun convertProAudioToUri(destUri: Uri, outputFilename: String) {
+        val srcUri = proAudioSourceUri ?: return
+        val meta = _proAudioSourceMeta.value ?: return
+        val opts = _proAudioOptions.value
+        stopProAudioPreview()
+        viewModelScope.launch {
+            val taskId = "audiopro_${System.currentTimeMillis()}"
+            _proAudioIsConverting.value = true
+            _proAudioProgress.value = 0f
+            _proAudioStage.value = "Preparing audio engine..."
+            _proAudioStatus.value = null
+            beginBackgroundTask(
+                taskId = taskId,
+                title = "Audio Converter Pro ($outputFilename)",
+                message = "Converting to ${opts.outputFormat.label}..."
+            )
+            try {
+                val docFile = withContext(Dispatchers.IO) {
+                    SafDocumentHelper.resolveDocumentFile(appContext, srcUri, "root")
+                }
+                val report = withContext(Dispatchers.IO) {
+                    appContext.contentResolver.openOutputStream(destUri, "wt")?.use { out ->
+                        AudioConverterProEngine.convertAudioPro(
+                            context = appContext,
+                            streamResolver = streamResolver,
+                            source = docFile.source,
+                            sourceFilename = meta.filename,
+                            outputFilename = outputFilename,
+                            options = opts,
+                            outputStream = out,
+                            onProgress = { pct, stage ->
+                                _proAudioProgress.value = pct
+                                _proAudioStage.value = stage
+                                updateBackgroundTaskProgress(taskId, stage, pct)
+                            }
+                        )
+                    } ?: throw IllegalStateException("Cannot open destination audio URI for writing")
+                }
+                _proAudioProgress.value = 1f
+                _proAudioLastReport.value = report
+                _proAudioStatus.value = "Saved $outputFilename (${CapacityCalculator.formatBytes(report.outputBytes)})"
+                finishBackgroundTask(
+                    taskId = taskId,
+                    title = "Audio Converted",
+                    message = "$outputFilename (${CapacityCalculator.formatBytes(report.outputBytes)})",
+                    isSuccess = true
+                )
+            } catch (e: Exception) {
+                Log.e(TAG, "Audio Converter Pro failed", e)
+                SafDocumentHelper.deleteDocumentSilently(appContext, destUri)
+                val msg = e.localizedMessage ?: "Audio conversion failed"
+                _proAudioStatus.value = "Conversion failed: $msg"
+                finishBackgroundTask(
+                    taskId = taskId,
+                    title = "Audio Conversion Failed",
+                    message = msg,
+                    isSuccess = false
+                )
+            } finally {
+                _proAudioIsConverting.value = false
+            }
+        }
+    }
+
+    fun sendProAudioToAudioCd() {
+        val uri = proAudioSourceUri ?: return
+        addAudioTracksFromUris(listOf(uri))
+        _proAudioStatus.value = "Sent track to Author Audio CD workspace"
+    }
+
+    fun applyCalculatorCapacityPreset(preset: DiscMediaPreset, totalSectors: Long, sectorMode: SectorMode) {
+        _projectState.update { state ->
+            val nextCap = state.capacityConfig.copy(
+                mediaPreset = preset,
+                totalSectors = totalSectors.coerceAtLeast(32L),
+                sectorMode = sectorMode
+            )
+            val nextFs = state.fsConfig.copy(sectorMode = sectorMode)
+            state.copy(
+                capacityConfig = nextCap,
+                fsConfig = nextFs,
+                statusBanner = "Applied ${preset.displayName} ($totalSectors sectors)"
+            )
+        }
+    }
+
+    fun importCdgLyricsFileFromUri(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val (name, text) = withContext(Dispatchers.IO) {
+                    val filename = SafDocumentHelper.resolveDisplayName(appContext, uri) ?: "lyrics.lrc"
+                    val rawBytes = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw IllegalStateException("Cannot read lyrics file")
+                    filename to rawBytes.toString(Charsets.UTF_8)
+                }
+                _importedCdgLyrics.value = name to text
+            } catch (e: Exception) {
+                _projectState.update { it.copy(statusBanner = "Failed to load lyrics: ${e.localizedMessage}") }
+            }
+        }
+    }
+
+    fun consumeImportedCdgLyrics() {
+        _importedCdgLyrics.value = null
+    }
+
+    fun writeBytesToSafUri(uri: Uri, bytes: ByteArray, label: String) {
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    appContext.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                        out.write(bytes)
+                        out.flush()
+                    } ?: throw IllegalStateException("Cannot write $label")
+                }
+                _projectState.update { it.copy(statusBanner = "Exported $label (${CapacityCalculator.formatBytes(bytes.size.toLong())})") }
+            } catch (e: Exception) {
+                _projectState.update { it.copy(statusBanner = "Export $label failed: ${e.localizedMessage}") }
+            }
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
         stopAudioTrackPreview()
+        stopProAudioPreview()
         DiscProcessingService.stop(appContext)
         activeSectorSource?.close()
     }

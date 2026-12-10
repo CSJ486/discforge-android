@@ -276,6 +276,11 @@ object AudioCdEngine {
         if (discMeta.isEnhancedCdExtra) {
             sb.appendLine("REM ENHANCED_CD_EXTRA ON")
         }
+        val anyCdgTracks = trackMetaList.any { it.cdgEnabled && it.cdgLyricsText.isNotBlank() }
+        if (anyCdgTracks) {
+            sb.appendLine("REM CDG_GRAPHICS ON")
+            sb.appendLine("REM CDG_SUBCHANNEL R-W (96-byte Subcode Lyrics)")
+        }
         sb.appendLine("FILE \"$binFilename\" BINARY")
 
         var cursorSector = 0L
@@ -303,6 +308,14 @@ object AudioCdEngine {
             }
             if (flags.isNotEmpty()) {
                 sb.appendLine("    FLAGS ${flags.joinToString(" ") { it.code }}")
+            }
+            if (meta != null && meta.cdgEnabled && meta.cdgLyricsText.isNotBlank()) {
+                val cdgStem = "%02d_%s".format(
+                    trackNum,
+                    cleanTrackTitle.replace(Regex("[^a-zA-Z0-9_-]"), "_").trim('_').ifBlank { "track" }
+                )
+                sb.appendLine("    REM CDG_FILE \"CDG_LYRICS/$cdgStem.cdg\"")
+                sb.appendLine("    REM CDG_THEME \"${meta.cdgPalette.label}\"")
             }
             val pregap = meta?.pregapMsf?.trim().orEmpty()
             if (pregap.matches(Regex("""\d{1,3}:\d{2}:\d{2}"""))) {

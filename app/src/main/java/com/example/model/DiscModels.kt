@@ -525,7 +525,37 @@ data class AudioTrackMetadata(
     val flags: Set<CueSubcodeFlag> = emptySet(),
     val pregapMsf: String = "",
     val postgapMsf: String = "",
-    val index00PauseFrames: Long = 0L
+    val index00PauseFrames: Long = 0L,
+    val cdgLyricsText: String = "",
+    val cdgLyricsFilename: String = "",
+    val cdgEnabled: Boolean = false,
+    val cdgPalette: CdgPalettePreset = CdgPalettePreset.CLASSIC_BLUE
+)
+
+enum class CdgPalettePreset(
+    val label: String,
+    val bgArgb: Int,
+    val primaryTextArgb: Int,
+    val highlightArgb: Int,
+    val borderArgb: Int
+) {
+    CLASSIC_BLUE("Classic Blue Karaoke", 0xFF0A1D56.toInt(), 0xFFFFFFFF.toInt(), 0xFFFFD60A.toInt(), 0xFF071238.toInt()),
+    OBSIDIAN_GOLD("Obsidian Gold", 0xFF10131A.toInt(), 0xFFE2E8F0.toInt(), 0xFFF59E0B.toInt(), 0xFF090B10.toInt()),
+    CYAN_NEON("Cyber Cyan", 0xFF071E26.toInt(), 0xFFE0F7FA.toInt(), 0xFF00E5FF.toInt(), 0xFF041117.toInt()),
+    EMERALD_STAGE("Emerald Concert", 0xFF062C1E.toInt(), 0xFFECFDF5.toInt(), 0xFF34D399.toInt(), 0xFF031810.toInt())
+}
+
+data class CdgLyricLine(
+    val timestampMs: Long,
+    val text: String
+)
+
+data class CdgParsedLyrics(
+    val title: String = "",
+    val artist: String = "",
+    val album: String = "",
+    val lines: List<CdgLyricLine> = emptyList(),
+    val isSyncedLrc: Boolean = false
 )
 
 enum class AudioRipFormat(val extension: String, val mimeType: String, val label: String) {
@@ -841,5 +871,57 @@ data class LoadedDiscDetailsSummary(
     val sectorSize: Int,
     val imageFormat: String
 )
+
+enum class AudioProOutputFormat(
+    val extension: String,
+    val mimeType: String,
+    val label: String,
+    val description: String,
+    val supportsBitrate: Boolean = false
+) {
+    WAV_16("wav", "audio/wav", "WAV 16-bit PCM", "Uncompressed Red Book / studio 16-bit signed PCM (.wav)"),
+    WAV_24("wav", "audio/wav", "WAV 24-bit PCM", "High-resolution 24-bit studio mastering PCM (.wav)"),
+    FLAC("flac", "audio/flac", "FLAC Lossless", "Bit-exact compressed lossless audio with metadata tags (.flac)"),
+    M4A_AAC("m4a", "audio/mp4", "AAC / M4A", "Hardware-encoded MPEG-4 AAC audio (.m4a)", supportsBitrate = true),
+    AIFF("aiff", "audio/aiff", "AIFF Uncompressed", "Big-endian Apple/Broadcast 16-bit PCM (.aiff)"),
+    RAW_PCM("pcm", "application/octet-stream", "CD-DA Raw PCM", "Headerless 16-bit 44.1 kHz stereo Red Book stream (.pcm)")
+}
+
+data class AudioProConversionOptions(
+    val outputFormat: AudioProOutputFormat = AudioProOutputFormat.WAV_16,
+    val targetSampleRate: Int = 44_100,
+    val stereoChannels: Boolean = true,
+    val aacBitrateKbps: Int = 256,
+    val normalizePeak: Boolean = false,
+    val fadeInMs: Int = 0,
+    val fadeOutMs: Int = 0,
+    val trimStartMs: Long = 0L,
+    val trimEndMs: Long = 0L
+)
+
+data class AudioProSourceMetadata(
+    val filename: String,
+    val uriString: String = "",
+    val codecLabel: String,
+    val sampleRate: Int,
+    val channels: Int,
+    val bitsPerSample: Int,
+    val durationMs: Long,
+    val fileSizeBytes: Long,
+    val waveformPeaks: List<Float> = emptyList()
+)
+
+data class AudioProConversionReport(
+    val sourceFilename: String,
+    val outputFilename: String,
+    val outputFormat: AudioProOutputFormat,
+    val outputBytes: Long,
+    val targetSampleRate: Int,
+    val channels: Int,
+    val durationMs: Long,
+    val peakNormalizedGainDb: Float = 0f,
+    val elapsedMs: Long = 0L
+)
+
 
 

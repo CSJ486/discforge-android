@@ -408,6 +408,8 @@ data class AppStrings(
     val titleLicense: String,
     val titleOssLicenses: String,
     val titlePrivacyPolicy: String,
+    val titleAudioConverterPro: String = "Audio Converter Pro",
+    val titleCapacityCalculator: String = "Calculator Capacity",
 
     // Dashboard
     val heroBadge: String,
@@ -439,6 +441,10 @@ data class AppStrings(
     val dashSettingsSub: String,
     val dashAboutTitle: String,
     val dashAboutSub: String,
+    val dashAudioConverterProTitle: String = "Audio Converter Pro",
+    val dashAudioConverterProSub: String = "WAV / FLAC / M4A / AIFF",
+    val dashCapacityCalcTitle: String = "Calculator Capacity",
+    val dashCapacityCalcSub: String = "Disc size, tracks & overhead",
 
     // DiscUsageIndicator & DiscDetailsDashboard
     val targetMedia: String,

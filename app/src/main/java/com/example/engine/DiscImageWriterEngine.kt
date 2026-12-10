@@ -107,14 +107,81 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
 
                 var extraDataSectorsWritten = 0L
                 val extraDataStartSector = totalSectorsWritten
-                if (extraDataRoot != null) {
+                val cdgFolderChildren = tracks.mapIndexedNotNull { idx, trk ->
+                    val tMeta = trackMetadataMap[trk.id]
+                    if (tMeta != null && tMeta.cdgEnabled && tMeta.cdgLyricsText.isNotBlank()) {
+                        val trkNum = idx + 1
+                        val title = tMeta.title.ifBlank { trk.name.substringBeforeLast('.') }
+                        val artist = tMeta.performer.ifBlank { audioCdMetadata.albumPerformer }
+                        val secCnt = actualTrackSectors.getOrElse(idx) { 150L }
+                        val durMs = (secCnt * 1000L) / 75L
+                        val stem = "%02d_%s".format(
+                            trkNum,
+                            title.replace(Regex("[^a-zA-Z0-9_-]"), "_").trim('_').ifBlank { "track" }
+                        )
+                        val cdgBytes = CdgLyricsEngine.generateCdgFileBytes(
+                            rawLyricsText = tMeta.cdgLyricsText,
+                            trackTitle = title,
+                            artist = artist,
+                            durationMs = durMs,
+                            palette = tMeta.cdgPalette
+                        )
+                        val lrcText = CdgLyricsEngine.convertTxtToLrc(
+                            rawText = tMeta.cdgLyricsText,
+                            trackTitle = title,
+                            artist = artist,
+                            durationMs = durMs
+                        )
+                        listOf(
+                            DiscFile(
+                                id = "cdg_${trk.id}",
+                                name = "$stem.cdg",
+                                parentId = "cdg_dir",
+                                source = FileContentSource.InMemoryBytes(cdgBytes)
+                            ),
+                            DiscFile(
+                                id = "lrc_${trk.id}",
+                                name = "$stem.lrc",
+                                parentId = "cdg_dir",
+                                source = FileContentSource.InMemoryBytes(lrcText.toByteArray(java.nio.charset.StandardCharsets.UTF_8))
+                            )
+                        )
+                    } else null
+                }.flatten()
+
+                val cdgFolder = if (authoringMode == DiscAuthoringMode.AUDIO_CD_ENHANCED &&
+                    audioCdMetadata.isEnhancedCdExtra &&
+                    cdgFolderChildren.isNotEmpty()
+                ) {
+                    DiscFolder(
+                        id = "cdg_dir",
+                        name = "CDG_LYRICS",
+                        parentId = extraDataRoot?.id ?: "extra_root",
+                        children = cdgFolderChildren
+                    )
+                } else null
+
+                val effectiveExtraRoot = when {
+                    extraDataRoot != null && cdgFolder != null ->
+                        extraDataRoot.copy(children = extraDataRoot.children + cdgFolder)
+                    extraDataRoot != null -> extraDataRoot
+                    cdgFolder != null -> DiscFolder(
+                        id = "extra_root",
+                        name = "ROOT",
+                        parentId = null,
+                        children = listOf(cdgFolder)
+                    )
+                    else -> null
+                }
+
+                if (effectiveExtraRoot != null) {
                     val zeroFrame = ByteArray(2352)
                     repeat(150) {
                         bufferedOut.write(zeroFrame, 0, 2352)
                     }
                     totalSectorsWritten += 150L
                     extraDataSectorsWritten = writeRawIsoSessionToStream(
-                        root = extraDataRoot,
+                        root = effectiveExtraRoot,
                         fsConfig = fsConfig.copy(preset = FileSystemPreset.ISO_9660_JOLIET, includeJoliet = true, includeUdf = false),
                         sectorMode = SectorMode.MODE_1_2048,
                         metadata = metadata,
@@ -151,7 +218,7 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
                         )
                         cursor += secCnt
                     }
-                    if (extraDataRoot != null && extraDataSectorsWritten > 0L) {
+                    if (effectiveExtraRoot != null && extraDataSectorsWritten > 0L) {
                         add(
                             DiscTrackDescriptor(
                                 trackNumber = tracks.size + 1,
@@ -223,12 +290,15 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
                                     trackMetaList = tracks.map { trackMetadataMap[it.id] ?: AudioTrackMetadata() }
                                 )
                             }
-                            val finalCue = if (extraDataRoot != null && extraDataSectorsWritten > 0L && customCueSheetText.isNullOrBlank()) {
+                            val finalCue = if (effectiveExtraRoot != null && extraDataSectorsWritten > 0L && customCueSheetText.isNullOrBlank()) {
                                 val extraTrackNum = tracks.size + 1
                                 buildString {
                                     append(baseCue.trimEnd())
                                     appendLine()
                                     appendLine("  REM SESSION 02 (CD-Extra Data)")
+                                    if (cdgFolder != null) {
+                                        appendLine("  REM CDG_LYRICS_DIR \"CDG_LYRICS/\"")
+                                    }
                                     appendLine("  TRACK %02d MODE1/2352".format(extraTrackNum))
                                     appendLine("    TITLE \"CD-Extra Data\"")
                                     appendLine("    INDEX 00 ${AudioCdEngine.formatCdMsf(extraDataStartSector)}")
