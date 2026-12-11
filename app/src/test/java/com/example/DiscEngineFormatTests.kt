@@ -3554,4 +3554,249 @@ class DiscEngineFormatTests {
         assertEquals(null, customRep.bitrateKbps)
         assertTrue(AudioConverterProEngine.estimateOutputSizeBytes(10_000L, AudioProConversionOptions(outputFormat = AudioProOutputFormat.MP3, bitrateKbps = 320)) > 350_000L)
     }
+
+    @Test
+    fun `audio cd enhanced embeds red book cdg rw_raw subchannels session 2 cdg_lyrics chd and toc cleanly`() = runBlocking {
+        // 1. Template creates EXTRAS_DATA/CDG_LYRICS directory by default
+        val audioTpl = TemplateRepository.allTemplates.first { it.id == DiscTemplateId.AUDIO_CD }
+        val tplRoot = TemplateRepository.instantiateTemplateRoot(
+            context = null,
+            templateId = audioTpl.id,
+            volumeLabel = audioTpl.defaultVolumeLabel,
+            preserveLegacyAutorun = false
+        )
+        val tplExtras = tplRoot.children.filterIsInstance<DiscFolder>().firstOrNull { it.name == "EXTRAS_DATA" }
+        assertNotNull(tplExtras)
+        val tplCdg = tplExtras!!.children.filterIsInstance<DiscFolder>().firstOrNull { it.name == "CDG_LYRICS" }
+        assertNotNull(tplCdg)
+
+        // 2. Lyrics rendering at 11s (00:11 screenshot check) has visible foreground pixels (not blank screen)
+        val lyricsScript = """
+            [ti:Neon Anthem]
+            [ar:DiscForge Band]
+            [00:02.00] Intro melody playing
+            [00:08.50] Singing at eleven seconds
+            [00:14.00] Chorus lights up
+        """.trimIndent()
+        val cdgStreamBytes = CdgLyricsEngine.generateCdgFileBytes(
+            rawLyricsText = lyricsScript,
+            trackTitle = "Neon Anthem",
+            artist = "DiscForge Band",
+            durationMs = 18_000L,
+            palette = CdgPalettePreset.CYAN_NEON
+        )
+        val renderedAt11s = CdgLyricsEngine.renderCdgScreenAtTime(cdgStreamBytes, 11_000L)
+        assertTrue(renderedAt11s.distinct().size >= 2)
+
+        // 3. Red Book IEC 60908 P-W encoding: Q CRC-16, GF(64) parity & 8-pack interleave roundtrip
+        val encodedSub = CdSubchannelEngine.buildTrackSubchannelBlocks(
+            cdgFileBytes = cdgStreamBytes,
+            totalSectors = 150L,
+            trackNumber = 1,
+            controlBits = 0x00,
+            index00PauseFrames = 0L,
+            discStartLba = 0L
+        )
+        assertEquals(150 * 96, encodedSub.size)
+        // Extract Q channel bits from sector 75 (abs LBA 75 + 150 = 225 = 00:03:00) and check inverted CRC-16
+        val qSec75 = ByteArray(12)
+        for (k in 0 until 96) {
+            val bit = (encodedSub[75 * 96 + k].toInt() ushr 6) and 1
+            if (bit == 1) {
+                qSec75[k ushr 3] = (qSec75[k ushr 3].toInt() or (1 shl (7 - (k and 7)))).toByte()
+            }
+        }
+        val expectedCrc = CdSubchannelEngine.computeQChannelCrc16(qSec75, 0, 10)
+        val actualCrc = ((qSec75[10].toInt() and 0xFF) shl 8) or (qSec75[11].toInt() and 0xFF)
+        assertEquals(expectedCrc, actualCrc)
+        assertEquals(0x01, qSec75[1].toInt() and 0xFF) // Track 01 BCD
+        assertEquals(0x03, qSec75[8].toInt() and 0xFF) // A-TIME seconds = 03
+
+        // De-interleave first 20 packs and verify byte-exact low 6-bit match on first 2-byte command header
+        val deinterleaved = CdSubchannelEngine.deinterleaveRwPacks(encodedSub)
+        assertEquals(cdgStreamBytes[0].toInt() and 0x3F, deinterleaved[0].toInt() and 0x3F)
+        assertEquals(cdgStreamBytes[1].toInt() and 0x3F, deinterleaved[1].toInt() and 0x3F)
+
+        // 4. Write full Enhanced Audio CD BIN/CUE with 2s WAV audio (150 sectors) + CDG_LYRICS Session 2 (avoiding duplicates)
+        val pcmSamples = 44_100 * 2 * 2 // 2 seconds stereo 16-bit
+        val pcmData = ByteArray(pcmSamples) { (it and 0x7F).toByte() }
+        val wavBytes = AudioConverterProEngine.buildWavHeader44(pcmSamples.toLong(), 44_100, 2, 16) + pcmData
+        val audioFile = DiscFile(
+            id = "t1_neon",
+            name = "01_Neon_Anthem.wav",
+            extension = "WAV",
+            parentId = "root",
+            source = FileContentSource.InMemoryBytes(wavBytes)
+        )
+        val extrasFolder = DiscFolder(
+            id = "extras_data",
+            name = "EXTRAS_DATA",
+            parentId = "root",
+            children = listOf(
+                DiscFolder(
+                    id = "cdg_lyrics",
+                    name = "CDG_LYRICS",
+                    parentId = "extras_data",
+                    children = listOf(
+                        DiscFile(
+                            id = "auto_lrc_t1_neon",
+                            name = "01_Neon_Anthem.lrc",
+                            extension = "LRC",
+                            parentId = "cdg_lyrics",
+                            source = FileContentSource.InMemoryBytes(lyricsScript.toByteArray())
+                        )
+                    )
+                )
+            )
+        )
+        val discRoot = DiscFolder(id = "root", name = "ROOT", parentId = null, children = listOf(audioFile, extrasFolder))
+        val trackMeta = mapOf(
+            "t1_neon" to AudioTrackMetadata(
+                title = "Neon Anthem",
+                performer = "DiscForge Band",
+                cdgLyricsText = lyricsScript,
+                cdgEnabled = true,
+                cdgPalette = CdgPalettePreset.CYAN_NEON
+            )
+        )
+
+        val binFile = File(tempFolder.root, "neon_cdg_extra.bin")
+        val cueOut = ByteArrayOutputStream()
+        var plannedTracks: List<DiscTrackDescriptor> = emptyList()
+        val writer = DiscImageWriterEngine(ContentStreamResolver(null))
+        FileOutputStream(binFile).use { bos ->
+            writer.writeImage(
+                root = discRoot,
+                fsConfig = FileSystemConfig(outputFormat = OutputImageFormat.BIN_CUE, sectorMode = SectorMode.AUDIO_2352),
+                capacityConfig = DiscCapacityConfig(sectorMode = SectorMode.AUDIO_2352),
+                metadata = DiscMetadata(volumeLabel = "NEON_CDG"),
+                bootConfig = BootConfig(),
+                outputStream = bos,
+                cueOutputStream = cueOut,
+                binFilenameForCue = binFile.name,
+                audioCdMetadata = AudioCdDiscMetadata(albumTitle = "Neon Live", isEnhancedCdExtra = true),
+                trackMetadataMap = trackMeta,
+                authoringMode = DiscAuthoringMode.AUDIO_CD_ENHANCED,
+                onTracksPlanned = { plannedTracks = it }
+            ).toList()
+        }
+
+        val cueStr = cueOut.toString(Charsets.UTF_8.name())
+        assertTrue(cueStr.contains("TRACK 01 CDG"))
+        assertTrue(cueStr.contains("REM CDG_SUBCHANNEL RW_RAW"))
+        assertTrue(cueStr.contains("TRACK 02 MODE1/2352"))
+        assertEquals(2, plannedTracks.size)
+        assertTrue(plannedTracks[0].hasSubchannel)
+        assertEquals(2448, plannedTracks[0].sectorSize)
+
+        // 5. Inspect BIN+CUE via IsoImageReader, verify single non-duplicated CDG_LYRICS folder & extractable .cdg/.lrc/.txt
+        val isoReader = IsoImageReader()
+        val inspected = isoReader.openLocalFile(binFile).use { binSrc ->
+            isoReader.inspectCueSheetWithBin(
+                cueFilename = "neon_cdg_extra.cue",
+                cueText = cueStr,
+                binSource = binSrc,
+                binFilename = binFile.name,
+                binUriString = binFile.toURI().toString()
+            )
+        }
+        assertTrue(inspected.isAudioCd)
+        assertEquals(1, inspected.audioTracks.size)
+        assertTrue(inspected.audioTracks[0].hasCdgSubchannel)
+        assertEquals(2448, inspected.audioTracks[0].sectorByteSize)
+        val cdgFoldersInIso = inspected.entries.filter { it.isDirectory && it.name.equals("CDG_LYRICS", ignoreCase = true) }
+        assertEquals(1, cdgFoldersInIso.size)
+        assertTrue(inspected.entries.any { it.name == "01_Neon_Anthem.cdg" })
+        assertTrue(inspected.entries.any { it.name == "01_Neon_Anthem.lrc" })
+        assertTrue(inspected.entries.any { it.name == "01_Neon_Anthem.txt" })
+
+        // Extract 01_Neon_Anthem.cdg using sliced Session 2 source and verify valid CDG packet length
+        isoReader.openLocalFile(binFile).use { binSrc ->
+            val attachedMap = mapOf(
+                binFile.name.lowercase() to IsoImageReader.AttachedBinSource(binFile.name, binFile.toURI().toString(), binSrc),
+                "file_idx:0" to IsoImageReader.AttachedBinSource(binFile.name, binFile.toURI().toString(), binSrc)
+            )
+            val sliced = isoReader.buildCueDataTrackSectorSource(cueStr, attachedMap, attachedMap["file_idx:0"])
+            assertNotNull(sliced)
+            val cdgEntry = inspected.entries.first { it.name == "01_Neon_Anthem.cdg" }
+            val extractedCdg = ByteArrayOutputStream()
+            isoReader.extractEntryToStream(sliced!!, cdgEntry, extractedCdg)
+            assertEquals(cdgEntry.sizeBytes.toInt(), extractedCdg.size())
+            assertEquals(0, extractedCdg.size() % 24)
+
+            // Rip Track 01 (2448-byte CDG) to clean WAV PCM without 96-byte subcode noise
+            val rippedWav = ByteArrayOutputStream()
+            AudioRipperEncoder.ripTrackToStream(
+                sectorSource = binSrc,
+                track = inspected.audioTracks[0],
+                format = AudioRipFormat.WAV,
+                albumTitle = "Neon Live",
+                output = rippedWav
+            )
+            val wavOutBytes = rippedWav.toByteArray()
+            assertEquals(44 + pcmData.size, wavOutBytes.size)
+            assertArrayEquals(pcmData, wavOutBytes.copyOfRange(44, wavOutBytes.size))
+        }
+
+        // 6. Cdrdao TOC & MAME CHD encode RW_RAW subchannels and mixed-stride byte offsets properly
+        val tocStr = OpticalContainerCodec.buildCdrdaoTocDescriptor(
+            binFilename = binFile.name,
+            tracks = plannedTracks,
+            defaultIsMode2 = false,
+            discMeta = AudioCdDiscMetadata(albumTitle = "Neon Live", isEnhancedCdExtra = true),
+            trackTitles = listOf("01_Neon_Anthem.wav"),
+            trackMetaList = listOf(trackMeta.getValue("t1_neon"))
+        )
+        assertTrue(tocStr.contains("TRACK AUDIO RW_RAW"))
+        val expectedDataOffset = plannedTracks[0].frameCount * 2448L + 150L * 2352L
+        assertTrue(tocStr.contains("DATAFILE \"${binFile.name}\" #$expectedDataOffset"))
+
+        val chdOut = File(tempFolder.root, "neon_cdg.chd")
+        val totalFrames = plannedTracks.last().let { it.startLba + it.frameCount }
+        isoReader.openLocalFile(binFile).use { binSrc ->
+            FileOutputStream(chdOut).use { fos ->
+                ChdCodecEngine.writeChd(
+                    source = binSrc,
+                    inputLogicalSectorSize = 2352,
+                    inputUserDataOffset = 0,
+                    inputIsMode2 = false,
+                    totalSectors = totalFrames,
+                    tracks = plannedTracks,
+                    options = DiscConversionOptions(chdOutputMode = ChdOutputMode.V4_ZLIB),
+                    primaryOut = fos,
+                    cacheDir = tempFolder.root
+                )
+            }
+        }
+        val chdInfo = isoReader.openLocalFile(chdOut).use { ChdCodecEngine.inspectChd(it) }
+        assertNotNull(chdInfo)
+        assertEquals(2, chdInfo!!.tracks.size)
+        assertTrue(chdInfo.tracks[0].hasSubchannel)
+        assertFalse(chdInfo.tracks[1].hasSubchannel)
+    }
+
+    @Test
+    fun `help guide repository provides 64 unique tutorial topics across 8 categories and filters cleanly`() {
+        val topics = HelpGuideRepository.allTopics
+        assertEquals(64, topics.size)
+        assertEquals((1..64).toList(), topics.map { it.number })
+        assertEquals(64, topics.map { it.id }.toSet().size)
+
+        HelpCategory.entries.forEach { cat ->
+            val catTopics = HelpGuideRepository.topicsForCategory(cat)
+            assertEquals(8, catTopics.size)
+        }
+
+        topics.forEach { topic ->
+            assertTrue(topic.title.isNotBlank())
+            assertTrue(topic.summary.isNotBlank())
+            assertTrue(topic.steps.size >= 3)
+            assertTrue(topic.proTip.isNotBlank())
+        }
+
+        assertTrue(HelpGuideRepository.searchTopics("CD+G").isNotEmpty())
+        assertTrue(HelpGuideRepository.searchTopics("El Torito").isNotEmpty())
+        assertTrue(HelpGuideRepository.searchTopics("SHA-256").isNotEmpty())
+        assertTrue(HelpGuideRepository.searchTopics("nonexistent_xyz_keyword").isEmpty())
+    }
 }

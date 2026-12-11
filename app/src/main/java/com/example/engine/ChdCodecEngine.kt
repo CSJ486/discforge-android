@@ -259,6 +259,7 @@ object ChdCodecEngine {
 
                 try {
                     var lbaCursor = 0L
+                    var srcByteOffset = 0L
                     for (hunkIdx in 0 until totalHunks) {
                         if ((hunkIdx and 0x3F) == 0) {
                             currentCoroutineContext().ensureActive()
@@ -268,15 +269,26 @@ object ChdCodecEngine {
                         var validBytesInHunk = 0
                         for (f in 0 until FRAMES_PER_CD_HUNK) {
                             if (lbaCursor >= safeSectors) break
-                            val track = findTrackForLba(effectiveTracks, lbaCursor)
+                            val activeTrack = findExactTrackForLba(effectiveTracks, lbaCursor)
+                            val frameSrcSize = if (activeTrack != null && activeTrack.hasSubchannel && activeTrack.sectorSize == 2448) {
+                                2448
+                            } else {
+                                inputLogicalSectorSize
+                            }
                             srcSectorBuf.fill(0)
-                            val filePos = lbaCursor * inputLogicalSectorSize.toLong()
-                            val readBytes = source.readRawBytesAt(filePos, srcSectorBuf, 0, inputLogicalSectorSize)
+                            val readBytes = source.readRawBytesAt(srcByteOffset, srcSectorBuf, 0, frameSrcSize)
+                            srcByteOffset += frameSrcSize.toLong()
 
                             if (readBytes > 0) {
-                                if (inputLogicalSectorSize >= 2352 && (inputUserDataOffset > 0 || track?.isAudio == true)) {
+                                val isAlreadyRaw2352 = frameSrcSize >= 2352 && (
+                                    inputUserDataOffset > 0 ||
+                                        activeTrack?.isAudio == true ||
+                                        activeTrack?.modeLabel?.endsWith("_RAW") == true ||
+                                        hasRaw2352SyncHeader(srcSectorBuf)
+                                    )
+                                if (isAlreadyRaw2352) {
                                     System.arraycopy(srcSectorBuf, 0, frame2352Buf, 0, 2352)
-                                    if (track?.isAudio == true) {
+                                    if (activeTrack?.isAudio == true) {
                                         // MAME CHD stores CD-DA audio samples in big-endian 16-bit order
                                         swap16InPlace(frame2352Buf, 0, 2352)
                                     }
@@ -289,13 +301,13 @@ object ChdCodecEngine {
                                     buildRaw2352Frame(
                                         data2048 = user2048Buf,
                                         lba = lbaCursor,
-                                        isMode2 = effectiveMode2 || (track?.isMode2 == true),
+                                        isMode2 = effectiveMode2 || (activeTrack?.isMode2 == true),
                                         dest = frame2352Buf
                                     )
                                 }
                                 val frameDestOff = f * unitBytes
                                 System.arraycopy(frame2352Buf, 0, hunkBuf, frameDestOff, 2352)
-                                if (inputLogicalSectorSize == 2448 && readBytes >= 2448) {
+                                if (frameSrcSize == 2448 && readBytes >= 2448) {
                                     System.arraycopy(srcSectorBuf, 2352, hunkBuf, frameDestOff + 2352, 96)
                                 }
                             }
@@ -450,15 +462,37 @@ object ChdCodecEngine {
     ): List<Pair<String, ByteArray>> {
         return tracks.mapIndexed { idx, track ->
             val nextStart = tracks.getOrNull(idx + 1)?.startLba ?: totalSectors
-            val frames = if (track.frameCount > 0L) track.frameCount else (nextStart - track.startLba).coerceAtLeast(1L)
+            val baseFrames = if (track.frameCount > 0L) track.frameCount else (nextStart - track.startLba).coerceAtLeast(1L)
+            val pregapGap = if (idx > 0) {
+                val prevEnd = tracks[idx - 1].let { it.startLba + it.frameCount }
+                (track.startLba - prevEnd).coerceAtLeast(0L)
+            } else 0L
+            val frames = baseFrames + pregapGap
             val typeStr = when {
                 track.isAudio -> "AUDIO"
                 track.isMode2 -> "MODE2_RAW"
                 else -> "MODE1_RAW"
             }
-            val metaText = "TRACK:${track.trackNumber} TYPE:$typeStr SUBTYPE:NONE FRAMES:$frames PREGAP:${track.pregapFrames} PGTYPE:MODE1 PGSUB:NONE POSTGAP:0\u0000"
+            val subTypeStr = if (track.hasSubchannel) "RW_RAW" else "NONE"
+            val metaText = "TRACK:${track.trackNumber} TYPE:$typeStr SUBTYPE:$subTypeStr FRAMES:$frames PREGAP:${track.pregapFrames} PGTYPE:MODE1 PGSUB:NONE POSTGAP:0\u0000"
             "CHT2" to metaText.toByteArray(StandardCharsets.US_ASCII)
         }
+    }
+
+    private fun findExactTrackForLba(tracks: List<DiscTrackDescriptor>, lba: Long): DiscTrackDescriptor? {
+        for (t in tracks) {
+            if (lba >= t.startLba && lba < (t.startLba + t.frameCount)) return t
+        }
+        return null
+    }
+
+    private fun hasRaw2352SyncHeader(buf: ByteArray): Boolean {
+        if (buf.size < 16) return false
+        if (buf[0] != 0x00.toByte() || buf[11] != 0x00.toByte()) return false
+        for (i in 1..10) {
+            if (buf[i] != 0xFF.toByte()) return false
+        }
+        return true
     }
 
     private fun findTrackForLba(tracks: List<DiscTrackDescriptor>, lba: Long): DiscTrackDescriptor? {
@@ -545,6 +579,8 @@ object ChdCodecEngine {
         }.toMap()
         val trackNum = tokens["TRACK"]?.toIntOrNull() ?: return null
         val type = tokens["TYPE"]?.uppercase(Locale.US) ?: "MODE1_RAW"
+        val subType = tokens["SUBTYPE"]?.uppercase(Locale.US) ?: "NONE"
+        val hasSub = subType == "RW_RAW" || subType == "RW"
         val frames = tokens["FRAMES"]?.toLongOrNull() ?: 0L
         val pregap = tokens["PREGAP"]?.toLongOrNull() ?: 0L
         val isAudio = type.contains("AUDIO")
@@ -562,7 +598,8 @@ object ChdCodecEngine {
             pregapFrames = pregap,
             controlFlags = if (isAudio) 0x10 else 0x14,
             isAudio = isAudio,
-            isMode2 = isMode2
+            isMode2 = isMode2,
+            hasSubchannel = hasSub
         )
     }
 

@@ -88,8 +88,8 @@ object TemplateRepository {
         DiscTemplateSpec(
             id = DiscTemplateId.AUDIO_CD,
             title = "Audio CD (CD-DA) Enhanced",
-            subtitle = "Playable .BIN/.CUE • CD-TEXT, Subcodes & Optional CD-Extra",
-            description = "Enhanced Red Book Audio CD creator outputting .BIN/.CUE with full CD-TEXT, Q-subcodes, pregap control, and optional CD-Extra data session. Native .wav + offline conversion from .mp3, .aiff, .m4a, .wma, .flac & .ogg.",
+            subtitle = "Playable .BIN/.CUE/.CHD • CD+G Lyrics & CD-Extra",
+            description = "Enhanced Red Book Audio CD creator with embedded CD+G R-W subchannel graphics, EXTRAS_DATA/CDG_LYRICS/ Session 2 files, CD-TEXT, and pregap control.",
             category = DiscTemplateCategory.CD,
             defaultFileSystem = FileSystemConfig(
                 preset = FileSystemPreset.ISO_9660,
@@ -104,7 +104,7 @@ object TemplateRepository {
                 sectorMode = SectorMode.AUDIO_2352
             ),
             defaultVolumeLabel = "MY_ALBUM",
-            complianceNote = "Enhanced Audio CD: supports 16-bit 44.1 kHz WAV and auto-converted MP3/AIFF/M4A/WMA/FLAC/OGG tracks, extended CD-TEXT (Composer/Arranger/Message), ISRC/MCN subcodes, gapless or 2s pauses, and optional CD-Extra data track."
+            complianceNote = "Enhanced Audio CD: supports 16-bit 44.1 kHz WAV and auto-converted MP3/AIFF/M4A/WMA/FLAC/OGG tracks, Red Book CD+G R-W subchannel lyrics (.lrc/.txt/.cdg), and Session 2 EXTRAS_DATA/CDG_LYRICS/."
         ),
         DiscTemplateSpec(
             id = DiscTemplateId.AUDIO_DATA_CD,
@@ -337,19 +337,41 @@ object TemplateRepository {
     )
 
     fun instantiateTemplateRoot(
-        context: Context,
+        context: Context?,
         templateId: DiscTemplateId,
         volumeLabel: String,
         preserveLegacyAutorun: Boolean
     ): DiscFolder {
         return when (templateId) {
             DiscTemplateId.VCD_2_0 -> VcdAuthoringEngine.loadVcdTemplateTree(
-                context = context,
+                context = requireNotNull(context) { "Android Context is required for VCD template" },
                 volumeLabel = volumeLabel,
                 preserveLegacyAutorunFiles = preserveLegacyAutorun
             )
             DiscTemplateId.SVCD -> folderTree("SVCD", "MPEG2", "EXT", "SEGMENT")
-            DiscTemplateId.AUDIO_CD -> DiscFolder(id = "root", name = "ROOT", parentId = null)
+            DiscTemplateId.AUDIO_CD -> {
+                val extrasId = "dir_${UUID.randomUUID()}"
+                val cdgDirId = "dir_${UUID.randomUUID()}"
+                DiscFolder(
+                    id = "root",
+                    name = "ROOT",
+                    parentId = null,
+                    children = listOf(
+                        DiscFolder(
+                            id = extrasId,
+                            name = "EXTRAS_DATA",
+                            parentId = "root",
+                            children = listOf(
+                                DiscFolder(
+                                    id = cdgDirId,
+                                    name = "CDG_LYRICS",
+                                    parentId = extrasId
+                                )
+                            )
+                        )
+                    )
+                )
+            }
             DiscTemplateId.AUDIO_DATA_CD -> folderTree("AUDIO_TRACKS", "DATA")
             DiscTemplateId.DVD_VIDEO -> folderTree("VIDEO_TS", "AUDIO_TS")
             DiscTemplateId.BOOTABLE_DVD,

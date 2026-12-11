@@ -7,6 +7,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import com.example.model.AudioCdDiscMetadata
 import com.example.model.AudioTrackMetadata
+import com.example.model.CdgPalettePreset
 import com.example.model.CueSubcodeFlag
 import com.example.model.DiscEntry
 import com.example.model.DiscFolder
@@ -102,18 +103,26 @@ object AudioCdEngine {
     const val CD_BYTES_PER_FRAME = 4 // 2 ch * 16-bit (2 bytes)
     const val CD_SECTOR_SIZE = 2352 // 588 stereo frames = 1/75 second
 
+    private val NON_AUDIO_SIDECAR_EXTENSIONS = setOf(
+        "LRC", "TXT", "CDG", "CUE", "SUB", "TOC", "CCD", "MDS", "MD5", "SHA256", "ISO", "BIN", "CHD", "NRG", "ZIP"
+    )
+
     fun collectOrderedAudioTracks(root: DiscFolder): List<DiscFile> {
         val tracks = mutableListOf<DiscFile>()
         fun walk(folder: DiscFolder) {
             if (folder.name.equals("EXTRAS_DATA", ignoreCase = true) ||
-                folder.name.equals("DATA", ignoreCase = true)
+                folder.name.equals("DATA", ignoreCase = true) ||
+                folder.name.equals("CDG_LYRICS", ignoreCase = true)
             ) {
                 return
             }
             for (entry in folder.children) {
                 when (entry) {
                     is DiscFile -> {
-                        if (DiscFormatRules.isAudioTrackExtension(entry.extension) || folder.id == "root") {
+                        val extUp = entry.extension.uppercase(Locale.US)
+                        if (DiscFormatRules.isAudioTrackExtension(entry.extension) ||
+                            (folder.id == "root" && extUp !in NON_AUDIO_SIDECAR_EXTENSIONS)
+                        ) {
                             tracks.add(entry)
                         }
                     }
@@ -154,7 +163,9 @@ object AudioCdEngine {
             .firstOrNull { it.name.equals("EXTRAS_DATA", ignoreCase = true) || it.name.equals("DATA", ignoreCase = true) }
         val nonAudioRootEntries = root.children.filter { entry ->
             when (entry) {
-                is DiscFolder -> entry.name.equals("EXTRAS_DATA", ignoreCase = true) || entry.name.equals("DATA", ignoreCase = true)
+                is DiscFolder -> entry.name.equals("EXTRAS_DATA", ignoreCase = true) ||
+                    entry.name.equals("DATA", ignoreCase = true) ||
+                    entry.name.equals("CDG_LYRICS", ignoreCase = true)
                 is DiscFile -> !DiscFormatRules.isAudioTrackExtension(entry.extension)
             }
         }
@@ -279,7 +290,7 @@ object AudioCdEngine {
         val anyCdgTracks = trackMetaList.any { it.cdgEnabled && it.cdgLyricsText.isNotBlank() }
         if (anyCdgTracks) {
             sb.appendLine("REM CDG_GRAPHICS ON")
-            sb.appendLine("REM CDG_SUBCHANNEL R-W (96-byte Subcode Lyrics)")
+            sb.appendLine("REM CDG_SUBCHANNEL RW_RAW (2448-byte Subcode Lyrics)")
         }
         sb.appendLine("FILE \"$binFilename\" BINARY")
 
@@ -294,8 +305,10 @@ object AudioCdEngine {
             val isrc = meta?.isrc?.trim()?.uppercase()?.replace(Regex("[^A-Z0-9]"), "")
             val flags = meta?.flags.orEmpty()
             val sectors = trackSectorCounts.getOrElse(idx) { 150L }.coerceAtLeast(1L)
+            val hasCdg = meta != null && meta.cdgEnabled && meta.cdgLyricsText.isNotBlank()
+            val trackMode = if (hasCdg) "CDG" else "AUDIO"
 
-            sb.appendLine("  TRACK %02d AUDIO".format(trackNum))
+            sb.appendLine("  TRACK %02d $trackMode".format(trackNum))
             sb.appendLine("    TITLE \"$cleanTrackTitle\"")
             if (!trackPerformer.isNullOrBlank()) {
                 sb.appendLine("    PERFORMER \"$trackPerformer\"")
@@ -466,6 +479,8 @@ object AudioCdEngine {
             val number: Int,
             val mode: String,
             val isAudio: Boolean,
+            val hasCdgSubchannel: Boolean,
+            val sectorByteSize: Int,
             val fileIndex: Int,
             val binFilename: String,
             var title: String = "",
@@ -500,7 +515,13 @@ object AudioCdEngine {
                     val parts = line.split(Regex("\\s+"))
                     val num = parts.getOrNull(1)?.toIntOrNull() ?: (allTracks.size + 1)
                     val mode = parts.getOrNull(2)?.uppercase() ?: "AUDIO"
-                    val isAudio = mode == "AUDIO"
+                    val isAudio = mode == "AUDIO" || mode == "CDG"
+                    val hasCdgSub = mode == "CDG"
+                    val trackSecSize = when {
+                        mode == "CDG" -> 2448
+                        mode == "MODE1/2048" || mode == "MODE2/2048" -> 2048
+                        else -> CD_SECTOR_SIZE
+                    }
                     if (!isAudio) {
                         dataTrackCount++
                         if (firstDataTrackMode == null) firstDataTrackMode = mode
@@ -509,6 +530,8 @@ object AudioCdEngine {
                         number = num,
                         mode = mode,
                         isAudio = isAudio,
+                        hasCdgSubchannel = hasCdgSub,
+                        sectorByteSize = trackSecSize,
                         fileIndex = curFileIdx,
                         binFilename = orderedFilenames[curFileIdx]
                     ).also { allTracks.add(it) }
@@ -560,22 +583,45 @@ object AudioCdEngine {
         val resolvedAudio = mutableListOf<InspectedAudioTrack>()
         val resolvedAllTracks = mutableListOf<InspectedCueFileTrack>()
 
+        // Track cumulative frame & byte offsets per FILE so mixed 2448-byte CDG + 2352-byte MODE1 tracks resolve exact offsets.
+        val perFileByteCursor = mutableMapOf<Int, Long>()
+        val perFilePrevEndSector = mutableMapOf<Int, Long>()
+        val perFilePrevSectorSize = mutableMapOf<Int, Int>()
+
         for (i in allTracks.indices) {
             val cur = allTracks[i]
             val (fileBytes, fileUri) = resolveFileBinding(cur.fileIndex, cur.binFilename)
             val hasFileBin = fileBytes > 0L && fileUri.isNotBlank()
-            val fileSectors = (fileBytes / CD_SECTOR_SIZE.toLong()).coerceAtLeast(0L)
-            val rawStart = cur.index01Sector ?: cur.index00Sector ?: 0L
-            val startSector = if (hasFileBin) rawStart.coerceAtMost(fileSectors) else rawStart
+
+            val prevEndSec = perFilePrevEndSector[cur.fileIndex] ?: 0L
+            val prevByteCursor = perFileByteCursor[cur.fileIndex] ?: 0L
+            val prevSecSize = perFilePrevSectorSize[cur.fileIndex] ?: cur.sectorByteSize
+
+            val boundarySector = cur.index00Sector ?: cur.index01Sector ?: prevEndSec
+            val gapBeforeBoundary = (boundarySector - prevEndSec).coerceAtLeast(0L)
+            val pregapSectors = if (cur.index00Sector != null && cur.index01Sector != null && cur.index01Sector!! > cur.index00Sector!!) {
+                cur.index01Sector!! - cur.index00Sector!!
+            } else 0L
+
+            val startSector = cur.index01Sector ?: cur.index00Sector ?: prevEndSec
+            val startByteOffset = prevByteCursor + gapBeforeBoundary * prevSecSize.toLong() + pregapSectors * cur.sectorByteSize.toLong()
+
             val nextTrackInSameFile = allTracks.getOrNull(i + 1)?.takeIf { it.fileIndex == cur.fileIndex }
             val sectorCount = when {
                 nextTrackInSameFile != null -> {
-                    val nextStart = nextTrackInSameFile.index00Sector ?: nextTrackInSameFile.index01Sector ?: startSector
-                    (nextStart - startSector).coerceAtLeast(0L)
+                    val nextBoundary = nextTrackInSameFile.index00Sector ?: nextTrackInSameFile.index01Sector ?: startSector
+                    (nextBoundary - startSector).coerceAtLeast(0L)
                 }
-                hasFileBin -> (fileSectors - startSector).coerceAtLeast(0L)
+                hasFileBin -> {
+                    val remainingBytes = (fileBytes - startByteOffset).coerceAtLeast(0L)
+                    remainingBytes / cur.sectorByteSize.toLong()
+                }
                 else -> 0L
             }
+            perFileByteCursor[cur.fileIndex] = startByteOffset + sectorCount * cur.sectorByteSize.toLong()
+            perFilePrevEndSector[cur.fileIndex] = startSector + sectorCount
+            perFilePrevSectorSize[cur.fileIndex] = cur.sectorByteSize
+
             val durationStr = if (sectorCount > 0L) formatCdMsf(sectorCount) else "--:--:--"
 
             resolvedAllTracks.add(
@@ -591,7 +637,10 @@ object AudioCdEngine {
                     startSectorInFile = startSector,
                     sectorCount = sectorCount,
                     durationMsf = durationStr,
-                    isAttached = hasFileBin
+                    isAttached = hasFileBin,
+                    sectorByteSize = cur.sectorByteSize,
+                    startByteOffsetInFile = startByteOffset,
+                    hasCdgSubchannel = cur.hasCdgSubchannel
                 )
             )
 
@@ -608,7 +657,10 @@ object AudioCdEngine {
                         durationMsf = durationStr,
                         binUriString = fileUri,
                         binFilename = cur.binFilename,
-                        fileIndex = cur.fileIndex
+                        fileIndex = cur.fileIndex,
+                        sectorByteSize = cur.sectorByteSize,
+                        startByteOffsetInFile = startByteOffset,
+                        hasCdgSubchannel = cur.hasCdgSubchannel
                     )
                 )
             }
@@ -744,6 +796,137 @@ object AudioCdEngine {
             onBytesWritten = onBytesWritten
         )
         return totalBytes / CD_SECTOR_SIZE
+    }
+
+    /**
+     * Converts an audio track into interleaved 2448-byte Red Book Audio + CD+G RW_RAW sectors
+     * (`2352 bytes PCM + 96 bytes P-W subcode` per frame).
+     * Decodes audio first to obtain exact frame duration so `.CDG` lyric timing aligns sample-accurately.
+     * Returns `(sectorCount, generatedCdgBytes)`.
+     */
+    suspend fun writeTrackAsCdDaWithSubchannelSectors(
+        streamResolver: ContentStreamResolver,
+        source: FileContentSource,
+        filename: String,
+        trackNumber: Int,
+        trackStartLba: Long,
+        index00PauseFrames: Long = 0L,
+        rawLyricsText: String,
+        trackTitle: String,
+        artist: String,
+        palette: CdgPalettePreset,
+        controlBits: Int = 0x00,
+        output: OutputStream,
+        onBytesWritten: ((Long) -> Unit)? = null
+    ): Pair<Long, ByteArray> {
+        val cacheDir = streamResolver.context?.cacheDir
+        val tempPcmFile = if (cacheDir != null && cacheDir.exists()) {
+            File(cacheDir, "discforge_cdg_pcm_${UUID.randomUUID()}.pcm")
+        } else null
+
+        val subBuf = ByteArray(CdSubchannelEngine.SUBCHANNEL_BYTES_PER_SECTOR)
+        val pcmSector = ByteArray(CD_SECTOR_SIZE)
+
+        if (tempPcmFile != null) {
+            try {
+                var pcmTotal = 0L
+                FileOutputStream(tempPcmFile).use { pcmOut ->
+                    pcmTotal = decodeSourceToCdDaPcmStream(
+                        streamResolver = streamResolver,
+                        source = source,
+                        filename = filename,
+                        output = pcmOut,
+                        padToCdDaSector = true,
+                        onBytesWritten = null
+                    )
+                }
+                val actualSectors = (pcmTotal / CD_SECTOR_SIZE.toLong()).coerceAtLeast(1L)
+                val exactDurationMs = (actualSectors * 1000L) / 75L
+                val cdgBytes = CdgLyricsEngine.generateCdgFileBytes(
+                    rawLyricsText = rawLyricsText,
+                    trackTitle = trackTitle,
+                    artist = artist,
+                    durationMs = exactDurationMs,
+                    palette = palette
+                )
+                val subEncoder = CdSubchannelEngine.TrackSubchannelStreamEncoder(
+                    cdgFileBytes = cdgBytes,
+                    trackNumber = trackNumber,
+                    controlBits = controlBits,
+                    index00PauseFrames = index00PauseFrames,
+                    discStartLba = trackStartLba
+                )
+                var totalOutBytes = 0L
+                FileInputStream(tempPcmFile).use { fis ->
+                    for (secIdx in 0L until actualSectors) {
+                        if ((secIdx and 0x7FL) == 0L) {
+                            currentCoroutineContext().ensureActive()
+                        }
+                        pcmSector.fill(0)
+                        var got = 0
+                        while (got < CD_SECTOR_SIZE) {
+                            val n = fis.read(pcmSector, got, CD_SECTOR_SIZE - got)
+                            if (n <= 0) break
+                            got += n
+                        }
+                        output.write(pcmSector, 0, CD_SECTOR_SIZE)
+                        subEncoder.encodeNextSectorSubcode(secIdx, subBuf, 0)
+                        output.write(subBuf, 0, CdSubchannelEngine.SUBCHANNEL_BYTES_PER_SECTOR)
+                        totalOutBytes += (CD_SECTOR_SIZE + CdSubchannelEngine.SUBCHANNEL_BYTES_PER_SECTOR)
+                        if ((secIdx and 0x3FL) == 0L || secIdx == actualSectors - 1L) {
+                            onBytesWritten?.invoke(totalOutBytes)
+                        }
+                    }
+                }
+                output.flush()
+                return actualSectors to cdgBytes
+            } finally {
+                runCatching { tempPcmFile.delete() }
+            }
+        } else {
+            val baos = ByteArrayOutputStream()
+            val pcmTotal = decodeSourceToCdDaPcmStream(
+                streamResolver = streamResolver,
+                source = source,
+                filename = filename,
+                output = baos,
+                padToCdDaSector = true,
+                onBytesWritten = null
+            )
+            val pcmBytes = baos.toByteArray()
+            val actualSectors = (pcmTotal / CD_SECTOR_SIZE.toLong()).coerceAtLeast(1L)
+            val exactDurationMs = (actualSectors * 1000L) / 75L
+            val cdgBytes = CdgLyricsEngine.generateCdgFileBytes(
+                rawLyricsText = rawLyricsText,
+                trackTitle = trackTitle,
+                artist = artist,
+                durationMs = exactDurationMs,
+                palette = palette
+            )
+            val subEncoder = CdSubchannelEngine.TrackSubchannelStreamEncoder(
+                cdgFileBytes = cdgBytes,
+                trackNumber = trackNumber,
+                controlBits = controlBits,
+                index00PauseFrames = index00PauseFrames,
+                discStartLba = trackStartLba
+            )
+            var totalOutBytes = 0L
+            for (secIdx in 0L until actualSectors) {
+                pcmSector.fill(0)
+                val off = (secIdx * CD_SECTOR_SIZE.toLong()).toInt()
+                if (off < pcmBytes.size) {
+                    val copyLen = minOf(CD_SECTOR_SIZE, pcmBytes.size - off)
+                    System.arraycopy(pcmBytes, off, pcmSector, 0, copyLen)
+                }
+                output.write(pcmSector, 0, CD_SECTOR_SIZE)
+                subEncoder.encodeNextSectorSubcode(secIdx, subBuf, 0)
+                output.write(subBuf, 0, CdSubchannelEngine.SUBCHANNEL_BYTES_PER_SECTOR)
+                totalOutBytes += (CD_SECTOR_SIZE + CdSubchannelEngine.SUBCHANNEL_BYTES_PER_SECTOR)
+            }
+            onBytesWritten?.invoke(totalOutBytes)
+            output.flush()
+            return actualSectors to cdgBytes
+        }
     }
 
     fun buildWavHeader44(pcmDataBytes: Long): ByteArray {

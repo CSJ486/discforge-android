@@ -94,7 +94,7 @@ object AudioRipperEncoder {
             BufferedOutputStream(output, 131_072)
         }
         when (format) {
-            AudioRipFormat.WAV -> ripAsWav(sectorSource, track.startSector, totalSectors, totalPcmBytes, buffered, onProgress)
+            AudioRipFormat.WAV -> ripAsWav(sectorSource, track, totalPcmBytes, buffered, onProgress)
             AudioRipFormat.FLAC -> ripAsFlac(sectorSource, track, totalPcmBytes, albumTitle, buffered, onProgress)
         }
         buffered.flush()
@@ -199,32 +199,72 @@ object AudioRipperEncoder {
         }
     }
 
+    private fun resolveTrackStride(track: InspectedAudioTrack): Int =
+        track.sectorByteSize.takeIf { it >= CD_SECTOR_SIZE } ?: CD_SECTOR_SIZE
+
+    private fun resolveTrackStartByteOffset(track: InspectedAudioTrack, stride: Int): Long =
+        if (track.startByteOffsetInFile > 0L || track.startSector == 0L) {
+            track.startByteOffsetInFile
+        } else {
+            track.startSector * stride.toLong()
+        }
+
+    private fun readTrackPcmAt(
+        sectorSource: RandomAccessSectorSource,
+        trackStartByteOffset: Long,
+        trackStride: Int,
+        pcmByteOffset: Long,
+        dest: ByteArray,
+        length: Int
+    ): Int {
+        if (trackStride == CD_SECTOR_SIZE) {
+            return sectorSource.readRawBytesAt(trackStartByteOffset + pcmByteOffset, dest, 0, length)
+        }
+        var remaining = length
+        var curPcmOff = pcmByteOffset
+        var outOff = 0
+        var totalRead = 0
+        while (remaining > 0) {
+            val secIdx = curPcmOff / CD_SECTOR_SIZE.toLong()
+            val inSecOff = (curPcmOff % CD_SECTOR_SIZE.toLong()).toInt()
+            val toRead = minOf(remaining, CD_SECTOR_SIZE - inSecOff)
+            val filePos = trackStartByteOffset + secIdx * trackStride.toLong() + inSecOff.toLong()
+            val n = sectorSource.readRawBytesAt(filePos, dest, outOff, toRead)
+            if (n <= 0) break
+            curPcmOff += n
+            outOff += n
+            remaining -= n
+            totalRead += n
+            if (n < toRead) break
+        }
+        return if (totalRead == 0) -1 else totalRead
+    }
+
     private suspend fun ripAsWav(
         sectorSource: RandomAccessSectorSource,
-        startSector: Long,
-        totalSectors: Long,
+        track: InspectedAudioTrack,
         totalPcmBytes: Long,
         output: OutputStream,
         onProgress: ((Long, Long) -> Unit)?
     ) {
         output.write(AudioCdEngine.buildWavHeader44(totalPcmBytes))
-        val chunkSectors = 64
-        val buf = ByteArray(chunkSectors * CD_SECTOR_SIZE)
-        var doneSectors = 0L
+        val stride = resolveTrackStride(track)
+        val startBytePos = resolveTrackStartByteOffset(track, stride)
+        val chunkBytes = 64 * CD_SECTOR_SIZE
+        val buf = ByteArray(chunkBytes)
+        var donePcm = 0L
         var lastEmitMs = 0L
-        while (doneSectors < totalSectors) {
+        while (donePcm < totalPcmBytes) {
             currentCoroutineContext().ensureActive()
-            val count = minOf(chunkSectors.toLong(), totalSectors - doneSectors).toInt()
-            val wantBytes = count * CD_SECTOR_SIZE
-            val filePos = (startSector + doneSectors) * CD_SECTOR_SIZE.toLong()
-            val read = sectorSource.readRawBytesAt(filePos, buf, 0, wantBytes)
+            val wantBytes = minOf(chunkBytes.toLong(), totalPcmBytes - donePcm).toInt()
+            val read = readTrackPcmAt(sectorSource, startBytePos, stride, donePcm, buf, wantBytes)
             if (read <= 0) break
             output.write(buf, 0, read)
-            doneSectors += count
+            donePcm += read
             val nowMs = System.currentTimeMillis()
-            if (doneSectors >= totalSectors || nowMs - lastEmitMs >= 100L) {
+            if (donePcm >= totalPcmBytes || nowMs - lastEmitMs >= 100L) {
                 lastEmitMs = nowMs
-                onProgress?.invoke(doneSectors * CD_SECTOR_SIZE, totalPcmBytes)
+                onProgress?.invoke(donePcm, totalPcmBytes)
                 yield()
             }
         }
@@ -239,7 +279,8 @@ object AudioRipperEncoder {
         onProgress: ((Long, Long) -> Unit)?
     ) {
         val totalSamples = totalPcmBytes / 4L
-        val startBytePos = track.startSector * CD_SECTOR_SIZE.toLong()
+        val stride = resolveTrackStride(track)
+        val startBytePos = resolveTrackStartByteOffset(track, stride)
 
         // Pass 1: Compute exact RFC 9639 STREAMINFO MD5 of unencoded signed 16-bit LE PCM (0..25% progress)
         val md5 = MessageDigest.getInstance("MD5")
@@ -249,7 +290,7 @@ object AudioRipperEncoder {
         while (scanned < totalPcmBytes) {
             currentCoroutineContext().ensureActive()
             val toRead = minOf(scanBuf.size.toLong(), totalPcmBytes - scanned).toInt()
-            val n = sectorSource.readRawBytesAt(startBytePos + scanned, scanBuf, 0, toRead)
+            val n = readTrackPcmAt(sectorSource, startBytePos, stride, scanned, scanBuf, toRead)
             if (n <= 0) break
             md5.update(scanBuf, 0, n)
             scanned += n
@@ -298,6 +339,7 @@ object AudioRipperEncoder {
 
         // Pass 2: Encode 4096-sample stereo FLAC frames reusing a single pre-sized buffer
         val frameBufferBytes = ByteArray(blockSize * 4)
+        val singleReadBuf = ByteArray(blockSize * 4)
         val reusableFrameOut = ReusableByteArrayOutputStream(blockSize * 4 + 64)
         var offsetBytes = 0L
         var frameIdx = 0L
@@ -307,8 +349,9 @@ object AudioRipperEncoder {
             val wantBytes = minOf(frameBufferBytes.size.toLong(), totalPcmBytes - offsetBytes).toInt()
             var got = 0
             while (got < wantBytes) {
-                val n = sectorSource.readRawBytesAt(startBytePos + offsetBytes + got, frameBufferBytes, got, wantBytes - got)
+                val n = readTrackPcmAt(sectorSource, startBytePos, stride, offsetBytes + got, singleReadBuf, wantBytes - got)
                 if (n <= 0) break
+                System.arraycopy(singleReadBuf, 0, frameBufferBytes, got, n)
                 got += n
             }
             if (got < 4) break

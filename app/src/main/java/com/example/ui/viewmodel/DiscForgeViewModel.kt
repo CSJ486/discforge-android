@@ -54,6 +54,7 @@ enum class AppDestination(val route: String, val label: String) {
     DISCUTILS("discutils", "DiscUtils"),
     SETTINGS("settings", "Settings"),
     ABOUT("about", "About"),
+    HELP_GUIDE("help_guide", "Help Guide"),
     LICENSE("license", "App License"),
     OPEN_SOURCE_LICENSES("oss_licenses", "Open Source Licenses"),
     PRIVACY_POLICY("privacy_policy", "Privacy Policy")
@@ -413,7 +414,11 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
             preserveLegacyAutorun = preserveLegacy
         )
         val defaultAudioMeta = when (template.id) {
-            DiscTemplateId.AUDIO_CD -> AudioCdDiscMetadata(albumTitle = "My Audio Album", albumPerformer = "Artist")
+            DiscTemplateId.AUDIO_CD -> AudioCdDiscMetadata(
+                albumTitle = "My Audio Album",
+                albumPerformer = "Artist",
+                isEnhancedCdExtra = true
+            )
             DiscTemplateId.AUDIO_DATA_CD -> AudioCdDiscMetadata(albumTitle = "Mixed Audio/Data CD", albumPerformer = "Artist")
             else -> AudioCdDiscMetadata()
         }
@@ -508,12 +513,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         _projectState.update { state ->
             var nextRoot = state.rootFolder
             if (enabled) {
-                val hasExtras = nextRoot.children.any {
-                    it is DiscFolder && (it.name.equals("EXTRAS_DATA", ignoreCase = true) || it.name.equals("DATA", ignoreCase = true))
-                }
-                if (!hasExtras) {
-                    nextRoot = DiscTreeManager.createSubfolder(nextRoot, "root", "EXTRAS_DATA")
-                }
+                nextRoot = ensureExtrasAndCdgFolder(nextRoot)
             } else {
                 nextRoot.children
                     .filterIsInstance<DiscFolder>()
@@ -533,7 +533,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 cueManuallyEdited = false
             ).withSyncedCue(
                 nextRoot,
-                if (enabled) "Enhanced CD-Extra session enabled (EXTRAS_DATA/)"
+                if (enabled) "Enhanced CD-Extra session enabled (EXTRAS_DATA/CDG_LYRICS/)"
                 else "Enhanced CD-Extra disabled & EXTRAS_DATA/ removed"
             )
         }
@@ -615,10 +615,18 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         _projectState.update { state ->
             val nextMap = state.trackMetadataMap.toMutableMap()
             nextMap[fileId] = meta
+            val shouldEnableCdExtra = state.audioCdMetadata.isEnhancedCdExtra ||
+                (state.activeTemplate?.id == DiscTemplateId.AUDIO_CD && meta.cdgEnabled && meta.cdgLyricsText.isNotBlank())
+            val nextAudioMeta = if (shouldEnableCdExtra != state.audioCdMetadata.isEnhancedCdExtra) {
+                state.audioCdMetadata.copy(isEnhancedCdExtra = shouldEnableCdExtra)
+            } else {
+                state.audioCdMetadata
+            }
             state.copy(
+                audioCdMetadata = nextAudioMeta,
                 trackMetadataMap = nextMap,
                 cueManuallyEdited = false
-            ).withSyncedCue(state.rootFolder, "Updated track subcode & metadata")
+            ).withSyncedCue(state.rootFolder, "Updated track subcode & CD+G lyrics")
         }
     }
 
@@ -1868,7 +1876,10 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                                     }
                                 }
                                 val totalRawBytes = tmpRaw.length().coerceAtLeast(1L)
-                                val totalFrames = (totalRawBytes / 2352L).coerceAtLeast(1L)
+                                val totalFrames = plannedTracks.lastOrNull()
+                                    ?.let { it.startLba + it.frameCount }
+                                    ?.takeIf { it > 0L }
+                                    ?: (totalRawBytes / 2352L).coerceAtLeast(1L)
                                 var lastPct = -1
                                 imageReader.openLocalFile(tmpRaw).use { src ->
                                     val chdRes = ChdCodecEngine.writeChd(
@@ -2390,10 +2401,137 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    private fun ensureExtrasAndCdgFolder(root: DiscFolder): DiscFolder {
+        var nextRoot = root
+        var extrasFolder = nextRoot.children
+            .filterIsInstance<DiscFolder>()
+            .firstOrNull { it.name.equals("EXTRAS_DATA", ignoreCase = true) || it.name.equals("DATA", ignoreCase = true) }
+        if (extrasFolder == null) {
+            nextRoot = DiscTreeManager.createSubfolder(nextRoot, "root", "EXTRAS_DATA")
+            extrasFolder = nextRoot.children
+                .filterIsInstance<DiscFolder>()
+                .firstOrNull { it.name.equals("EXTRAS_DATA", ignoreCase = true) }
+        }
+        if (extrasFolder != null) {
+            val hasCdgDir = extrasFolder.children
+                .filterIsInstance<DiscFolder>()
+                .any { it.name.equals("CDG_LYRICS", ignoreCase = true) }
+            if (!hasCdgDir) {
+                nextRoot = DiscTreeManager.createSubfolder(nextRoot, extrasFolder.id, "CDG_LYRICS")
+            }
+        }
+        return nextRoot
+    }
+
+    private fun syncEnhancedCdgFolderIfNeeded(
+        root: DiscFolder,
+        capacityConfig: DiscCapacityConfig,
+        audioCdMeta: AudioCdDiscMetadata,
+        trackMetaMap: Map<String, AudioTrackMetadata>,
+        templateId: DiscTemplateId?
+    ): DiscFolder {
+        val isAudioEnhanced = (templateId == DiscTemplateId.AUDIO_CD || capacityConfig.sectorMode == SectorMode.AUDIO_2352) &&
+            audioCdMeta.isEnhancedCdExtra
+        if (!isAudioEnhanced) return root
+
+        val workingRoot = ensureExtrasAndCdgFolder(root)
+        val extrasFolder = workingRoot.children
+            .filterIsInstance<DiscFolder>()
+            .firstOrNull { it.name.equals("EXTRAS_DATA", ignoreCase = true) || it.name.equals("DATA", ignoreCase = true) }
+            ?: return workingRoot
+        val cdgFolder = extrasFolder.children
+            .filterIsInstance<DiscFolder>()
+            .firstOrNull { it.name.equals("CDG_LYRICS", ignoreCase = true) }
+            ?: return workingRoot
+
+        val orderedTracks = AudioCdEngine.collectOrderedAudioTracks(workingRoot)
+        val generatedEntries = mutableListOf<DiscFile>()
+        orderedTracks.forEachIndexed { idx, trackFile ->
+            val tMeta = trackMetaMap[trackFile.id]
+            if (tMeta != null && tMeta.cdgEnabled && tMeta.cdgLyricsText.isNotBlank()) {
+                val trackNum = idx + 1
+                val title = tMeta.title.ifBlank { trackFile.name.substringBeforeLast('.') }
+                val artist = tMeta.performer.ifBlank { audioCdMeta.albumPerformer }
+                val durMs = (AudioCdEngine.estimateAudioCdTrackSectors(trackFile) * 1000L) / 75L
+                val stem = "%02d_%s".format(
+                    trackNum,
+                    title.replace(Regex("[^a-zA-Z0-9_-]"), "_").trim('_').ifBlank { "track" }
+                )
+                val cdgBytes = CdgLyricsEngine.generateCdgFileBytes(
+                    rawLyricsText = tMeta.cdgLyricsText,
+                    trackTitle = title,
+                    artist = artist,
+                    durationMs = durMs,
+                    palette = tMeta.cdgPalette
+                )
+                val lrcBytes = CdgLyricsEngine.convertTxtToLrc(
+                    rawText = tMeta.cdgLyricsText,
+                    trackTitle = title,
+                    artist = artist,
+                    durationMs = durMs
+                ).toByteArray(Charsets.UTF_8)
+                val txtBytes = tMeta.cdgLyricsText.toByteArray(Charsets.UTF_8)
+
+                generatedEntries.add(
+                    DiscFile(
+                        id = "auto_cdg_${trackFile.id}",
+                        name = "$stem.cdg",
+                        parentId = cdgFolder.id,
+                        extension = "CDG",
+                        source = FileContentSource.InMemoryBytes(cdgBytes)
+                    )
+                )
+                generatedEntries.add(
+                    DiscFile(
+                        id = "auto_lrc_${trackFile.id}",
+                        name = "$stem.lrc",
+                        parentId = cdgFolder.id,
+                        extension = "LRC",
+                        source = FileContentSource.InMemoryBytes(lrcBytes)
+                    )
+                )
+                generatedEntries.add(
+                    DiscFile(
+                        id = "auto_txt_${trackFile.id}",
+                        name = "$stem.txt",
+                        parentId = cdgFolder.id,
+                        extension = "TXT",
+                        source = FileContentSource.InMemoryBytes(txtBytes)
+                    )
+                )
+            }
+        }
+
+        val generatedNamesLower = generatedEntries.map { it.name.lowercase(Locale.US) }.toSet()
+        val preservedUserChildren = cdgFolder.children.filter { entry ->
+            val isAuto = entry.id.startsWith("auto_cdg_") || entry.id.startsWith("auto_lrc_") || entry.id.startsWith("auto_txt_")
+            !isAuto && entry.name.lowercase(Locale.US) !in generatedNamesLower
+        }
+        val mergedChildren = preservedUserChildren + generatedEntries
+        if (mergedChildren == cdgFolder.children) return workingRoot
+
+        fun replaceFolder(folder: DiscFolder): DiscFolder {
+            if (folder.id == cdgFolder.id) return folder.copy(children = mergedChildren)
+            return folder.copy(
+                children = folder.children.map { child ->
+                    if (child is DiscFolder) replaceFolder(child) else child
+                }
+            )
+        }
+        return replaceFolder(workingRoot)
+    }
+
     private fun DiscProjectUiState.withSyncedCue(newRoot: DiscFolder, banner: String? = null): DiscProjectUiState {
+        val syncedRoot = syncEnhancedCdgFolderIfNeeded(
+            root = newRoot,
+            capacityConfig = capacityConfig,
+            audioCdMeta = audioCdMetadata,
+            trackMetaMap = trackMetadataMap,
+            templateId = activeTemplate?.id
+        )
         val updatedCue = if (!cueManuallyEdited && fsConfig.outputFormat.hasSidecarSheet) {
             buildDefaultCueForState(
-                root = newRoot,
+                root = syncedRoot,
                 fsConfig = fsConfig,
                 capacityConfig = capacityConfig,
                 volumeLabel = metadata.volumeLabel,
@@ -2405,7 +2543,7 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
             )
         } else cueSheetText
         return copy(
-            rootFolder = newRoot,
+            rootFolder = syncedRoot,
             cueSheetText = updatedCue,
             statusBanner = banner ?: statusBanner
         )
@@ -2475,18 +2613,21 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
             val list = buildList {
                 audioTracks.forEachIndexed { idx, file ->
                     val secCnt = AudioCdEngine.estimateAudioCdTrackSectors(file)
-                    val pregap = if (idx == 0) 0L else (trackMetaMap[file.id]?.index00PauseFrames?.takeIf { it > 0L } ?: 150L)
+                    val tMeta = trackMetaMap[file.id]
+                    val hasCdg = tMeta != null && tMeta.cdgEnabled && tMeta.cdgLyricsText.isNotBlank()
+                    val pregap = if (idx == 0) 0L else (tMeta?.index00PauseFrames?.takeIf { it > 0L } ?: 150L)
                     add(
                         DiscTrackDescriptor(
                             trackNumber = idx + 1,
-                            modeLabel = "AUDIO",
-                            sectorSize = 2352,
+                            modeLabel = if (hasCdg) "CDG" else "AUDIO",
+                            sectorSize = if (hasCdg) 2448 else 2352,
                             startLba = cursor,
                             frameCount = secCnt,
                             pregapFrames = pregap,
                             controlFlags = 0x10,
                             isAudio = true,
-                            isMode2 = false
+                            isMode2 = false,
+                            hasSubchannel = hasCdg
                         )
                     )
                     cursor += secCnt
@@ -2651,15 +2792,37 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
         }
         if (capacityConfig.sectorMode == SectorMode.AUDIO_2352) {
             val tracks = AudioCdEngine.collectOrderedAudioTracks(root)
-            return AudioCdEngine.buildAudioCdCueSheet(
+            val trackSectors = tracks.map { AudioCdEngine.estimateAudioCdTrackSectors(it) }
+            val baseCue = AudioCdEngine.buildAudioCdCueSheet(
                 binFilename = binName,
                 title = baseTitle.ifBlank { "My Audio Album" },
                 performer = audioCdMeta.albumPerformer.ifBlank { publisherId.ifBlank { "Artist" } },
                 trackTitles = tracks.map { it.name },
-                trackSectorCounts = tracks.map { AudioCdEngine.estimateAudioCdTrackSectors(it) },
+                trackSectorCounts = trackSectors,
                 discMeta = audioCdMeta,
                 trackMetaList = tracks.map { trackMetaMap[it.id] ?: AudioTrackMetadata() }
             )
+            val extraDataRoot = if (audioCdMeta.isEnhancedCdExtra) {
+                AudioCdEngine.collectEnhancedExtraDataRoot(root)
+            } else null
+            return if (extraDataRoot != null && tracks.isNotEmpty()) {
+                val extraStart = trackSectors.sum()
+                val hasCdgDir = DiscTreeManager.findFolder(extraDataRoot, "root")?.children
+                    ?.filterIsInstance<DiscFolder>()?.any { it.name.equals("CDG_LYRICS", ignoreCase = true) } == true ||
+                    tracks.any { trackMetaMap[it.id]?.let { m -> m.cdgEnabled && m.cdgLyricsText.isNotBlank() } == true }
+                buildString {
+                    append(baseCue.trimEnd())
+                    appendLine()
+                    appendLine("  REM SESSION 02 (CD-Extra Data)")
+                    if (hasCdgDir) {
+                        appendLine("  REM CDG_LYRICS_DIR \"CDG_LYRICS/\"")
+                    }
+                    appendLine("  TRACK %02d MODE1/2352".format(tracks.size + 1))
+                    appendLine("    TITLE \"CD-Extra Data\"")
+                    appendLine("    INDEX 00 ${AudioCdEngine.formatCdMsf(extraStart)}")
+                    appendLine("    INDEX 01 ${AudioCdEngine.formatCdMsf(extraStart + 150L)}")
+                }
+            } else baseCue
         }
         val mode = when (capacityConfig.sectorMode) {
             SectorMode.MODE_2_FORM_1_2048, SectorMode.MODE_2_FORM_2_2324 -> "MODE2/2352"
@@ -3263,16 +3426,26 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
                 ?: parsedHint.fileNames.getOrNull(dataTrackFileIdx)?.lowercase(Locale.US)?.let { sourcesByKey[it] }
                 ?: distinctSourcesByUri.values.firstOrNull()
 
-            dataSourceToKeepOpen = primaryDataAttached?.source
+            val fallbackSingle = if (parsedHint.fileCount <= 1) distinctSourcesByUri.values.firstOrNull() else null
+            val slicedDataSource = imageReader.buildCueDataTrackSectorSource(
+                cueText = cueText,
+                attachedSourcesByKey = sourcesByKey,
+                fallbackSingleBin = fallbackSingle
+            )
+            dataSourceToKeepOpen = if (slicedDataSource != null) {
+                slicedDataSource.delegate
+            } else {
+                primaryDataAttached?.source
+            }
 
             val result = imageReader.inspectCueSheetWithBins(
                 cueFilename = cueName,
                 cueText = cueText,
                 attachedSourcesByKey = sourcesByKey,
                 primaryBinHint = primaryDataAttached?.filename ?: parsedHint.binFilename.orEmpty(),
-                fallbackSingleBin = if (parsedHint.fileCount <= 1) distinctSourcesByUri.values.firstOrNull() else null
+                fallbackSingleBin = fallbackSingle
             )
-            return result to dataSourceToKeepOpen
+            return result to (slicedDataSource ?: dataSourceToKeepOpen)
         } finally {
             distinctSourcesByUri.values.forEach { attached ->
                 if (attached.source !== dataSourceToKeepOpen) {
@@ -3557,17 +3730,37 @@ class DiscForgeViewModel(application: Application) : AndroidViewModel(applicatio
 
                 imageReader.openSafUri(appContext, Uri.parse(track.binUriString)).use { binSource ->
                     val chunkSectors = 16
+                    val stride = track.sectorByteSize.coerceAtLeast(2352)
+                    val baseOffset = if (track.startByteOffsetInFile > 0L || stride != 2352) {
+                        track.startByteOffsetInFile
+                    } else {
+                        track.startSector * 2352L
+                    }
                     val chunkBuf = ByteArray(chunkSectors * 2352)
+                    val rawSectorBuf = if (stride != 2352) ByteArray(stride) else null
                     var doneSectors = 0L
                     while (doneSectors < totalSectors && isActive) {
                         val count = minOf(chunkSectors.toLong(), totalSectors - doneSectors).toInt()
-                        val wantBytes = count * 2352
-                        val filePos = (track.startSector + doneSectors) * 2352L
-                        val read = binSource.readRawBytesAt(filePos, chunkBuf, 0, wantBytes)
-                        if (read <= 0) break
+                        val readBytes: Int
+                        if (stride == 2352) {
+                            val wantBytes = count * 2352
+                            val filePos = baseOffset + doneSectors * 2352L
+                            readBytes = binSource.readRawBytesAt(filePos, chunkBuf, 0, wantBytes)
+                        } else {
+                            var pcmCollected = 0
+                            for (s in 0 until count) {
+                                val secPos = baseOffset + (doneSectors + s) * stride.toLong()
+                                val n = binSource.readRawBytesAt(secPos, rawSectorBuf!!, 0, stride)
+                                if (n < 2352) break
+                                System.arraycopy(rawSectorBuf, 0, chunkBuf, pcmCollected, 2352)
+                                pcmCollected += 2352
+                            }
+                            readBytes = if (pcmCollected > 0) pcmCollected else -1
+                        }
+                        if (readBytes <= 0) break
                         var offset = 0
-                        while (offset < read) {
-                            val written = trackPlayer.write(chunkBuf, offset, read - offset)
+                        while (offset < readBytes) {
+                            val written = trackPlayer.write(chunkBuf, offset, readBytes - offset)
                             if (written <= 0) break
                             offset += written
                         }

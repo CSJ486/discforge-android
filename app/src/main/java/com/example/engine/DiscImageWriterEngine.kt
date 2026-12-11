@@ -40,6 +40,11 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
             if (tracks.isEmpty()) {
                 throw IllegalStateException("Audio CD requires at least one audio track (.wav, .mp3, .aiff, .m4a, .wma, .flac, .ogg).")
             }
+            val writeInlineSubchannel = fsConfig.outputFormat in setOf(
+                OutputImageFormat.BIN_CUE,
+                OutputImageFormat.TOC_BIN,
+                OutputImageFormat.CHD
+            )
             val extraDataRoot = if (authoringMode == DiscAuthoringMode.AUDIO_CD_ENHANCED && audioCdMetadata.isEnhancedCdExtra) {
                 AudioCdEngine.collectEnhancedExtraDataRoot(root)
             } else null
@@ -47,11 +52,18 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
             val estimatedSectorsPerTrack = tracks.map { AudioCdEngine.estimateAudioCdTrackSectors(it) }
             val estAudioSectors = estimatedSectorsPerTrack.sum().coerceAtLeast(150L)
             val estTotalSectors = (estAudioSectors + if (extraDataRoot != null) 450L else 0L).coerceAtLeast(150L)
-            val estTotalBytes = estTotalSectors * AudioCdEngine.CD_SECTOR_SIZE
+            val estTotalBytes = tracks.indices.sumOf { idx ->
+                val trk = tracks[idx]
+                val sec = estimatedSectorsPerTrack[idx]
+                val tMeta = trackMetadataMap[trk.id]
+                val hasCdg = writeInlineSubchannel && tMeta != null && tMeta.cdgEnabled && tMeta.cdgLyricsText.isNotBlank()
+                sec * (if (hasCdg) 2448L else 2352L)
+            } + if (extraDataRoot != null) 450L * 2352L else 0L
 
             var totalSectorsWritten = 0L
             var totalBytesWritten = 0L
             val actualTrackSectors = mutableListOf<Long>()
+            val generatedCdgByTrackId = linkedMapOf<String, ByteArray>()
 
             emit(
                 ImageCreationProgress(
@@ -69,33 +81,69 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
                     currentCoroutineContext().ensureActive()
                     yield()
                     val trackNum = idx + 1
-                    val opLabel = "Converting Track %02d/%02d (%s) to 16-bit WAV PCM...".format(
-                        trackNum,
-                        tracks.size,
-                        track.name
-                    )
+                    val tMeta = trackMetadataMap[track.id]
+                    val hasCdg = tMeta != null && tMeta.cdgEnabled && tMeta.cdgLyricsText.isNotBlank()
+                    val writeSubForTrack = hasCdg && writeInlineSubchannel
+
+                    val opLabel = if (writeSubForTrack) {
+                        "Encoding Track %02d/%02d (%s) + CD+G RW_RAW...".format(trackNum, tracks.size, track.name)
+                    } else {
+                        "Converting Track %02d/%02d (%s) to 16-bit WAV PCM...".format(trackNum, tracks.size, track.name)
+                    }
                     emit(
                         ImageCreationProgress(
                             currentOperation = opLabel,
                             bytesWritten = totalBytesWritten,
-                            totalBytes = maxOf(estTotalBytes, totalBytesWritten + AudioCdEngine.CD_SECTOR_SIZE),
+                            totalBytes = maxOf(estTotalBytes, totalBytesWritten + 2448L),
                             currentFilename = track.name,
                             sectorsWritten = totalSectorsWritten,
                             totalSectors = maxOf(estTotalSectors, totalSectorsWritten + 1L)
                         )
                     )
-                    val sectorsForTrack = AudioCdEngine.writeTrackAsCdDaSectors(
-                        streamResolver = streamResolver,
-                        source = track.source,
-                        filename = track.name,
-                        output = bufferedOut
-                    )
+
+                    val sectorsForTrack: Long
+                    if (writeSubForTrack) {
+                        var qControl = 0
+                        if (CueSubcodeFlag.PRE in tMeta!!.flags) qControl = qControl or 0x01
+                        if (CueSubcodeFlag.DCP in tMeta.flags && !fsConfig.copyProtectionEnabled) qControl = qControl or 0x02
+                        if (CueSubcodeFlag.FOUR_CH in tMeta.flags) qControl = qControl or 0x08
+
+                        val (secCount, cdgBytes) = AudioCdEngine.writeTrackAsCdDaWithSubchannelSectors(
+                            streamResolver = streamResolver,
+                            source = track.source,
+                            filename = track.name,
+                            trackNumber = trackNum,
+                            trackStartLba = totalSectorsWritten,
+                            index00PauseFrames = tMeta.index00PauseFrames.coerceAtLeast(0L),
+                            rawLyricsText = tMeta.cdgLyricsText,
+                            trackTitle = tMeta.title.ifBlank { track.name.substringBeforeLast('.') },
+                            artist = tMeta.performer.ifBlank { audioCdMetadata.albumPerformer },
+                            palette = tMeta.cdgPalette,
+                            controlBits = qControl,
+                            output = bufferedOut
+                        )
+                        sectorsForTrack = secCount
+                        generatedCdgByTrackId[track.id] = cdgBytes
+                        totalSectorsWritten += sectorsForTrack
+                        totalBytesWritten += sectorsForTrack * 2448L
+                    } else {
+                        sectorsForTrack = AudioCdEngine.writeTrackAsCdDaSectors(
+                            streamResolver = streamResolver,
+                            source = track.source,
+                            filename = track.name,
+                            output = bufferedOut
+                        )
+                        totalSectorsWritten += sectorsForTrack
+                        totalBytesWritten += sectorsForTrack * 2352L
+                    }
                     actualTrackSectors.add(sectorsForTrack)
-                    totalSectorsWritten += sectorsForTrack
-                    totalBytesWritten = totalSectorsWritten * AudioCdEngine.CD_SECTOR_SIZE
                     emit(
                         ImageCreationProgress(
-                            currentOperation = "Encoded Track %02d (%d sectors • 16-bit PCM)".format(trackNum, sectorsForTrack),
+                            currentOperation = if (writeSubForTrack) {
+                                "Encoded Track %02d (%d sectors • 2448 B CD+G RW_RAW)".format(trackNum, sectorsForTrack)
+                            } else {
+                                "Encoded Track %02d (%d sectors • 16-bit PCM)".format(trackNum, sectorsForTrack)
+                            },
                             bytesWritten = totalBytesWritten,
                             totalBytes = maxOf(estTotalBytes, totalBytesWritten),
                             currentFilename = track.name,
@@ -107,7 +155,7 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
 
                 var extraDataSectorsWritten = 0L
                 val extraDataStartSector = totalSectorsWritten
-                val cdgFolderChildren = tracks.mapIndexedNotNull { idx, trk ->
+                val cdgFolderChildren: List<DiscFile> = tracks.mapIndexedNotNull { idx, trk ->
                     val tMeta = trackMetadataMap[trk.id]
                     if (tMeta != null && tMeta.cdgEnabled && tMeta.cdgLyricsText.isNotBlank()) {
                         val trkNum = idx + 1
@@ -119,7 +167,7 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
                             trkNum,
                             title.replace(Regex("[^a-zA-Z0-9_-]"), "_").trim('_').ifBlank { "track" }
                         )
-                        val cdgBytes = CdgLyricsEngine.generateCdgFileBytes(
+                        val cdgBytes = generatedCdgByTrackId[trk.id] ?: CdgLyricsEngine.generateCdgFileBytes(
                             rawLyricsText = tMeta.cdgLyricsText,
                             trackTitle = title,
                             artist = artist,
@@ -132,38 +180,75 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
                             artist = artist,
                             durationMs = durMs
                         )
-                        listOf(
-                            DiscFile(
-                                id = "cdg_${trk.id}",
-                                name = "$stem.cdg",
-                                parentId = "cdg_dir",
-                                source = FileContentSource.InMemoryBytes(cdgBytes)
-                            ),
-                            DiscFile(
-                                id = "lrc_${trk.id}",
-                                name = "$stem.lrc",
-                                parentId = "cdg_dir",
-                                source = FileContentSource.InMemoryBytes(lrcText.toByteArray(java.nio.charset.StandardCharsets.UTF_8))
+                        val rawTxt = tMeta.cdgLyricsText.trim()
+                        buildList<DiscFile> {
+                            add(
+                                DiscFile(
+                                    id = "cdg_${trk.id}",
+                                    name = "$stem.cdg",
+                                    extension = "CDG",
+                                    parentId = "cdg_dir",
+                                    source = FileContentSource.InMemoryBytes(cdgBytes)
+                                )
                             )
-                        )
+                            add(
+                                DiscFile(
+                                    id = "lrc_${trk.id}",
+                                    name = "$stem.lrc",
+                                    extension = "LRC",
+                                    parentId = "cdg_dir",
+                                    source = FileContentSource.InMemoryBytes(lrcText.toByteArray(java.nio.charset.StandardCharsets.UTF_8))
+                                )
+                            )
+                            if (rawTxt.isNotEmpty()) {
+                                add(
+                                    DiscFile(
+                                        id = "txt_${trk.id}",
+                                        name = "$stem.txt",
+                                        extension = "TXT",
+                                        parentId = "cdg_dir",
+                                        source = FileContentSource.InMemoryBytes(rawTxt.toByteArray(java.nio.charset.StandardCharsets.UTF_8))
+                                    )
+                                )
+                            }
+                        }
                     } else null
                 }.flatten()
 
+                val existingCdgFolder = extraDataRoot?.children
+                    ?.filterIsInstance<DiscFolder>()
+                    ?.firstOrNull { it.name.equals("CDG_LYRICS", ignoreCase = true) }
+
+                val generatedNamesLower = cdgFolderChildren.map { it.name.lowercase() }.toSet()
+                val keptUserCdgChildren = existingCdgFolder?.children?.filterNot { entry ->
+                    entry is DiscFile && (
+                        entry.id.startsWith("auto_cdg_") ||
+                            entry.id.startsWith("auto_lrc_") ||
+                            entry.id.startsWith("auto_txt_") ||
+                            entry.name.lowercase() in generatedNamesLower
+                        )
+                }.orEmpty()
+
                 val cdgFolder = if (authoringMode == DiscAuthoringMode.AUDIO_CD_ENHANCED &&
                     audioCdMetadata.isEnhancedCdExtra &&
-                    cdgFolderChildren.isNotEmpty()
+                    (cdgFolderChildren.isNotEmpty() || existingCdgFolder != null)
                 ) {
+                    val merged = keptUserCdgChildren + cdgFolderChildren
                     DiscFolder(
-                        id = "cdg_dir",
+                        id = existingCdgFolder?.id ?: "cdg_dir",
                         name = "CDG_LYRICS",
                         parentId = extraDataRoot?.id ?: "extra_root",
-                        children = cdgFolderChildren
+                        children = merged
                     )
                 } else null
 
                 val effectiveExtraRoot = when {
-                    extraDataRoot != null && cdgFolder != null ->
-                        extraDataRoot.copy(children = extraDataRoot.children + cdgFolder)
+                    extraDataRoot != null && cdgFolder != null -> {
+                        val withoutOldCdg = extraDataRoot.children.filterNot {
+                            it is DiscFolder && it.name.equals("CDG_LYRICS", ignoreCase = true)
+                        }
+                        extraDataRoot.copy(children = withoutOldCdg + cdgFolder)
+                    }
                     extraDataRoot != null -> extraDataRoot
                     cdgFolder != null -> DiscFolder(
                         id = "extra_root",
@@ -180,6 +265,7 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
                         bufferedOut.write(zeroFrame, 0, 2352)
                     }
                     totalSectorsWritten += 150L
+                    totalBytesWritten += 150L * 2352L
                     extraDataSectorsWritten = writeRawIsoSessionToStream(
                         root = effectiveExtraRoot,
                         fsConfig = fsConfig.copy(preset = FileSystemPreset.ISO_9660_JOLIET, includeJoliet = true, includeUdf = false),
@@ -190,7 +276,7 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
                         startingSectorOffset = totalSectorsWritten
                     )
                     totalSectorsWritten += extraDataSectorsWritten
-                    totalBytesWritten = totalSectorsWritten * AudioCdEngine.CD_SECTOR_SIZE
+                    totalBytesWritten += extraDataSectorsWritten * 2352L
                 }
 
                 bufferedOut.flush()
@@ -200,20 +286,28 @@ class DiscImageWriterEngine(private val streamResolver: ContentStreamResolver) {
                     tracks.forEachIndexed { idx, trk ->
                         val secCnt = actualTrackSectors.getOrElse(idx) { 150L }
                         val tMeta = trackMetadataMap[trk.id]
+                        val hasCdg = writeInlineSubchannel && tMeta != null && tMeta.cdgEnabled && tMeta.cdgLyricsText.isNotBlank()
                         val pregap = if (idx == 0) 0L else {
                             tMeta?.index00PauseFrames?.takeIf { it > 0L } ?: 150L
+                        }
+                        var ctrlFlags = 0x10
+                        if (tMeta != null) {
+                            if (CueSubcodeFlag.PRE in tMeta.flags) ctrlFlags = ctrlFlags or 0x01
+                            if (CueSubcodeFlag.DCP in tMeta.flags && !fsConfig.copyProtectionEnabled) ctrlFlags = ctrlFlags or 0x02
+                            if (CueSubcodeFlag.FOUR_CH in tMeta.flags) ctrlFlags = ctrlFlags or 0x08
                         }
                         add(
                             DiscTrackDescriptor(
                                 trackNumber = idx + 1,
-                                modeLabel = "AUDIO",
-                                sectorSize = AudioCdEngine.CD_SECTOR_SIZE,
+                                modeLabel = if (hasCdg) "CDG" else "AUDIO",
+                                sectorSize = if (hasCdg) 2448 else AudioCdEngine.CD_SECTOR_SIZE,
                                 startLba = cursor,
                                 frameCount = secCnt,
                                 pregapFrames = pregap,
-                                controlFlags = 0x10,
+                                controlFlags = ctrlFlags,
                                 isAudio = true,
-                                isMode2 = false
+                                isMode2 = false,
+                                hasSubchannel = hasCdg
                             )
                         )
                         cursor += secCnt

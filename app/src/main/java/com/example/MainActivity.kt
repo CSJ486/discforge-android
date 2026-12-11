@@ -230,6 +230,7 @@ fun DiscForgeApp(
     var pendingExportCdgLabel by remember { mutableStateOf("track.cdg") }
     var pendingExportLrcBytes by remember { mutableStateOf<ByteArray?>(null) }
     var pendingExportLrcLabel by remember { mutableStateOf("track.lrc") }
+    var pendingHelpGuideCategory by remember { mutableStateOf<HelpCategory?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -1173,9 +1174,26 @@ fun DiscForgeApp(
 
                     composable(AppDestination.ABOUT.route) {
                         AboutScreen(
+                            onOpenHelpGuide = { cat ->
+                                pendingHelpGuideCategory = cat
+                                openScreen(AppDestination.HELP_GUIDE)
+                            },
                             onOpenLicense = { openScreen(AppDestination.LICENSE) },
                             onOpenOpenSourceLicenses = { openScreen(AppDestination.OPEN_SOURCE_LICENSES) },
                             onOpenPrivacyPolicy = { openScreen(AppDestination.PRIVACY_POLICY) }
+                        )
+                    }
+
+                    composable(AppDestination.HELP_GUIDE.route) {
+                        HelpGuideScreen(
+                            initialCategory = pendingHelpGuideCategory,
+                            onNavigateToDestination = { dest ->
+                                if (dest.route in primaryRoutes) {
+                                    switchPrimaryTab(dest)
+                                } else {
+                                    openScreen(dest)
+                                }
+                            }
                         )
                     }
 
@@ -1229,6 +1247,7 @@ fun DiscForgeApp(
                             AppDestination.DISCUTILS -> strings.titleDiscUtils
                             AppDestination.SETTINGS -> strings.titleSettings
                             AppDestination.ABOUT -> strings.titleAbout
+                            AppDestination.HELP_GUIDE -> strings.titleHelpGuide
                             AppDestination.LICENSE -> strings.titleLicense
                             AppDestination.OPEN_SOURCE_LICENSES -> strings.titleOssLicenses
                             AppDestination.PRIVACY_POLICY -> strings.titlePrivacyPolicy

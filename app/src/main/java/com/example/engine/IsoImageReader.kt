@@ -159,6 +159,55 @@ class ChannelSectorSource(
     }
 }
 
+/**
+ * Slices a single data track (e.g. Session 2 MODE1/2352 on an Enhanced Audio CD) out of a multi-track BIN,
+ * adjusting LBA reads by [trackStartByteOffset], [trackSectorSize], and [userDataOffset].
+ */
+class TrackSlicedSectorSource(
+    val delegate: RandomAccessSectorSource,
+    private val trackStartByteOffset: Long,
+    private val trackSectorSize: Int,
+    private val userDataOffset: Int,
+    private val trackByteLength: Long
+) : RandomAccessSectorSource {
+    override val totalRawBytes: Long = trackByteLength
+    override val logicalSectorSize: Int = SECTOR_SIZE
+    override val isRaw2352: Boolean = trackSectorSize >= 2352
+
+    override fun readSector(lba: Long): ByteArray {
+        val sectorOffset = if (isRaw2352) {
+            lba * trackSectorSize.toLong() + userDataOffset.toLong()
+        } else {
+            lba * SECTOR_SIZE.toLong()
+        }
+        if (sectorOffset < 0L || sectorOffset + SECTOR_SIZE > trackByteLength) {
+            throw IOException("Sector $lba out of track bounds")
+        }
+        val out = ByteArray(SECTOR_SIZE)
+        delegate.readRawBytesAt(trackStartByteOffset + sectorOffset, out, 0, SECTOR_SIZE)
+        return out
+    }
+
+    override fun readBytesAtLba(lba: Long, offsetInExtent: Long, buffer: ByteArray, length: Int): Int {
+        val sectorOff = offsetInExtent / SECTOR_SIZE
+        val byteInSec = (offsetInExtent % SECTOR_SIZE).toInt()
+        val sec = readSector(lba + sectorOff)
+        val copyLen = minOf(length, SECTOR_SIZE - byteInSec)
+        System.arraycopy(sec, byteInSec, buffer, 0, copyLen)
+        return copyLen
+    }
+
+    override fun readRawBytesAt(fileOffset: Long, dest: ByteArray, destOff: Int, length: Int): Int {
+        if (fileOffset < 0L || fileOffset >= trackByteLength) return -1
+        val clampedLen = minOf(length.toLong(), trackByteLength - fileOffset).toInt()
+        return delegate.readRawBytesAt(trackStartByteOffset + fileOffset, dest, destOff, clampedLen)
+    }
+
+    override fun close() {
+        delegate.close()
+    }
+}
+
 class IsoImageReader {
 
     fun openLocalFile(file: File): RandomAccessSectorSource {
@@ -779,6 +828,51 @@ class IsoImageReader {
         )
     }
 
+    fun buildCueDataTrackSectorSource(
+        cueText: String,
+        attachedSourcesByKey: Map<String, AttachedBinSource>,
+        fallbackSingleBin: AttachedBinSource? = null
+    ): TrackSlicedSectorSource? {
+        val binsByKey = linkedMapOf<String, Pair<Long, String>>()
+        attachedSourcesByKey.forEach { (k, v) ->
+            binsByKey[k.lowercase(Locale.US)] = v.source.totalRawBytes to v.uriString
+        }
+        val parsed = AudioCdEngine.parseCueSheetMultiBin(
+            cueText = cueText,
+            attachedBinsByKey = binsByKey,
+            fallbackSingleBytes = fallbackSingleBin?.source?.totalRawBytes ?: 0L,
+            fallbackSingleUri = fallbackSingleBin?.uriString.orEmpty()
+        )
+        val firstDataTrack = parsed.allFileTracks.firstOrNull { !it.isAudio && it.isAttached } ?: return null
+        val dataBinEntry = attachedSourcesByKey["file_idx:${firstDataTrack.fileIndex}"]
+            ?: attachedSourcesByKey[firstDataTrack.binFilename.lowercase(Locale.US)]
+            ?: fallbackSingleBin
+            ?: return null
+
+        val modeUp = firstDataTrack.trackMode.uppercase(Locale.US)
+        val secByteSize = firstDataTrack.sectorByteSize.takeIf { it > 0 } ?: 2352
+        val userDataOffset = when {
+            secByteSize == 2048 || modeUp.contains("2048") -> 0
+            modeUp.contains("MODE2") -> 24
+            else -> 16
+        }
+        val remainingBytes = (dataBinEntry.source.totalRawBytes - firstDataTrack.startByteOffsetInFile).coerceAtLeast(0L)
+        val trackByteLength = if (firstDataTrack.sectorCount > 0L) {
+            minOf(firstDataTrack.sectorCount * secByteSize.toLong(), remainingBytes)
+        } else {
+            remainingBytes
+        }
+        if (trackByteLength < SECTOR_SIZE.toLong()) return null
+
+        return TrackSlicedSectorSource(
+            delegate = dataBinEntry.source,
+            trackStartByteOffset = firstDataTrack.startByteOffsetInFile,
+            trackSectorSize = secByteSize,
+            userDataOffset = userDataOffset,
+            trackByteLength = trackByteLength
+        )
+    }
+
     suspend fun inspectCueSheetWithBins(
         cueFilename: String,
         cueText: String,
@@ -802,10 +896,10 @@ class IsoImageReader {
             .distinctBy { "${it.fileIndex}:${it.binUriString}" }
             .sumOf { it.fileByteSize }
         val fallbackBytes = if (uniqueAttachedBytes > 0L) uniqueAttachedBytes else (fallbackSingleBin?.source?.totalRawBytes ?: 0L)
-        val totalSectors = fallbackBytes / 2352L
+        val totalSectors = uniqueAttachedTracks.sumOf { it.sectorCount }.takeIf { it > 0L } ?: (fallbackBytes / 2352L)
         val durationMsf = AudioCdEngine.formatCdMsf(totalSectors)
 
-        // Locate attached BIN source for first Data Track (e.g. Track 01)
+        // Locate attached BIN source for first Data Track (e.g. Track 01 or Session 2 Data Track)
         val firstDataCueTrack = parsed.allFileTracks.firstOrNull { !it.isAudio && it.isAttached }
         val dataBinEntry: AttachedBinSource? = when {
             firstDataCueTrack != null -> {
@@ -817,9 +911,11 @@ class IsoImageReader {
             else -> null
         }
 
-        val dataInspection = if (dataBinEntry != null && dataBinEntry.source.totalRawBytes > 0L && parsed.dataTrackCount > 0) {
+        val slicedDataSource = buildCueDataTrackSectorSource(cueText, attachedSourcesByKey, fallbackSingleBin)
+        val sourceForDataInspect: RandomAccessSectorSource? = slicedDataSource ?: dataBinEntry?.source
+        val dataInspection = if (sourceForDataInspect != null && sourceForDataInspect.totalRawBytes > 0L && parsed.dataTrackCount > 0) {
             runCatching {
-                inspectImage(dataBinEntry.source, cueFilename.ifBlank { dataBinEntry.filename }, dataBinEntry.uriString)
+                inspectImage(sourceForDataInspect, cueFilename.ifBlank { dataBinEntry?.filename ?: "disc.bin" }, dataBinEntry?.uriString.orEmpty())
             }.getOrNull()
         } else null
 
@@ -833,6 +929,7 @@ class IsoImageReader {
         }
 
         val isMixedMode = parsed.dataTrackCount > 0 && parsed.tracks.isNotEmpty()
+        val hasAnyCdg = parsed.tracks.any { it.hasCdgSubchannel }
         val targetBinHint = parsed.binFilename ?: primaryBinHint.ifBlank { cueFilename.substringBeforeLast('.') + ".bin" }
         val totalTrackFiles = parsed.allFileTracks.size
         val attachedTrackFiles = parsed.allFileTracks.count { it.isAttached }
@@ -849,6 +946,9 @@ class IsoImageReader {
                 add("Mixed-Mode CUE parsed (${parsed.dataTrackCount} data + ${parsed.tracks.size} audio track(s))")
             } else {
                 add("CUE sheet parsed (${parsed.tracks.size} audio track(s))")
+            }
+            if (hasAnyCdg) {
+                add("CD+G RW_RAW subchannel graphics detected (2448 B/sector)")
             }
             if (parsed.fileCount > 1) {
                 add("Multi-file CUE: $attachedTrackFiles/$totalTrackFiles track BIN(s) linked across ${parsed.fileCount} files")
@@ -876,17 +976,20 @@ class IsoImageReader {
         }
         val formatLabel = when {
             isMixedMode && parsed.fileCount > 1 -> "Multi-BIN Mixed-Mode CD (${parsed.firstDataTrackMode ?: "DATA"} + ${parsed.tracks.size} AUDIO)"
+            isMixedMode && hasAnyCdg -> "Enhanced CD-Extra + CD+G (.BIN + .CUE • RW_RAW + ${parsed.firstDataTrackMode ?: "DATA"})"
             isMixedMode -> "Mixed-Mode CD (.BIN + .CUE • ${parsed.firstDataTrackMode ?: "DATA"} + AUDIO)"
             parsed.tracks.isEmpty() && parsed.dataTrackCount > 0 -> "Data CD (.BIN + .CUE • ${parsed.firstDataTrackMode ?: "MODE1/2352"})"
             parsed.fileCount > 1 -> "Multi-BIN Audio CD (.BIN + .CUE • ${parsed.tracks.size} tracks)"
+            hasAnyCdg -> "Audio CD+G (.BIN + .CUE • 2448 B RW_RAW)"
             else -> "Audio CD (.BIN + .CUE • 2352 B/sector)"
         }
         val fsLabel = when {
             isMixedMode && dataInspection?.iso9660Level != null ->
-                "${dataInspection.filesystemSummary} + Red Book Audio (${parsed.tracks.size} tracks)"
+                "${dataInspection.filesystemSummary} + Red Book ${if (hasAnyCdg) "CD+G" else "Audio"} (${parsed.tracks.size} tracks)"
             isMixedMode -> "Mixed-Mode (${parsed.firstDataTrackMode ?: "DATA"} + ${parsed.tracks.size} CD-DA Audio tracks)"
             parsed.tracks.isEmpty() && parsed.dataTrackCount > 0 ->
                 dataInspection?.filesystemSummary ?: "Data Track (${parsed.firstDataTrackMode ?: "MODE1/2352"})"
+            hasAnyCdg -> "Red Book Audio CD+G (16-bit 44.1 kHz PCM + RW_RAW Subcode)"
             else -> "Red Book Audio CD (PCM 16-bit 44.1 kHz)"
         }
 

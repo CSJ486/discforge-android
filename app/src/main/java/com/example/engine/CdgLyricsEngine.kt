@@ -159,7 +159,23 @@ object CdgLyricsEngine {
         val totalPackets = ((effectiveDurationMs * CDG_PACKETS_PER_SECOND) / 1000L).toInt().coerceAtLeast(300)
         val packets = ByteArray(totalPackets * CDG_PACKET_SIZE)
 
+        val paletteLowPayload = ByteArray(16)
+        val paletteHighPayload = ByteArray(16)
+        run {
+            val colors = IntArray(16) { palette.bgArgb }
+            colors[0] = palette.bgArgb
+            colors[1] = palette.primaryTextArgb
+            colors[2] = palette.highlightArgb
+            colors[3] = palette.borderArgb
+            for (i in 0 until 8) {
+                encode12BitColor(colors[i], paletteLowPayload, i * 2)
+                encode12BitColor(colors[i + 8], paletteHighPayload, i * 2)
+            }
+        }
+
         var cursor = 0
+        var lastPaletteRefreshPkt = -900
+
         fun emitPacketAt(packetIdx: Int, instr: Int, payload: ByteArray = ByteArray(16)): Boolean {
             if (packetIdx < 0 || packetIdx >= totalPackets) return false
             val base = packetIdx * CDG_PACKET_SIZE
@@ -178,31 +194,23 @@ object CdgLyricsEngine {
             return p
         }
 
-        fun emitSeq(desiredIdx: Int, instr: Int, payload: ByteArray) {
+        fun emitSeq(desiredIdx: Int, instr: Int, payload: ByteArray): Int {
             val slot = advanceFreePacket(maxOf(cursor, desiredIdx))
             if (slot < totalPackets) {
                 emitPacketAt(slot, instr, payload)
                 cursor = slot + 1
             }
+            return slot
         }
 
-        fun emitPalette() {
-            val colors = IntArray(16) { palette.bgArgb }
-            colors[0] = palette.bgArgb
-            colors[1] = palette.primaryTextArgb
-            colors[2] = palette.highlightArgb
-            colors[3] = palette.borderArgb
-
-            val lowPayload = ByteArray(16)
-            val highPayload = ByteArray(16)
-            for (i in 0 until 8) {
-                encode12BitColor(colors[i], lowPayload, i * 2)
-                encode12BitColor(colors[i + 8], highPayload, i * 2)
+        fun emitPaletteOnly(desiredIdx: Int, clearScreen: Boolean) {
+            emitSeq(desiredIdx, INSTR_LOAD_COLOR_LOW, paletteLowPayload)
+            emitSeq(desiredIdx, INSTR_LOAD_COLOR_HIGH, paletteHighPayload)
+            if (clearScreen) {
+                emitSeq(desiredIdx, INSTR_MEMORY_PRESET, ByteArray(16).apply { this[0] = 0 })
             }
-            emitSeq(0, INSTR_LOAD_COLOR_LOW, lowPayload)
-            emitSeq(1, INSTR_LOAD_COLOR_HIGH, highPayload)
-            emitSeq(2, INSTR_MEMORY_PRESET, ByteArray(16).apply { this[0] = 0 })
-            emitSeq(3, INSTR_BORDER_PRESET, ByteArray(16).apply { this[0] = 3 })
+            emitSeq(desiredIdx, INSTR_BORDER_PRESET, ByteArray(16).apply { this[0] = 3 })
+            lastPaletteRefreshPkt = cursor
         }
 
         fun drawTextTiles(packetTimeIdx: Int, tileRow: Int, startCol: Int, text: String, colorIndex: Int) {
@@ -232,13 +240,15 @@ object CdgLyricsEngine {
             }
         }
 
-        emitPalette()
+        // Initial palette & screen clear + repeat after CD player hardware spin-up / preroll
+        emitPaletteOnly(0, clearScreen = true)
 
-        // Intro Title Card (t = 0.05s)
-        drawCenteredText(15, 5, resolvedTitle, colorIndex = 2)
+        // Intro Title Card (drawn ~0.10s in, plus palette reinforcement around t = 0.5s)
+        drawCenteredText(30, 5, resolvedTitle, colorIndex = 2)
         if (resolvedArtist.isNotBlank()) {
-            drawCenteredText(45, 9, resolvedArtist, colorIndex = 1)
+            drawCenteredText(85, 9, resolvedArtist, colorIndex = 1)
         }
+        emitPaletteOnly(maxOf(cursor, 150), clearScreen = false)
 
         // Render lyrics pages (3 lines at a time for clear karaoke readability)
         val lines = parsed.lines
@@ -248,29 +258,47 @@ object CdgLyricsEngine {
         for (i in lines.indices) {
             val line = lines[i]
             val pktIdx = ((line.timestampMs * CDG_PACKETS_PER_SECOND) / 1000L).toInt()
-                .coerceIn(75, totalPackets - 30)
+                .coerceIn(180, (totalPackets - 30).coerceAtLeast(180))
             val pageIdx = i / 3
 
             if (pageIdx != currentPageIdx) {
                 currentPageIdx = pageIdx
-                // Clear screen right before the first line of the new page
-                val clearPkt = (pktIdx - 12).coerceAtLeast(60)
-                emitSeq(clearPkt, INSTR_MEMORY_PRESET, ByteArray(16).apply { this[0] = 0 })
-                emitSeq(clearPkt + 1, INSTR_BORDER_PRESET, ByteArray(16).apply { this[0] = 3 })
+                // Periodically refresh palette in long gaps so mid-track seeks pick up colors cleanly
+                if (pktIdx - lastPaletteRefreshPkt > 900) {
+                    val gapMid = maxOf(cursor + 60, pktIdx - 450)
+                    if (gapMid + 12 < pktIdx) {
+                        emitPaletteOnly(gapMid, clearScreen = false)
+                    }
+                }
+
+                // Draw next page slightly ahead (~0.75s) when cursor allows, ensuring line 1 highlight lands on time
+                val clearPkt = maxOf(cursor + 4, (pktIdx - 220).coerceAtLeast(165))
+                emitPaletteOnly(clearPkt, clearScreen = true)
 
                 // Draw up to 3 lines of this page in primary color (1)
                 for (slot in 0 until 3) {
                     val lineIndex = pageIdx * 3 + slot
                     if (lineIndex < lines.size) {
-                        val drawPkt = clearPkt + 3 + slot * 3
-                        drawCenteredText(drawPkt, pageRows[slot], lines[lineIndex].text, colorIndex = 1)
+                        drawCenteredText(cursor + 2, pageRows[slot], lines[lineIndex].text, colorIndex = 1)
                     }
                 }
+            }
+
+            // Periodically refresh palette between lines within a page if > 3s gap
+            if (pktIdx - lastPaletteRefreshPkt >= 900 && pktIdx - cursor > 12) {
+                emitPaletteOnly(maxOf(cursor + 2, pktIdx - 12), clearScreen = false)
             }
 
             // Re-draw active line in highlight color (2) right on timestamp
             val activeSlot = i % 3
             drawCenteredText(pktIdx, pageRows[activeSlot], line.text, colorIndex = 2)
+        }
+
+        // Reinforce palette in trailing idle window so late seeking/looping retains palette
+        var tail = maxOf(cursor + 60, lastPaletteRefreshPkt + 900)
+        while (tail + 16 < totalPackets) {
+            emitPaletteOnly(tail, clearScreen = false)
+            tail = maxOf(cursor + 60, tail + 900)
         }
 
         return packets

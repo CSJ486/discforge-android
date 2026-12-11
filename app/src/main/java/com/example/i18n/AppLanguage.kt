@@ -405,6 +405,7 @@ data class AppStrings(
     val titleDiscUtils: String,
     val titleSettings: String,
     val titleAbout: String,
+    val titleHelpGuide: String = "Help Guide",
     val titleLicense: String,
     val titleOssLicenses: String,
     val titlePrivacyPolicy: String,

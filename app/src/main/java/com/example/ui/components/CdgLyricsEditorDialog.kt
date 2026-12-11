@@ -354,7 +354,7 @@ fun CdgLyricsEditorDialog(
                     }
 
                     Text(
-                        text = "Tip: Enable Enhanced CD-Extra on Audio CD to automatically embed generated .CDG and .LRC files inside Session 2 (EXTRAS_DATA/CDG_LYRICS/) alongside CUE markers.",
+                        text = "Tip: Tracks with CD+G enabled encode Red Book P-W (RW_RAW) subcode graphics in 2448-byte BIN/CUE/CHD/TOC sectors for emulators AND auto-sync .cdg/.lrc/.txt inside EXTRAS_DATA/CDG_LYRICS/.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

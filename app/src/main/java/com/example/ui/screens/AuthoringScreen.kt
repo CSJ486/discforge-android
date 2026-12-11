@@ -1110,6 +1110,24 @@ private fun DiscContentTab(
                                                 label = { Text("${a.sessionExtrasChip} (${extrasFolder.children.size})") },
                                                 modifier = Modifier.testTag("enhanced_nav_extras_chip")
                                             )
+                                            val cdgDir = extrasFolder.children
+                                                .filterIsInstance<DiscFolder>()
+                                                .firstOrNull { it.name.equals("CDG_LYRICS", ignoreCase = true) }
+                                            if (cdgDir != null) {
+                                                FilterChip(
+                                                    selected = state.currentFolderId == cdgDir.id,
+                                                    onClick = { onNavigateFolder(cdgDir.id) },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            Icons.Filled.Lyrics,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    },
+                                                    label = { Text("CDG_LYRICS (${cdgDir.children.size})") },
+                                                    modifier = Modifier.testTag("enhanced_nav_cdg_lyrics_chip")
+                                                )
+                                            }
                                         }
                                     }
                                 }

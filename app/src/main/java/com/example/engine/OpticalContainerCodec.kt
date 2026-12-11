@@ -714,8 +714,11 @@ object OpticalContainerCodec {
                 )
             }
             var audioIdx = 0
+            var byteCursor = 0L
+            var prevEndLba = 0L
             effectiveTracks.forEachIndexed { idx, trk ->
                 val tocMode = when {
+                    trk.isAudio && trk.hasSubchannel -> "AUDIO RW_RAW"
                     trk.isAudio -> "AUDIO"
                     trk.isMode2 -> "MODE2_RAW"
                     else -> "MODE1_RAW"
@@ -753,8 +756,13 @@ object OpticalContainerCodec {
                     }
                     audioIdx++
                 }
-                val startByteOffset = trk.startLba * 2352L
-                val lengthMsf = formatTocMsf(trk.frameCount.coerceAtLeast(1L))
+                val pregapGap = (trk.startLba - prevEndLba).coerceAtLeast(0L)
+                val startByteOffset = byteCursor + pregapGap * trk.sectorSize.toLong()
+                val lengthFrames = trk.frameCount.coerceAtLeast(1L)
+                byteCursor = startByteOffset + lengthFrames * trk.sectorSize.toLong()
+                prevEndLba = trk.startLba + trk.frameCount
+
+                val lengthMsf = formatTocMsf(lengthFrames)
                 val directive = if (trk.isAudio) "AUDIOFILE" else "DATAFILE"
                 if (idx == 0 && startByteOffset == 0L) {
                     appendLine("$directive \"$binFilename\" $lengthMsf")

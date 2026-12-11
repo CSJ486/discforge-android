@@ -583,7 +583,10 @@ data class InspectedAudioTrack(
     val durationMsf: String,
     val binUriString: String,
     val binFilename: String = "",
-    val fileIndex: Int = 0
+    val fileIndex: Int = 0,
+    val sectorByteSize: Int = 2352,
+    val startByteOffsetInFile: Long = 0L,
+    val hasCdgSubchannel: Boolean = false
 )
 
 data class InspectedCueFileTrack(
@@ -598,7 +601,10 @@ data class InspectedCueFileTrack(
     val startSectorInFile: Long = 0L,
     val sectorCount: Long = 0L,
     val durationMsf: String = "--:--:--",
-    val isAttached: Boolean = false
+    val isAttached: Boolean = false,
+    val sectorByteSize: Int = 2352,
+    val startByteOffsetInFile: Long = 0L,
+    val hasCdgSubchannel: Boolean = false
 )
 
 enum class FloppyPreset(
@@ -736,14 +742,15 @@ enum class ConverterSectorOverride(val label: String) {
 
 data class DiscTrackDescriptor(
     val trackNumber: Int,
-    val modeLabel: String, // "MODE1", "MODE1_RAW", "MODE2_RAW", "AUDIO"
+    val modeLabel: String, // "MODE1", "MODE1_RAW", "MODE2_RAW", "AUDIO", "CDG"
     val sectorSize: Int = 2352,
     val startLba: Long = 0L,
     val frameCount: Long = 0L,
     val pregapFrames: Long = 0L,
     val controlFlags: Int = 0x14,
     val isAudio: Boolean = false,
-    val isMode2: Boolean = false
+    val isMode2: Boolean = false,
+    val hasSubchannel: Boolean = false
 )
 
 data class ParsedCueOrCcdSheet(
