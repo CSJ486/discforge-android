@@ -30,11 +30,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.i18n.LocalAppStrings
 import com.example.model.HelpCategory
 import com.example.model.HelpGuideRepository
 import com.example.model.HelpTopic
 import com.example.ui.theme.LocalContentBarPadding
 import com.example.ui.viewmodel.AppDestination
+import java.util.Locale
 
 @Composable
 fun HelpGuideScreen(
@@ -42,16 +44,21 @@ fun HelpGuideScreen(
     initialTopicId: String? = null,
     onNavigateToDestination: (AppDestination) -> Unit = {}
 ) {
+    val strings = LocalAppStrings.current
+    val helpStrings = strings.helpGuide
+
     var selectedCategory by remember(initialCategory) { mutableStateOf(initialCategory) }
     var searchQuery by remember { mutableStateOf("") }
     var activeTopicId by remember(initialTopicId) { mutableStateOf(initialTopicId) }
 
-    val allTopics = remember { HelpGuideRepository.allTopics }
-    val filteredTopics = remember(searchQuery, selectedCategory) {
-        HelpGuideRepository.searchTopics(searchQuery, selectedCategory)
+    val allTopics = remember(helpStrings) {
+        HelpGuideRepository.searchTopics("", null, helpStrings)
     }
-    val activeTopic = remember(activeTopicId, allTopics) {
-        HelpGuideRepository.findTopicById(activeTopicId)
+    val filteredTopics = remember(searchQuery, selectedCategory, helpStrings) {
+        HelpGuideRepository.searchTopics(searchQuery, selectedCategory, helpStrings)
+    }
+    val activeTopic = remember(activeTopicId, helpStrings) {
+        HelpGuideRepository.findTopicById(activeTopicId, helpStrings)
     }
 
     val barPadding = LocalContentBarPadding.current
@@ -117,7 +124,7 @@ fun HelpGuideScreen(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.MenuBook,
-                            contentDescription = "Help Guide",
+                            contentDescription = helpStrings.titleHelpGuide,
                             tint = MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier
                                 .padding(12.dp)
@@ -129,13 +136,18 @@ fun HelpGuideScreen(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "DiscForge Tutorial & Reference",
+                            text = helpStrings.heroTitle,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                         Text(
-                            text = "${allTopics.size} Topics • ${HelpCategory.entries.size} Chapters covering authoring, CD+G, bootable discs, conversion & tools.",
+                            text = String.format(
+                                Locale.getDefault(),
+                                helpStrings.heroSubtitleFormat,
+                                allTopics.size,
+                                HelpCategory.entries.size
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                         )
@@ -148,12 +160,20 @@ fun HelpGuideScreen(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("Search ${allTopics.size} topics (e.g. CD+G, El Torito, UDF, SHA-256)...") },
+                placeholder = {
+                    Text(
+                        String.format(
+                            Locale.getDefault(),
+                            helpStrings.searchPlaceholderFormat,
+                            allTopics.size
+                        )
+                    )
+                },
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
                         IconButton(onClick = { searchQuery = "" }) {
-                            Icon(Icons.Filled.Clear, contentDescription = "Clear search")
+                            Icon(Icons.Filled.Clear, contentDescription = helpStrings.clearSearchDesc)
                         }
                     }
                 },
@@ -174,7 +194,7 @@ fun HelpGuideScreen(
                     FilterChip(
                         selected = selectedCategory == null,
                         onClick = { selectedCategory = null },
-                        label = { Text("All (${allTopics.size})") },
+                        label = { Text(String.format(Locale.getDefault(), helpStrings.allCountFormat, allTopics.size)) },
                         colors = FilterChipDefaults.filterChipColors(
                             labelColor = MaterialTheme.colorScheme.onSurface,
                             selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
@@ -183,7 +203,7 @@ fun HelpGuideScreen(
                     )
                 }
                 items(HelpCategory.entries, key = { it.name }) { cat ->
-                    val count = remember(cat) { allTopics.count { it.category == cat } }
+                    val count = remember(cat, allTopics) { allTopics.count { it.category == cat } }
                     FilterChip(
                         selected = selectedCategory == cat,
                         onClick = {
@@ -196,7 +216,7 @@ fun HelpGuideScreen(
                                 modifier = Modifier.size(16.dp)
                             )
                         },
-                        label = { Text("${cat.shortTitle} ($count)") },
+                        label = { Text("${helpStrings.categoryShortTitle(cat)} ($count)") },
                         colors = FilterChipDefaults.filterChipColors(
                             labelColor = MaterialTheme.colorScheme.onSurface,
                             selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -216,13 +236,13 @@ fun HelpGuideScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = selectedCategory?.title ?: "All Tutorial Topics",
+                    text = selectedCategory?.let { helpStrings.categoryTitle(it) } ?: helpStrings.allTopicsTitle,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "${filteredTopics.size} shown",
+                    text = String.format(Locale.getDefault(), helpStrings.shownCountFormat, filteredTopics.size),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -250,12 +270,12 @@ fun HelpGuideScreen(
                             modifier = Modifier.size(36.dp)
                         )
                         Text(
-                            text = "No matching tutorial topics",
+                            text = helpStrings.emptyTitle,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Try searching another keyword such as BIN/CUE, UDF, ISO, CD+G, Floppy, or CHD.",
+                            text = helpStrings.emptyDesc,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -263,7 +283,7 @@ fun HelpGuideScreen(
                             searchQuery = ""
                             selectedCategory = null
                         }) {
-                            Text("Reset Filter")
+                            Text(helpStrings.resetFilter)
                         }
                     }
                 }
@@ -272,6 +292,9 @@ fun HelpGuideScreen(
             items(filteredTopics, key = { it.id }) { topic ->
                 HelpTopicSummaryCard(
                     topic = topic,
+                    categoryShortTitle = helpStrings.categoryShortTitle(topic.category),
+                    totalTopicsCount = allTopics.size,
+                    topicCounterFormat = helpStrings.readerTopicCounterFormat,
                     onClick = { activeTopicId = topic.id }
                 )
             }
@@ -282,6 +305,9 @@ fun HelpGuideScreen(
 @Composable
 private fun HelpTopicSummaryCard(
     topic: HelpTopic,
+    categoryShortTitle: String,
+    totalTopicsCount: Int,
+    topicCounterFormat: String,
     onClick: () -> Unit
 ) {
     Card(
@@ -328,7 +354,7 @@ private fun HelpTopicSummaryCard(
                         modifier = Modifier.size(14.dp)
                     )
                     Text(
-                        text = topic.category.shortTitle,
+                        text = categoryShortTitle,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Medium
@@ -350,7 +376,12 @@ private fun HelpTopicSummaryCard(
             }
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                contentDescription = "Read topic ${topic.number}",
+                contentDescription = String.format(
+                    Locale.getDefault(),
+                    topicCounterFormat,
+                    topic.number.toString().padStart(2, '0'),
+                    totalTopicsCount
+                ),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier
                     .padding(top = 6.dp)
@@ -369,6 +400,8 @@ private fun HelpTopicReaderView(
     onSelectNext: () -> Unit,
     onOpenRelatedDestination: (AppDestination) -> Unit
 ) {
+    val strings = LocalAppStrings.current
+    val helpStrings = strings.helpGuide
     val barPadding = LocalContentBarPadding.current
     val scrollState = rememberScrollState()
 
@@ -401,7 +434,7 @@ private fun HelpTopicReaderView(
             ) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("All $totalTopicsCount Topics")
+                Text(String.format(Locale.getDefault(), helpStrings.readerBackToIndexFormat, totalTopicsCount))
             }
 
             Surface(
@@ -409,7 +442,12 @@ private fun HelpTopicReaderView(
                 shape = RoundedCornerShape(50)
             ) {
                 Text(
-                    text = "Topic ${topic.number.toString().padStart(2, '0')} / $totalTopicsCount",
+                    text = String.format(
+                        Locale.getDefault(),
+                        helpStrings.readerTopicCounterFormat,
+                        topic.number.toString().padStart(2, '0'),
+                        totalTopicsCount
+                    ),
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -438,7 +476,7 @@ private fun HelpTopicReaderView(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = topic.category.title,
+                        text = helpStrings.categoryTitle(topic.category),
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.SemiBold
@@ -459,7 +497,7 @@ private fun HelpTopicReaderView(
         }
 
         Text(
-            text = "Step-by-Step Guide",
+            text = helpStrings.readerStepByStepTitle,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold
         )
@@ -517,13 +555,13 @@ private fun HelpTopicReaderView(
             ) {
                 Icon(
                     imageVector = Icons.Filled.Lightbulb,
-                    contentDescription = "Pro Tip",
+                    contentDescription = helpStrings.readerTechnicalTipTitle,
                     tint = MaterialTheme.colorScheme.onTertiaryContainer,
                     modifier = Modifier.size(22.dp)
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = "Technical Tip",
+                        text = helpStrings.readerTechnicalTipTitle,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onTertiaryContainer
@@ -548,7 +586,7 @@ private fun HelpTopicReaderView(
             ) {
                 Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Open ${dest.label}")
+                Text(String.format(Locale.getDefault(), helpStrings.readerOpenToolFormat, strings.destinationTitle(dest)))
             }
         }
 
@@ -568,7 +606,7 @@ private fun HelpTopicReaderView(
             ) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Previous")
+                Text(helpStrings.readerPrev)
             }
             FilledTonalButton(
                 onClick = onSelectNext,
@@ -578,7 +616,7 @@ private fun HelpTopicReaderView(
                     .heightIn(min = 48.dp)
                     .testTag("help_reader_next")
             ) {
-                Text("Next Topic")
+                Text(helpStrings.readerNext)
                 Spacer(Modifier.width(6.dp))
                 Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
             }

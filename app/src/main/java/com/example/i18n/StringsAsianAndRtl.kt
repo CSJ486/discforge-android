@@ -1364,10 +1364,13 @@ object AppLocalization {
                     AppLanguage.THAI,
                     AppLanguage.FILIPINO
                 )
+                val helpPack = if (isAsianOrRtl) asianHelpUiStringsFor(lang) else europeanHelpUiStringsFor(lang)
                 base.copy(
+                    titleHelpGuide = helpPack.titleHelpGuide,
                     author = if (isAsianOrRtl) asianAuthorStringsFor(lang) else europeanAuthorStringsFor(lang),
                     templates = if (isAsianOrRtl) asianTemplateStringsFor(lang) else europeanTemplateStringsFor(lang),
-                    converter = if (isAsianOrRtl) asianConverterStringsFor(lang) else europeanConverterStringsFor(lang)
+                    converter = if (isAsianOrRtl) asianConverterStringsFor(lang) else europeanConverterStringsFor(lang),
+                    helpGuide = helpPack
                 )
             }
     }
@@ -1378,10 +1381,13 @@ object AppLocalization {
         } else {
             language
         }
+        val englishHelp = europeanHelpUiStringsFor(AppLanguage.ENGLISH)
         return resolvedCache[target] ?: EnglishStrings.copy(
+            titleHelpGuide = englishHelp.titleHelpGuide,
             author = europeanAuthorStringsFor(AppLanguage.ENGLISH),
             templates = EnglishTemplateStrings,
-            converter = EnglishConverterStrings
+            converter = EnglishConverterStrings,
+            helpGuide = englishHelp
         )
     }
 

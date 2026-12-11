@@ -5,7 +5,10 @@ import com.example.model.DiscConvertFormat
 import com.example.model.DiscTemplateCategory
 import com.example.model.DiscTemplateId
 import com.example.model.FileSystemPreset
+import com.example.model.HelpCategory
+import com.example.model.HelpTopic
 import com.example.model.OutputImageFormat
+import com.example.ui.viewmodel.AppDestination
 import java.util.Locale
 
 enum class AppLanguage(
@@ -189,6 +192,60 @@ data class ConverterStrings(
 ) {
     fun formatText(fmt: DiscConvertFormat): LocalizedConvertFormatText =
         formats[fmt] ?: LocalizedConvertFormatText(fmt.label, fmt.description)
+}
+
+data class LocalizedHelpCategoryText(
+    val title: String,
+    val shortTitle: String
+)
+
+data class LocalizedHelpTopicText(
+    val title: String,
+    val summary: String,
+    val steps: List<String>,
+    val proTip: String
+)
+
+data class HelpGuideStrings(
+    val titleHelpGuide: String = "Help Guide",
+    val aboutHelpSectionTitle: String = "Help Guide & Tutorials",
+    val aboutHelpCardTitleFormat: String = "DiscForge Help Guide (%d Topics)",
+    val aboutHelpCardDesc: String = "Step-by-step tutorials covering ISO/UDF authoring, El Torito boot discs, CD+G lyrics, Audio Pro, DiscUtils & more.",
+    val aboutHelpOpenButtonFormat: String = "Open Full Help Guide (%d Topics)",
+    val aboutHelpBrowseByChapter: String = "Browse by Chapter",
+    val aboutHelpTopicsRangeFormat: String = "Topics %s",
+    val heroTitle: String = "DiscForge Tutorial & Reference",
+    val heroSubtitleFormat: String = "%1\$d Topics • %2\$d Chapters covering authoring, CD+G, bootable discs, conversion & tools.",
+    val searchPlaceholderFormat: String = "Search %d topics (e.g. CD+G, El Torito, UDF, SHA-256)...",
+    val clearSearchDesc: String = "Clear search",
+    val allCountFormat: String = "All (%d)",
+    val allTopicsTitle: String = "All Tutorial Topics",
+    val shownCountFormat: String = "%d shown",
+    val emptyTitle: String = "No matching tutorial topics",
+    val emptyDesc: String = "Try searching another keyword such as BIN/CUE, UDF, ISO, CD+G, Floppy, or CHD.",
+    val resetFilter: String = "Reset Filter",
+    val readerBackToIndexFormat: String = "All %d Topics",
+    val readerTopicCounterFormat: String = "Topic %1\$s / %2\$d",
+    val readerStepByStepTitle: String = "Step-by-Step Guide",
+    val readerTechnicalTipTitle: String = "Technical Tip",
+    val readerOpenToolFormat: String = "Open %s",
+    val readerPrev: String = "Previous",
+    val readerNext: String = "Next Topic",
+    val categories: Map<HelpCategory, LocalizedHelpCategoryText> = emptyMap(),
+    val topics: Map<String, LocalizedHelpTopicText> = emptyMap()
+) {
+    fun categoryTitle(cat: HelpCategory): String = categories[cat]?.title ?: cat.title
+    fun categoryShortTitle(cat: HelpCategory): String = categories[cat]?.shortTitle ?: cat.shortTitle
+
+    fun resolveTopic(topic: HelpTopic): HelpTopic {
+        val loc = topics[topic.id] ?: return topic
+        return topic.copy(
+            title = loc.title,
+            summary = loc.summary,
+            steps = loc.steps,
+            proTip = loc.proTip
+        )
+    }
 }
 
 data class AuthorExtendedStrings(
@@ -535,10 +592,31 @@ data class AppStrings(
     val followSocial: String,
     val close: String,
 
-    // Extended Author ISO, Templates & Converter Packs
+    // Extended Author ISO, Templates, Converter & Help Guide Packs
     val author: AuthorExtendedStrings = AuthorExtendedStrings(),
     val templates: TemplatesStrings = TemplatesStrings(),
-    val converter: ConverterStrings = ConverterStrings()
-)
+    val converter: ConverterStrings = ConverterStrings(),
+    val helpGuide: HelpGuideStrings = HelpGuideStrings()
+) {
+    fun destinationTitle(dest: AppDestination): String = when (dest) {
+        AppDestination.DASHBOARD -> titleDashboard
+        AppDestination.AUTHOR -> titleAuthor
+        AppDestination.EXPLORER -> titleExplorer
+        AppDestination.TEMPLATES -> titleTemplates
+        AppDestination.CAPACITY -> titleCapacity
+        AppDestination.PROPERTIES -> titleDiscDetails
+        AppDestination.FLOPPY_CREATOR -> titleFloppyCreator
+        AppDestination.CONVERTER -> titleConverter
+        AppDestination.AUDIO_CONVERTER_PRO -> titleAudioConverterPro
+        AppDestination.CAPACITY_CALCULATOR -> titleCapacityCalculator
+        AppDestination.DISCUTILS -> titleDiscUtils
+        AppDestination.SETTINGS -> titleSettings
+        AppDestination.ABOUT -> titleAbout
+        AppDestination.HELP_GUIDE -> helpGuide.titleHelpGuide
+        AppDestination.LICENSE -> titleLicense
+        AppDestination.OPEN_SOURCE_LICENSES -> titleOssLicenses
+        AppDestination.PRIVACY_POLICY -> titlePrivacyPolicy
+    }
+}
 
 val LocalAppStrings = staticCompositionLocalOf { EnglishStrings }

@@ -37,6 +37,7 @@ import com.example.ui.theme.LaserSuccess
 import com.example.ui.theme.LaserWarning
 import com.example.ui.theme.LocalContentBarPadding
 import com.example.ui.theme.ThemeMode
+import java.util.Locale
 
 private data class SocialLinkItem(
     val platform: String,
@@ -542,8 +543,10 @@ fun AboutScreen(
             }
         }
 
+        val helpStrings = strings.helpGuide
+        val topicCount = HelpGuideRepository.allTopics.size
         Text(
-            "Help Guide & Tutorials",
+            helpStrings.aboutHelpSectionTitle,
             style = MaterialTheme.typography.titleMedium
         )
         Card(
@@ -570,7 +573,7 @@ fun AboutScreen(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.MenuBook,
-                            contentDescription = "Help Guide",
+                            contentDescription = helpStrings.titleHelpGuide,
                             tint = MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier.padding(10.dp).size(24.dp)
                         )
@@ -580,13 +583,13 @@ fun AboutScreen(
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
-                            text = "DiscForge Help Guide (${HelpGuideRepository.allTopics.size} Topics)",
+                            text = String.format(Locale.getDefault(), helpStrings.aboutHelpCardTitleFormat, topicCount),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
                         Text(
-                            text = "Step-by-step tutorials covering ISO/UDF authoring, El Torito boot discs, CD+G lyrics, Audio Pro, DiscUtils & more.",
+                            text = helpStrings.aboutHelpCardDesc,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
                         )
@@ -602,7 +605,7 @@ fun AboutScreen(
                 ) {
                     Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Open Full Help Guide (${HelpGuideRepository.allTopics.size} Topics)")
+                    Text(String.format(Locale.getDefault(), helpStrings.aboutHelpOpenButtonFormat, topicCount))
                 }
 
                 HorizontalDivider(
@@ -610,7 +613,7 @@ fun AboutScreen(
                 )
 
                 Text(
-                    text = "Browse by Chapter",
+                    text = helpStrings.aboutHelpBrowseByChapter,
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSecondaryContainer
@@ -624,6 +627,7 @@ fun AboutScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             pair.forEach { cat ->
+                                val shortCat = helpStrings.categoryShortTitle(cat)
                                 Surface(
                                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
                                     shape = RoundedCornerShape(12.dp),
@@ -642,13 +646,13 @@ fun AboutScreen(
                                     ) {
                                         Icon(
                                             imageVector = cat.icon,
-                                            contentDescription = cat.shortTitle,
+                                            contentDescription = shortCat,
                                             tint = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier.size(18.dp)
                                         )
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = cat.shortTitle,
+                                                text = shortCat,
                                                 style = MaterialTheme.typography.labelMedium,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = MaterialTheme.colorScheme.onSurface,
@@ -656,7 +660,7 @@ fun AboutScreen(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
-                                                text = "Topics ${cat.rangeLabel}",
+                                                text = String.format(Locale.getDefault(), helpStrings.aboutHelpTopicsRangeFormat, cat.rangeLabel),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 1

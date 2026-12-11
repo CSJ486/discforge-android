@@ -3799,4 +3799,88 @@ class DiscEngineFormatTests {
         assertTrue(HelpGuideRepository.searchTopics("SHA-256").isNotEmpty())
         assertTrue(HelpGuideRepository.searchTopics("nonexistent_xyz_keyword").isEmpty())
     }
+
+    @Test
+    fun `help guide is localized across all 26 languages, 8 categories, and all 64 topics with localized search`() {
+        val canonicalTopicIds = HelpGuideRepository.allTopics.map { it.id }.toSet()
+        val englishStrings = AppLocalization.stringsFor(AppLanguage.ENGLISH)
+        val languages = AppLanguage.entries.filter { it != AppLanguage.SYSTEM }
+        assertEquals(26, languages.size)
+
+        languages.forEach { lang ->
+            val strings = AppLocalization.stringsFor(lang)
+            val hg = strings.helpGuide
+
+            assertTrue("titleHelpGuide blank for $lang", strings.titleHelpGuide.isNotBlank())
+            assertEquals("titleHelpGuide mismatch for $lang", hg.titleHelpGuide, strings.titleHelpGuide)
+            assertTrue(hg.aboutHelpSectionTitle.isNotBlank())
+            assertTrue(hg.aboutHelpCardTitleFormat.contains("%d"))
+            assertTrue(hg.aboutHelpCardDesc.isNotBlank())
+            assertTrue(hg.aboutHelpOpenButtonFormat.contains("%d"))
+            assertTrue(hg.aboutHelpBrowseByChapter.isNotBlank())
+            assertTrue(hg.aboutHelpTopicsRangeFormat.contains("%s"))
+            assertTrue(hg.heroTitle.isNotBlank())
+            assertTrue(hg.searchPlaceholderFormat.isNotBlank())
+            assertTrue(hg.clearSearchDesc.isNotBlank())
+            assertTrue(hg.allCountFormat.contains("%d"))
+            assertTrue(hg.allTopicsTitle.isNotBlank())
+            assertTrue(hg.shownCountFormat.contains("%d"))
+            assertTrue(hg.emptyTitle.isNotBlank())
+            assertTrue(hg.emptyDesc.isNotBlank())
+            assertTrue(hg.resetFilter.isNotBlank())
+            assertTrue(hg.readerBackToIndexFormat.contains("%d"))
+            assertTrue(hg.readerStepByStepTitle.isNotBlank())
+            assertTrue(hg.readerTechnicalTipTitle.isNotBlank())
+            assertTrue(hg.readerOpenToolFormat.contains("%s"))
+            assertTrue(hg.readerPrev.isNotBlank())
+            assertTrue(hg.readerNext.isNotBlank())
+
+            HelpCategory.entries.forEach { cat ->
+                assertTrue("Category title blank for $lang $cat", hg.categoryTitle(cat).isNotBlank())
+                assertTrue("Category shortTitle blank for $lang $cat", hg.categoryShortTitle(cat).isNotBlank())
+            }
+
+            val resolvedTopics = HelpGuideRepository.searchTopics("", null, hg)
+            assertEquals("Topic count mismatch for $lang", 64, resolvedTopics.size)
+
+            if (lang != AppLanguage.ENGLISH) {
+                assertEquals("Topic keys mismatch for $lang", canonicalTopicIds, hg.topics.keys)
+                assertEquals("Category keys mismatch for $lang", HelpCategory.entries.toSet(), hg.categories.keys)
+                assertNotEquals("Expected non-English hero title for $lang", englishStrings.helpGuide.heroTitle, hg.heroTitle)
+            }
+
+            // Verify format strings execute cleanly without IllegalFormatException
+            assertTrue(String.format(Locale.getDefault(), hg.aboutHelpCardTitleFormat, 64).isNotBlank())
+            assertTrue(String.format(Locale.getDefault(), hg.aboutHelpOpenButtonFormat, 64).isNotBlank())
+            assertTrue(String.format(Locale.getDefault(), hg.aboutHelpTopicsRangeFormat, "01–08").isNotBlank())
+            assertTrue(String.format(Locale.getDefault(), hg.heroSubtitleFormat, 64, 8).isNotBlank())
+            assertTrue(String.format(Locale.getDefault(), hg.searchPlaceholderFormat, 64).isNotBlank())
+            assertTrue(String.format(Locale.getDefault(), hg.allCountFormat, 64).isNotBlank())
+            assertTrue(String.format(Locale.getDefault(), hg.shownCountFormat, 8).isNotBlank())
+            assertTrue(String.format(Locale.getDefault(), hg.readerBackToIndexFormat, 64).isNotBlank())
+            assertTrue(String.format(Locale.getDefault(), hg.readerTopicCounterFormat, "01", 64).isNotBlank())
+            assertTrue(String.format(Locale.getDefault(), hg.readerOpenToolFormat, strings.titleAuthor).isNotBlank())
+
+            resolvedTopics.forEach { topic ->
+                assertTrue("Topic ${topic.id} title blank in $lang", topic.title.isNotBlank())
+                assertTrue("Topic ${topic.id} summary blank in $lang", topic.summary.isNotBlank())
+                assertTrue("Topic ${topic.id} steps < 3 in $lang", topic.steps.size >= 3)
+                assertTrue("Topic ${topic.id} has blank step in $lang", topic.steps.all { it.isNotBlank() })
+                assertTrue("Topic ${topic.id} proTip blank in $lang", topic.proTip.isNotBlank())
+                if (lang != AppLanguage.ENGLISH) {
+                    val enTopic = HelpGuideRepository.findTopicById(topic.id, englishStrings.helpGuide)!!
+                    assertNotEquals("Topic ${topic.id} summary fell back to English in $lang", enTopic.summary, topic.summary)
+                    assertNotEquals("Topic ${topic.id} proTip fell back to English in $lang", enTopic.proTip, topic.proTip)
+                }
+            }
+        }
+
+        // Verify localized search works across scripts
+        assertTrue(HelpGuideRepository.searchTopics("Kéo", localized = AppLocalization.stringsFor(AppLanguage.VIETNAMESE).helpGuide).isNotEmpty())
+        assertTrue(HelpGuideRepository.searchTopics("ฟลอปปี", localized = AppLocalization.stringsFor(AppLanguage.THAI).helpGuide).isNotEmpty())
+        assertTrue(HelpGuideRepository.searchTopics("カラオケ", localized = AppLocalization.stringsFor(AppLanguage.JAPANESE).helpGuide).isNotEmpty())
+        assertTrue(HelpGuideRepository.searchTopics("إقلاع", localized = AppLocalization.stringsFor(AppLanguage.ARABIC).helpGuide).isNotEmpty())
+        assertTrue(HelpGuideRepository.searchTopics("Pamagat", localized = AppLocalization.stringsFor(AppLanguage.FILIPINO).helpGuide).isNotEmpty())
+        assertTrue(HelpGuideRepository.searchTopics("Démarrage", localized = AppLocalization.stringsFor(AppLanguage.FRENCH).helpGuide).isNotEmpty())
+    }
 }

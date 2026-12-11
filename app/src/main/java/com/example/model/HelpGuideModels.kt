@@ -10,6 +10,7 @@ import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.ui.graphics.vector.ImageVector
+import com.example.i18n.HelpGuideStrings
 import com.example.ui.viewmodel.AppDestination
 
 enum class HelpCategory(
@@ -90,23 +91,31 @@ object HelpGuideRepository {
         return if (category == null) allTopics else allTopics.filter { it.category == category }
     }
 
-    fun searchTopics(query: String, category: HelpCategory? = null): List<HelpTopic> {
-        val base = topicsForCategory(category)
+    fun searchTopics(
+        query: String,
+        category: HelpCategory? = null,
+        localized: HelpGuideStrings? = null
+    ): List<HelpTopic> {
+        val base = topicsForCategory(category).map { topic ->
+            localized?.resolveTopic(topic) ?: topic
+        }
         val q = query.trim().lowercase()
         if (q.isEmpty()) return base
         return base.filter { topic ->
+            val catTitle = localized?.categoryTitle(topic.category) ?: topic.category.title
             topic.number.toString().padStart(2, '0').contains(q) ||
                 topic.title.lowercase().contains(q) ||
                 topic.summary.lowercase().contains(q) ||
                 topic.proTip.lowercase().contains(q) ||
-                topic.category.title.lowercase().contains(q) ||
+                catTitle.lowercase().contains(q) ||
                 topic.steps.any { it.lowercase().contains(q) } ||
                 topic.tags.any { it.lowercase().contains(q) }
         }
     }
 
-    fun findTopicById(id: String?): HelpTopic? {
+    fun findTopicById(id: String?, localized: HelpGuideStrings? = null): HelpTopic? {
         if (id == null) return null
-        return allTopics.firstOrNull { it.id == id }
+        val raw = allTopics.firstOrNull { it.id == id } ?: return null
+        return localized?.resolveTopic(raw) ?: raw
     }
 }
